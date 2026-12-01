@@ -76,7 +76,7 @@ async fn next_event(events: &mut mpsc::Receiver<EventEnvelope>) -> Option<EventE
 
 #[test]
 fn every_request_before_the_handshake_is_refused() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
 
@@ -96,7 +96,7 @@ fn every_request_before_the_handshake_is_refused() {
 
 #[test]
 fn the_handshake_negotiates_a_version_and_lists_what_the_engine_can_do() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
 
@@ -110,7 +110,7 @@ fn the_handshake_negotiates_a_version_and_lists_what_the_engine_can_do() {
 
 #[test]
 fn a_client_with_no_shared_version_is_refused() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
 
@@ -137,7 +137,7 @@ fn a_client_with_no_shared_version_is_refused() {
 
 #[test]
 fn malformed_requests_get_specific_errors() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
 
@@ -179,7 +179,7 @@ fn malformed_requests_get_specific_errors() {
 
 #[test]
 fn the_browser_role_cannot_read_or_change_anything() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
 
@@ -216,7 +216,7 @@ fn the_browser_role_cannot_read_or_change_anything() {
 
 #[test]
 fn a_settings_change_reaches_subscribers_and_no_one_else() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let subscriber = host.connect();
     let bystander = host.connect();
@@ -281,7 +281,7 @@ fn a_settings_change_reaches_subscribers_and_no_one_else() {
 
 #[test]
 fn an_empty_patch_changes_nothing_and_announces_nothing() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
     let mut events = client.take_events().unwrap();
@@ -306,7 +306,7 @@ fn an_empty_patch_changes_nothing_and_announces_nothing() {
 
 #[test]
 fn settings_survive_a_restart_of_the_engine() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = test_support::scratch_dir();
 
     let first = start_in(folder.path());
     let client = first.connect();
@@ -332,7 +332,7 @@ fn settings_survive_a_restart_of_the_engine() {
 
 #[test]
 fn engine_info_reports_the_schema_and_folders_in_use() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
 
@@ -355,7 +355,7 @@ fn engine_info_reports_the_schema_and_folders_in_use() {
 
 #[test]
 fn a_stopped_engine_answers_with_an_error_instead_of_hanging() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
     run(async { assert!(hello_as(&client, "ui").await.ok) });
@@ -370,7 +370,7 @@ fn a_stopped_engine_answers_with_an_error_instead_of_hanging() {
 
 #[test]
 fn a_clean_shutdown_leaves_no_write_ahead_log_behind() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
     run(async {
@@ -399,7 +399,7 @@ fn a_clean_shutdown_leaves_no_write_ahead_log_behind() {
 
 #[test]
 fn the_engine_refuses_to_keep_its_database_in_a_synchronised_folder() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = test_support::scratch_dir();
     let mut config = config_in(folder.path());
     config.cloud_sync_roots = vec![folder.path().to_path_buf()];
     let data_dir = config.paths.data_dir.clone();
@@ -415,7 +415,7 @@ fn the_engine_refuses_to_keep_its_database_in_a_synchronised_folder() {
 
 #[test]
 fn dropping_a_client_ends_its_session_without_disturbing_others() {
-    let folder = tempfile::tempdir().unwrap();
+    let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let staying = host.connect();
     let mut staying_events = staying.take_events().unwrap();

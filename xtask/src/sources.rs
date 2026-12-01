@@ -397,6 +397,59 @@ fn network_use_in(path: &str, source: &str) -> Vec<(usize, String)> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Test data stays inside the repository
+// ---------------------------------------------------------------------------------------------
+
+/// The one place that creates temporary folders: a helper that puts them in the build folder.
+const SCRATCH_HELPER: &str = "tests/support/";
+
+/// Names that reach the system's temporary folder: `std::env::temp_dir`, and the `tempfile` crate
+/// and its `tempdir` function used directly.
+const TEMPORARY_FOLDER_NAMES: &[&str] = &["temp_dir", "tempdir", "tempfile"];
+
+/// Running the tests must write nothing outside the repository (docs/phase-3-plan.md, section 2.4).
+pub fn scratch_folders(workspace: &Workspace) -> Check {
+    let mut check = Check::new("tests keep their files inside the build folder");
+    let mut files = 0;
+    for path in workspace.files_ending_with(&[".rs"]) {
+        if path.starts_with(SCRATCH_HELPER) {
+            continue;
+        }
+        let Some(source) = workspace.read(path) else {
+            continue;
+        };
+        files += 1;
+        let code = rust_code_only(&source);
+        for (position, word) in words(&code, is_rust_word_byte) {
+            if TEMPORARY_FOLDER_NAMES.contains(&word) {
+                check.problem(format!(
+                    "{path}:{}: `{word}` reaches the system's temporary folder; use test_support::scratch_dir()",
+                    line_of(&code, position)
+                ));
+            }
+        }
+    }
+    for member in workspace.members() {
+        if member.folder.starts_with(SCRATCH_HELPER.trim_end_matches('/')) {
+            continue;
+        }
+        if member
+            .package
+            .dependencies
+            .iter()
+            .any(|dependency| dependency.name == "tempfile")
+        {
+            check.problem(format!(
+                "{} depends on tempfile directly; use the test-support crate instead",
+                member.name()
+            ));
+        }
+    }
+    check.note(format!("{files} Rust files outside {SCRATCH_HELPER}"));
+    check
+}
+
+// ---------------------------------------------------------------------------------------------
 // Temporary names
 // ---------------------------------------------------------------------------------------------
 

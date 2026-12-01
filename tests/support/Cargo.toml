@@ -1,0 +1,13 @@
+[package]
+name = "test-support"
+description = "Helpers shared by the tests of the other crates. Never part of a product build"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

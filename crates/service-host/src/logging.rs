@@ -121,7 +121,7 @@ mod tests {
 
     #[test]
     fn the_newest_lines_are_in_the_unnumbered_file_and_older_ones_move_up() {
-        let folder = tempfile::tempdir().unwrap();
+        let folder = test_support::scratch_dir();
         let path = folder.path().join("test.log");
         let mut log = RotatingFile::open(path.clone(), 10, 3).unwrap();
 
@@ -143,7 +143,7 @@ mod tests {
 
     #[test]
     fn the_number_of_files_and_the_total_size_stay_bounded() {
-        let folder = tempfile::tempdir().unwrap();
+        let folder = test_support::scratch_dir();
         let mut log = RotatingFile::open(folder.path().join("test.log"), 100, 3).unwrap();
 
         for _ in 0..500 {
@@ -158,7 +158,7 @@ mod tests {
 
     #[test]
     fn an_existing_file_is_continued_not_overwritten() {
-        let folder = tempfile::tempdir().unwrap();
+        let folder = test_support::scratch_dir();
         let path = folder.path().join("test.log");
         std::fs::write(&path, b"earlier\n").unwrap();
 
@@ -171,7 +171,7 @@ mod tests {
 
     #[test]
     fn a_single_file_limit_keeps_no_history() {
-        let folder = tempfile::tempdir().unwrap();
+        let folder = test_support::scratch_dir();
         let path = folder.path().join("test.log");
         let mut log = RotatingFile::open(path.clone(), 10, 1).unwrap();
 

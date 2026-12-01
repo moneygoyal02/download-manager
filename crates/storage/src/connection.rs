@@ -66,7 +66,7 @@ mod tests {
     /// no code for loading extension libraries, and the SQL function that would do it does not exist.
     #[test]
     fn sqlite_is_built_without_its_extension_loader() {
-        let folder = tempfile::tempdir().unwrap();
+        let folder = test_support::scratch_dir();
         let connection = open_writer(&folder.path().join("test.sqlite3")).unwrap();
 
         let omitted: bool = connection

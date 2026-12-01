@@ -1,0 +1,76 @@
+//! Helpers shared by the tests of the other crates.
+//!
+//! Nothing here is part of a product build: other crates use this one as a development dependency
+//! only.
+
+use std::path::{Path, PathBuf};
+
+pub use tempfile::TempDir;
+
+/// The marker cargo writes into the root of its build output folder.
+const BUILD_FOLDER_MARKER: &str = "CACHEDIR.TAG";
+
+/// A fresh, empty folder for one test. It is removed when the returned value is dropped.
+///
+/// The folder is created inside the build output folder (`target/tmp`) and never in the system's
+/// temporary folder, so running the tests writes nothing outside the repository.
+///
+/// # Panics
+///
+/// If the folder cannot be created. A test that needs a folder cannot go on without one.
+pub fn scratch_dir() -> TempDir {
+    let root = scratch_root();
+    std::fs::create_dir_all(&root)
+        .unwrap_or_else(|error| panic!("could not create {}: {error}", root.display()));
+    tempfile::Builder::new()
+        .prefix("test-")
+        .tempdir_in(&root)
+        .unwrap_or_else(|error| panic!("could not create a folder in {}: {error}", root.display()))
+}
+
+/// The folder that holds every test's scratch folder: `tmp` inside the build output folder that
+/// contains the running test program.
+///
+/// # Panics
+///
+/// If the test program is not inside a cargo build folder.
+pub fn scratch_root() -> PathBuf {
+    let program = std::env::current_exe()
+        .unwrap_or_else(|error| panic!("the path of the test program is not available: {error}"));
+    build_folder_above(&program)
+        .unwrap_or_else(|| panic!("{} is not inside a cargo build folder", program.display()))
+        .join("tmp")
+}
+
+fn build_folder_above(path: &Path) -> Option<&Path> {
+    path.ancestors()
+        .find(|folder| folder.join(BUILD_FOLDER_MARKER).is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scratch_folders_are_inside_the_build_folder_and_not_in_the_system_temporary_folder() {
+        let folder = scratch_dir();
+        let root = scratch_root();
+
+        assert!(folder.path().starts_with(&root), "{:?}", folder.path());
+        assert!(root.parent().unwrap().join(BUILD_FOLDER_MARKER).is_file());
+        assert!(!folder.path().starts_with(std::env::temp_dir()));
+    }
+
+    #[test]
+    fn a_scratch_folder_is_empty_unique_and_removed_when_dropped() {
+        let first = scratch_dir();
+        let second = scratch_dir();
+        assert_ne!(first.path(), second.path());
+        assert_eq!(std::fs::read_dir(first.path()).unwrap().count(), 0);
+
+        let path = first.path().to_owned();
+        std::fs::write(path.join("file"), b"content").unwrap();
+        drop(first);
+        assert!(!path.exists());
+    }
+}

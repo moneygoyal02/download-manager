@@ -11,7 +11,7 @@ directories = { workspace = true }
 thiserror = { workspace = true }
 
 [dev-dependencies]
-tempfile = { workspace = true }
+test-support = { workspace = true }
 
 [lints]
 workspace = true

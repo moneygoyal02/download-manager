@@ -33,7 +33,7 @@ const PLATFORMS: &[(&str, &str)] = &[
 ];
 
 /// Crates of this repository that are development tools and never part of a distributed program.
-const TOOL_CRATES: &[&str] = &["xtask"];
+const TOOL_CRATES: &[&str] = &["xtask", "test-support"];
 
 /// File names under which packages carry their licence texts and notices.
 const LICENCE_FILE_PREFIXES: &[&str] = &[

@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn creating_the_folders_is_repeatable() {
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = test_support::scratch_dir();
         let paths = layout_xdg(
             &scratch.path().join("data"),
             &scratch.path().join("state"),
@@ -216,7 +216,7 @@ mod tests {
     fn created_folders_admit_only_their_owner() {
         use std::os::unix::fs::PermissionsExt;
 
-        let scratch = tempfile::tempdir().unwrap();
+        let scratch = test_support::scratch_dir();
         let paths = layout_xdg(scratch.path(), scratch.path(), scratch.path(), &identity());
         paths.create_all().unwrap();
 

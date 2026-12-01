@@ -53,6 +53,8 @@ impl Package {
 #[derive(Debug, Deserialize)]
 pub struct Dependency {
     pub name: String,
+    /// `None` for an ordinary dependency, otherwise `"build"` or `"dev"`.
+    pub kind: Option<String>,
     /// Set when the dependency is another crate in this repository.
     pub path: Option<PathBuf>,
 }

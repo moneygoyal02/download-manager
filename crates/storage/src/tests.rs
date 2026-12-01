@@ -7,8 +7,8 @@ use tokio::sync::oneshot;
 
 use crate::{Database, LATEST_SCHEMA_VERSION, StorageError};
 
-fn scratch_database() -> (tempfile::TempDir, PathBuf) {
-    let folder = tempfile::tempdir().unwrap();
+fn scratch_database() -> (test_support::TempDir, PathBuf) {
+    let folder = test_support::scratch_dir();
     let path = folder.path().join("test.sqlite3");
     (folder, path)
 }

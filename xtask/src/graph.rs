@@ -17,8 +17,12 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
     ("platform-services", &["ipc-protocol"]),
     ("storage", &["ipc-protocol", "platform-services"]),
     ("service-host", &["ipc-protocol", "platform-services", "storage"]),
+    ("test-support", &[]),
     ("xtask", &["ipc-protocol"]),
 ];
+
+/// The helper crate for tests. Any crate may use it, as a development dependency only.
+const TEST_SUPPORT: &str = "test-support";
 
 /// Library crates that may pull in a network-capable library (section 4, rule 7).
 /// Empty until `network-manager` exists.
@@ -236,7 +240,18 @@ pub fn internal_dependencies(workspace: &Workspace) -> Check {
             continue;
         };
         for dependency in &member.package.dependencies {
-            if dependency.path.is_some() && !allowed.contains(&dependency.name.as_str()) {
+            if dependency.path.is_none() {
+                continue;
+            }
+            let for_tests_only = dependency.kind.as_deref() == Some("dev");
+            if dependency.name == TEST_SUPPORT {
+                if !for_tests_only {
+                    check.problem(format!(
+                        "{} depends on {TEST_SUPPORT} outside its tests; it may only be a development dependency",
+                        member.name()
+                    ));
+                }
+            } else if !allowed.contains(&dependency.name.as_str()) {
                 check.problem(format!(
                     "{} depends on {}, which the rules do not allow",
                     member.name(),
