@@ -1,0 +1,5 @@
+# The compiler version is pinned so that this machine and CI build with the same toolchain.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"
+components = ["rustfmt", "clippy"]

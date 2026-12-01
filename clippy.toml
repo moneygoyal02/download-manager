@@ -1,0 +1,22 @@
+allow-unwrap-in-tests = true
+
+# Architectural restrictions (docs/architecture.md, section 18.3, layer 1).
+#
+# Sockets, name resolution and HTTP belong to `network-manager` only. Starting another program
+# belongs to `platform-services`, `media-manager` and `ffmpeg-worker` only. None of those needs an
+# exception yet, so no product crate may use the types below. The development tool `xtask` starts
+# cargo and is the single listed exception; the architecture check verifies that list.
+disallowed-types = [
+    { path = "std::net::TcpStream", reason = "outbound connections belong to network-manager" },
+    { path = "std::net::TcpListener", reason = "the application opens no listening socket" },
+    { path = "std::net::UdpSocket", reason = "outbound connections belong to network-manager" },
+    { path = "std::process::Command", reason = "only platform-services and the media crates may start programs" },
+    { path = "tokio::net::TcpStream", reason = "outbound connections belong to network-manager", allow-invalid = true },
+    { path = "tokio::net::TcpListener", reason = "the application opens no listening socket", allow-invalid = true },
+    { path = "tokio::net::UdpSocket", reason = "outbound connections belong to network-manager", allow-invalid = true },
+    { path = "tokio::process::Command", reason = "only platform-services and the media crates may start programs", allow-invalid = true },
+]
+
+disallowed-methods = [
+    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "name resolution belongs to network-manager" },
+]

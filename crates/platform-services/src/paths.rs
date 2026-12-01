@@ -1,0 +1,229 @@
+//! Where the application keeps its own files.
+//!
+//! Everything here is per user and on the local machine. Downloaded files are not part of this: they
+//! go to whatever folder the user chooses.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use crate::AppIdentity;
+
+/// The application's own folders.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppPaths {
+    /// The local database and other state that must survive a restart.
+    pub data_dir: PathBuf,
+    pub logs_dir: PathBuf,
+    /// Files that can be recreated, such as thumbnails.
+    pub cache_dir: PathBuf,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum PathsError {
+    #[error("the operating system did not report a home folder for the current user")]
+    NoHomeFolder,
+}
+
+impl AppPaths {
+    const DATABASE_FILE_NAME: &'static str = "dlm.sqlite3";
+
+    pub fn database_file(&self) -> PathBuf {
+        self.data_dir.join(Self::DATABASE_FILE_NAME)
+    }
+
+    /// Finds the folders for the current user on the current operating system.
+    pub fn resolve(identity: &AppIdentity) -> Result<Self, PathsError> {
+        let base = directories::BaseDirs::new().ok_or(PathsError::NoHomeFolder)?;
+        Ok(resolve_for_current_system(&base, identity))
+    }
+
+    /// Creates the folders, readable by the current user only where the system has such a setting.
+    pub fn create_all(&self) -> io::Result<()> {
+        for folder in [&self.data_dir, &self.logs_dir, &self.cache_dir] {
+            create_private_folder(folder)?;
+        }
+        Ok(())
+    }
+}
+
+/// Windows: everything under the local (non-roaming) application data folder.
+///
+/// The roaming folder is deliberately not used: a database must not follow the user between machines
+/// or be synchronised.
+pub fn layout_windows(local_app_data: &Path, identity: &AppIdentity) -> AppPaths {
+    let root = local_app_data.join(identity.as_str());
+    AppPaths {
+        data_dir: root.join("data"),
+        logs_dir: root.join("logs"),
+        cache_dir: root.join("cache"),
+    }
+}
+
+/// macOS: the standard Library folders under the user's home folder.
+pub fn layout_macos(home: &Path, identity: &AppIdentity) -> AppPaths {
+    let library = home.join("Library");
+    AppPaths {
+        data_dir: library.join("Application Support").join(identity.as_str()),
+        logs_dir: library.join("Logs").join(identity.as_str()),
+        cache_dir: library.join("Caches").join(identity.as_str()),
+    }
+}
+
+/// Linux and other XDG systems: data, state and cache homes, already resolved from the environment.
+pub fn layout_xdg(
+    data_home: &Path,
+    state_home: &Path,
+    cache_home: &Path,
+    identity: &AppIdentity,
+) -> AppPaths {
+    AppPaths {
+        data_dir: data_home.join(identity.as_str()),
+        logs_dir: state_home.join(identity.as_str()).join("logs"),
+        cache_dir: cache_home.join(identity.as_str()),
+    }
+}
+
+#[cfg(windows)]
+fn resolve_for_current_system(base: &directories::BaseDirs, identity: &AppIdentity) -> AppPaths {
+    layout_windows(base.data_local_dir(), identity)
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_for_current_system(base: &directories::BaseDirs, identity: &AppIdentity) -> AppPaths {
+    layout_macos(base.home_dir(), identity)
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn resolve_for_current_system(base: &directories::BaseDirs, identity: &AppIdentity) -> AppPaths {
+    let fallback_state_home = base.home_dir().join(".local").join("state");
+    let state_home = base.state_dir().unwrap_or(&fallback_state_home);
+    layout_xdg(base.data_local_dir(), state_home, base.cache_dir(), identity)
+}
+
+#[cfg(unix)]
+fn create_private_folder(folder: &Path) -> io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(folder)?;
+    // `mode` applies only to folders that are created; tighten one that already existed.
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn create_private_folder(folder: &Path) -> io::Result<()> {
+    // On Windows the folder inherits the access list of the user's local application data folder,
+    // which already admits only that user, the system and administrators.
+    std::fs::create_dir_all(folder)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn identity() -> AppIdentity {
+        AppIdentity::new("dev.dlm.placeholder").unwrap()
+    }
+
+    #[test]
+    fn windows_layout_stays_under_local_application_data() {
+        let paths = layout_windows(Path::new(r"C:\Users\someone\AppData\Local"), &identity());
+
+        let root = Path::new(r"C:\Users\someone\AppData\Local").join("dev.dlm.placeholder");
+        assert_eq!(paths.data_dir, root.join("data"));
+        assert_eq!(paths.logs_dir, root.join("logs"));
+        assert_eq!(paths.cache_dir, root.join("cache"));
+        assert_eq!(paths.database_file(), root.join("data").join("dlm.sqlite3"));
+        assert!(!paths.data_dir.to_string_lossy().contains("Roaming"));
+    }
+
+    #[test]
+    fn macos_layout_uses_the_library_folders() {
+        let paths = layout_macos(Path::new("/Users/someone"), &identity());
+
+        assert_eq!(
+            paths.data_dir,
+            Path::new("/Users/someone/Library/Application Support/dev.dlm.placeholder")
+        );
+        assert_eq!(
+            paths.logs_dir,
+            Path::new("/Users/someone/Library/Logs/dev.dlm.placeholder")
+        );
+        assert_eq!(
+            paths.cache_dir,
+            Path::new("/Users/someone/Library/Caches/dev.dlm.placeholder")
+        );
+    }
+
+    #[test]
+    fn xdg_layout_separates_data_state_and_cache() {
+        let paths = layout_xdg(
+            Path::new("/home/someone/.local/share"),
+            Path::new("/home/someone/.local/state"),
+            Path::new("/home/someone/.cache"),
+            &identity(),
+        );
+
+        assert_eq!(
+            paths.data_dir,
+            Path::new("/home/someone/.local/share/dev.dlm.placeholder")
+        );
+        assert_eq!(
+            paths.logs_dir,
+            Path::new("/home/someone/.local/state/dev.dlm.placeholder/logs")
+        );
+        assert_eq!(
+            paths.cache_dir,
+            Path::new("/home/someone/.cache/dev.dlm.placeholder")
+        );
+    }
+
+    #[test]
+    fn the_current_system_reports_absolute_folders_named_after_the_application() {
+        let paths = AppPaths::resolve(&identity()).unwrap();
+
+        for folder in [&paths.data_dir, &paths.logs_dir, &paths.cache_dir] {
+            assert!(folder.is_absolute(), "{folder:?}");
+            assert!(
+                folder
+                    .components()
+                    .any(|part| part.as_os_str() == "dev.dlm.placeholder"),
+                "{folder:?}"
+            );
+        }
+        assert_eq!(paths.database_file().parent(), Some(paths.data_dir.as_path()));
+    }
+
+    #[test]
+    fn creating_the_folders_is_repeatable() {
+        let scratch = tempfile::tempdir().unwrap();
+        let paths = layout_xdg(
+            &scratch.path().join("data"),
+            &scratch.path().join("state"),
+            &scratch.path().join("cache"),
+            &identity(),
+        );
+
+        paths.create_all().unwrap();
+        paths.create_all().unwrap();
+
+        assert!(paths.data_dir.is_dir());
+        assert!(paths.logs_dir.is_dir());
+        assert!(paths.cache_dir.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn created_folders_admit_only_their_owner() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let scratch = tempfile::tempdir().unwrap();
+        let paths = layout_xdg(scratch.path(), scratch.path(), scratch.path(), &identity());
+        paths.create_all().unwrap();
+
+        let mode = std::fs::metadata(&paths.data_dir).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o700);
+    }
+}

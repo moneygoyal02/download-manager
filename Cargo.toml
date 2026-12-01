@@ -1,0 +1,58 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/ipc-protocol",
+    "crates/platform-services",
+    "crates/storage",
+    "crates/service-host",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+# Nothing here is published, and no licence is declared: the project licence is not decided yet.
+publish = false
+
+[workspace.dependencies]
+ipc-protocol = { path = "crates/ipc-protocol" }
+platform-services = { path = "crates/platform-services" }
+storage = { path = "crates/storage" }
+
+directories = "6.0.0"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+# Tokio is used without its networking feature. Only `network-manager` (Phase 4) may enable it.
+tokio = { version = "1.54.1", default-features = false }
+tracing = "0.1.44"
+tracing-appender = "0.2.5"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "registry"] }
+ts-rs = "12.0.1"
+
+[workspace.lints.rust]
+# Raw operating-system calls are confined to `platform-services` (architecture.md, section 4, rule 10).
+unsafe_code = "forbid"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+# The lists in clippy.toml keep sockets and process spawning out of every crate that is not
+# explicitly allowed to use them (architecture.md, section 18.3, layer 1).
+disallowed_methods = "deny"
+disallowed_types = "deny"
+# Unfinished code must not compile: the project has no placeholder functionality.
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
+strip = "symbols"
