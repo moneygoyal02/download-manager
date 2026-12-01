@@ -1,0 +1,5 @@
+[env]
+# SQLite is compiled without its loader for extension libraries, so the storage layer contains no
+# code that can load a library into the process. A test in `storage` checks that the option took
+# effect, and the built-program audit shows the import it removes.
+LIBSQLITE3_FLAGS = { value = "-DSQLITE_OMIT_LOAD_EXTENSION", force = true }

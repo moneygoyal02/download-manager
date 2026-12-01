@@ -57,3 +57,32 @@ pub(crate) fn close_writer(connection: &mut Connection) {
         tracing::warn!(%error, "the write-ahead log could not be checkpointed at close");
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The build sets `SQLITE_OMIT_LOAD_EXTENSION` (see `.cargo/config.toml`). SQLite then contains
+    /// no code for loading extension libraries, and the SQL function that would do it does not exist.
+    #[test]
+    fn sqlite_is_built_without_its_extension_loader() {
+        let folder = tempfile::tempdir().unwrap();
+        let connection = open_writer(&folder.path().join("test.sqlite3")).unwrap();
+
+        let omitted: bool = connection
+            .query_row(
+                "SELECT sqlite_compileoption_used('OMIT_LOAD_EXTENSION')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(omitted, "SQLite was compiled with its extension loader");
+
+        let error = connection
+            .query_row("SELECT load_extension('anything')", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("no such function"), "{error}");
+    }
+}
