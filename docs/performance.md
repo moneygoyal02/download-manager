@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Phase | 2 — Architecture (first baseline in Phase 3, engine baseline in Phase 4, report in Phase 10) |
-| Status | Plan approved by the project owner on 2026-12-01. **No measurement has been taken. This document contains no results** |
+| Status | Plan approved by the project owner on 2026-12-01. **This document contains no results.** The first measurements, of the empty shell on Windows, are in `reports/phase-3.md` §6. Nothing about the engine has been measured, because there is no engine yet |
 | Brief sections | §6, §19, §20, §21 |
 
 ## 1. Targets and how each is measured

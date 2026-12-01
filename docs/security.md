@@ -122,8 +122,9 @@ Further rules: frames are size-limited, `engine.hello` is required first, method
 
 ## 10. WebView hardening
 
-- The window loads only bundled content. Strict Content-Security-Policy; no remote scripts, styles or frames.
-- The WebView is granted one engine command, one event channel, the folder picker and window controls. It has no general filesystem, shell or HTTP permission.
+- The window loads only bundled content. Strict Content-Security-Policy; no remote scripts, styles or frames. Navigation away from the bundled page, new windows, downloads by the WebView and device permissions are refused.
+- The policy is not the last line. The WebView itself is started without a route to the network: a proxy address at which nothing can listen, no name resolution, and no direct UDP for peer connections (`architecture.md` §18.3, layer 1). This was added in Phase 3, after the isolation self-test showed that on WebView2 a refused navigation, a connection hint and a peer connection still reached the network. It exists on Windows only so far.
+- The WebView is granted one engine command, one event channel, the folder picker and window controls. It has no general filesystem, shell or HTTP permission. As built in Phase 3 the grant is narrower: the shell's own five commands (request, subscribe, interface-ready, diagnostics, isolation report) and none of Tauri's. `cargo xtask check-architecture` compares the capability file with that list.
 - File operations take a download id, never a path from the UI. The engine resolves the path from its own records.
 - Thumbnails are served from the thumbnail cache directory only.
 - Text from servers and extractors is rendered as text, never as HTML.
@@ -146,7 +147,8 @@ The project owner's privacy requirements are binding. They are listed with their
 - **Local state only.** The database, logs, thumbnails and partial files stay on the user's machine. The application never copies or synchronises them anywhere.
 - **Logs** are local, size-capped and rotated. URLs are logged without query strings or credentials. A diagnostics export produces a local file the user may choose to share; nothing is sent automatically.
 - **The extension** makes no network requests of its own and talks only to the local bridge. It does not observe browsing unless the user enables media detection, and then only for the active tab, in memory.
-- **The page** inside the WebView cannot contact any remote address. What the system WebView runtime does on its own account is outside the application's control; it is measured and reported in Phase 3.
+- **The page** inside the WebView cannot contact any remote address. On Windows this is proved in the real WebView by the isolation self-test: twenty kinds of attempt, nothing reaches the listeners, and the WebView's own network log shows no lookup, no connection attempt and nothing sent.
+- **The system WebView runtime** is not the application's code, and not everything it does can be controlled. Measured in Phase 3 on Windows: Microsoft's WebView2 runtime keeps a connection of its own to a Microsoft server while the window is open. It ends when the window closes. The application's own process makes no connection. The measurements and the open decision are in `reports/phase-3.md`.
 
 ## 13. Out of scope
 

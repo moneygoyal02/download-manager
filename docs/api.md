@@ -24,6 +24,18 @@ The engine exposes no TCP or HTTP listener of any kind. Both protocols connect p
 
 Both carry the same envelopes, defined once as Rust types in `ipc-protocol`. TypeScript types for the UI and the extension are generated from those Rust types, and CI fails if the generated files are stale.
 
+Stage A as built in Phase 3. The window may call five commands of the shell, and none of Tauri's own. The capability file grants exactly these, and `cargo xtask check-architecture` compares it with the list in the shell's build script.
+
+| Command | Purpose |
+|---|---|
+| `engine_request` | Carries one request envelope to the engine and returns the response envelope, unchanged in both directions |
+| `engine_subscribe` | Opens the channel on which the engine's event envelopes for this window arrive |
+| `shell_frontend_ready` | The interface reports that it shows its first real state; used for the start-up timings |
+| `shell_diagnostics` | Says whether this run is an isolation self-test, and on which loopback port. In an ordinary run: no |
+| `shell_report_isolation` | Hands over the results of the isolation self-test. Refused in an ordinary run |
+
+Each window has its own session with the engine. The session ends when the page reloads or the window closes, so a reloaded page starts from a clean handshake.
+
 ### 1.2 Framing (Stage B)
 
 - A frame is a 4-byte little-endian length followed by that many bytes of UTF-8 JSON.

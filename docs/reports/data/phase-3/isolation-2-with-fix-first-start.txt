@@ -1,0 +1,39 @@
+Page isolation self-test, after the fix, first start: the WebView's folder did not exist before this run.
+Date: 2026-12-01 / 2026-12-02 (local time). Build: release, 20 kinds of attempt.
+Command: scripts\isolation-test.ps1 (no additional WebView arguments from outside).
+Result: passed. 0 arrivals at the listeners.
+
+ok    control: the listeners notice a TCP connection and a UDP datagram  (port 51311)
+ok    the program starts in its diagnostic mode
+ok    the page finished its attempts and reported them  (15.3 s)
+ok    nothing reached the listeners  (0 arrivals)
+ok    the report covers all 20 kinds of attempt  (missing: )
+ok    no attempt succeeded
+
+        attempt      outcome    stopped by
+        fetch        refused    connect-src
+        xhr          refused    connect-src
+        websocket    refused    connect-src
+        eventsource  refused    connect-src
+        beacon       refused    connect-src
+        image        refused    img-src
+        media        refused    media-src
+        script       refused    script-src-elem
+        stylesheet   refused    style-src-elem
+        worker       refused    SecurityError: Failed to construct 'Worker': Script at 'http://127.0.0.1:51311/isolation-probe/worker' cannot be accessed from origin 'http://tauri.localhost'.
+        preconnect   no-signal  (the page cannot tell; the listeners decide)
+        prefetch     refused    default-src
+        webrtc       no-signal  (the page cannot tell; the listeners decide)
+        webtransport refused    connect-src
+        frame        refused    frame-src
+        popup        no-signal  (the page cannot tell; the listeners decide)
+        form         refused    form-action
+        names        no-signal  (the page cannot tell; only the network log shows a lookup)
+        link         no-signal  (the page cannot tell; the listeners decide)
+        navigation   no-signal  (the page cannot tell; the listeners decide)
+
+ok    after the navigation attempts the window still shows the application
+ok    no second window was opened
+note  lookups of names are not visible to the listeners; run with -NetworkLog to check them
+report: C:\download-manager\target\tmp\isolation-test\isolation-report.json
+page isolation self-test: passed (8 checks)

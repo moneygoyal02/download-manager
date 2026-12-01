@@ -19,17 +19,19 @@ The application keeps two different things, in two different places.
 
 There is no account, no sign-in and no project server. Downloads go straight from their source to your computer. The application contains no telemetry, analytics or crash-upload component.
 
+One thing on screen is not the application's own code. The window is drawn by the operating system's WebView. The application starts it without a route to the network and tests that the page inside cannot reach anything. On Windows, however, Microsoft's WebView2 runtime keeps a connection of its own to a Microsoft server while the window is open, and no setting was found that stops it. It ends when the window is closed; the application's own process makes no connection at all. The measurements are in [docs/reports/phase-3.md](docs/reports/phase-3.md).
+
 ## Status
 
-**Phase 3 (foundation and shell skeleton) is in progress.** Phases 1 and 2 were approved on 2026-12-01. What exists so far is the foundation the engine will plug into: the message protocol, per-user paths, the SQLite settings store, the command router, the development checks and a minimal interface. There is no download engine yet, the desktop shell has not been built, and nothing has been benchmarked. Progress, test results and the decisions currently with the owner are in [docs/phase-3-plan.md](docs/phase-3-plan.md), section 11.
+**Phase 3 (foundation and shell skeleton) is built and awaits the owner's review.** Phases 1 and 2 were approved on 2026-12-01. What exists is the foundation the engine will plug into, and a window around it: the message protocol, per-user paths, the SQLite settings store, the command router, a desktop shell with a tray icon, and an interface that offers two settings and a diagnostics panel. **There is no download engine yet: the program cannot download anything.** What was built, every test result, the measurements and the open points are in [docs/reports/phase-3.md](docs/reports/phase-3.md).
 
 | Item | State |
 |---|---|
 | Name, identifier, publisher | Placeholders until the owner confirms branding |
 | Licence | Not decided. This repository grants no licence |
 | Repository | Local only for now. Not published |
-| Windows | Library crates, development checks and interface logic tests pass on the development machine. No runnable application yet |
-| macOS, Linux | Not run. Counted as supported only after builds and tests have passed there |
+| Windows | Builds, starts and passes its tests on the development machine, including the smoke test and the page isolation self-test in the real WebView. CI has not run |
+| macOS, Linux | Not built and not run. The page is not yet cut off from the network there. Counted as supported only after builds and tests have passed on each |
 
 ## Working on it
 
@@ -39,18 +41,31 @@ Requirements: Rust 1.100.1 (pinned in `rust-toolchain.toml`), Node.js 22 and pnp
 |---|---|
 | `cargo test --workspace` | Rust tests |
 | `cargo clippy --workspace --all-targets -- -D warnings` | Lints, including the restrictions on sockets, process starting and `unsafe` |
-| `cargo xtask check-architecture` | Dependency rules, source rules, placeholder list, and a self-test that the restrictions reject what they should |
+| `cargo xtask check-architecture` | Dependency rules, source rules, the shell's configuration, placeholder list, and a self-test that the restrictions reject what they should |
 | `cargo xtask audit-binary engine-tests` | Compares what the engine-side program imports from the operating system with its reviewed baseline |
+| `cargo xtask audit-binary desktop` | The same for the desktop program as last built |
 | `cargo xtask licenses` | Checks every third-party licence against the policy |
 | `cargo xtask gen-types` / `check-types` | Regenerates or verifies the TypeScript types generated from the protocol |
 | `pnpm install`, then `pnpm typecheck`, `pnpm lint`, `pnpm test` | Interface checks |
+| `pnpm build` | Release build of the desktop program: `target/release/dlm-desktop` |
+| `pnpm dev` | Development build with the interface served from this machine and reloaded on change |
+
+On Windows, four scripts work on the built program. None needs elevation; the first three open its window.
+
+| Script | What it does |
+|---|---|
+| `scripts\smoke-test.ps1` | Start, close to tray, second launch, settings, quit |
+| `scripts\isolation-test.ps1 [-NetworkLog]` | Proves in the real WebView that the page cannot reach the network |
+| `scripts\measure.ps1` | Start-up times, and what the program uses while idle; about 40 minutes |
+| `scripts\clean-dev-data.ps1 [-Remove]` | Lists or removes what the development build has stored |
 
 ## Documents
 
 | Document | Contents |
 |---|---|
 | [docs/roadmap.md](docs/roadmap.md) | Environment inspection, decision record, implementation order, phases with exit criteria, Definition of Done tracker |
-| [docs/phase-3-plan.md](docs/phase-3-plan.md) | The current phase: owner conditions, installations, work breakdown, dependencies, tests, exit criteria, measurements, privacy checks, commitments, and progress so far |
+| [docs/phase-3-plan.md](docs/phase-3-plan.md) | The current phase as planned: owner conditions, installations, work breakdown, dependencies, tests, exit criteria, measurements, privacy checks, commitments, and what happened along the way |
+| [docs/reports/phase-3.md](docs/reports/phase-3.md) | The Phase 3 report: what was built, tests and results, measurements, known issues, remaining tasks |
 | [docs/feature-spec.md](docs/feature-spec.md) | Feature inventory, expected behaviour, challenges, platform differences, stated limits |
 | [docs/architecture.md](docs/architecture.md) | Processes and lifecycle, crates, interface, browser integration, media, platform services, testing, decisions, privacy requirements and how they are enforced |
 | [docs/download-engine.md](docs/download-engine.md) | Engine internals: probing, segmentation, validation, write path and fallback, checkpoints, resume, adaptive connections, limiter, errors |

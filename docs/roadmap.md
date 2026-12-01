@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | Phases 1 and 2 approved on 2026-12-01. Phase 3 is in progress: Steps A and B are done, the library crates, the development checks and the interface skeleton are built, and three decisions are with the owner before the shell is built (`phase-3-plan.md` §11) |
-| Revision | 4 (2026-12-01); history in section 9 |
+| Status | Phases 1 and 2 approved on 2026-12-01. Phase 3 is built and tested on Windows and awaits the owner's review: the report is `reports/phase-3.md`. Two things are with the owner: the visual checklist, and a decision about a connection that Microsoft's WebView2 runtime makes on its own account (section 2.1) |
+| Revision | 5 (2026-12-02); history in section 9 |
 
 ## 1. Repository and environment inspection
 
@@ -59,6 +59,8 @@ Decisions made by the project owner on 2026-12-01, in two reviews.
 
 | Item | Must be settled by | Reason |
 |---|---|---|
+| The system WebView's own connection on Windows | Before Phase 5B, when the window starts to show download data | Measured in Phase 3: while the window is open, Microsoft's WebView2 runtime holds a connection to a Microsoft server, made outside the WebView's network code. Nothing tried stops it. The options are in `reports/phase-3.md` §7.1: accept and disclose; examine running the interface process without network access at operating-system level once the engine is a process of its own (Phase 7); or a different interface technology on Windows |
+| Page isolation on macOS and Linux | Before either system is called supported | The measures that cut the WebView off from the network exist for WebView2 only. WebKit needs its own, and the isolation self-test must pass on each system |
 | Branding (D2) | Before Phase 7 starts, and before any build leaves this machine | Phase 7 is the first time identifiers are registered outside the app's own folders: native-messaging host names and extension ids |
 | Project licence (D9) | Before the repository or any build is shared with anyone else | The licence file, the dependency policy and tool distribution depend on it |
 | Private GitHub repository (D8) | When the owner is ready | CI is the only place macOS and Linux can be verified; until then both are reported as not run |
@@ -136,9 +138,9 @@ A platform counts as verified for a phase only when that phase's builds and test
 
 | Platform | Verified by | State |
 |---|---|---|
-| Windows | The development machine and the Windows CI job | Phase 3 in progress: library crates, development checks and interface logic tests pass on the development machine. The shell is not built yet. CI has not run |
-| Linux | The Linux CI job | Nothing built yet |
-| macOS | The macOS CI job; manual checks need a Mac | Nothing built yet |
+| Windows | The development machine and the Windows CI job | Phase 3: built; all checks, the smoke test, the page isolation self-test and the measurements have run on the development machine (`reports/phase-3.md`). The visual checklist is with the owner. CI has not run |
+| Linux | The Linux CI job | Not built, not run. The workflow file exists. The page is not yet cut off from the network on this system, and the import baselines for it have not been recorded |
+| macOS | The macOS CI job; manual checks need a Mac | Not built, not run. As for Linux |
 
 Every phase report states, per platform: built, tests passed, or not run. Until the GitHub repository exists, macOS and Linux are reported as not run.
 
@@ -167,13 +169,13 @@ A feature is reported as complete only when its engine behaviour exists and is t
 | State recovers after restart | 4C, 5A | Kill-and-restart loop | Not started |
 | Browser extensions communicate correctly | 7 | Capture tests per browser | Not started |
 | Queues and scheduling work | 6 | Queue and schedule tests | Not started |
-| Resource consumption is benchmarked | 3–10 | Measurements in every phase report; Phase 10 benchmark report | Not started |
+| Resource consumption is benchmarked | 3–10 | Measurements in every phase report; Phase 10 benchmark report | Phase 3 baseline of the empty shell recorded on Windows |
 | Media management works for authorised sources | 8 | Media tests | Not started |
 | FFmpeg operates independently | 9 | Worker tests; S10 | Not started |
 | Files pass integrity checks | 4A–4C | Hash equality across all transfer tests | Not started |
 | Security tests pass | 11 | `security.md` §14 | Not started |
 | Installers are generated | 12 | CI artefacts | Not started |
-| Documentation is complete | 12 | All documents current, plus `installation.md` | Phases 1–2 approved |
+| Documentation is complete | 12 | All documents current, plus `installation.md` | Phases 1–2 approved; Phase 3 report written |
 
 ## 8. Coverage of the brief
 
@@ -206,3 +208,4 @@ A feature is reported as complete only when its engine behaviour exists and is t
 | 2 | 2026-12-01 | Owner's decisions on the design; implementation order; platform verification rule |
 | 3 | 2026-12-01 | Owner's conditions on the Phase 3 plan: scope approved, Step A performed by the owner, Step B approved, local-only repository, old drafts kept, privacy enforcement strengthened, reporting rule |
 | 4 | 2026-12-01 | Environment table updated after Steps A and B; open decisions D16 (licences) and D17 (component-test library); where the licence policy lives |
+| 5 | 2026-12-02 | Phase 3 built and tested on Windows; D16 and D17 recorded as decided; two open items added: the system WebView's own connection on Windows, and page isolation on macOS and Linux |

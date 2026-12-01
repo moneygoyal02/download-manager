@@ -1,0 +1,156 @@
+{
+    "environment":  {
+                        "measured_at_local":  "2026-12-02 01:20:05 +05:30",
+                        "program":  "C:\\download-manager\\target\\release\\dlm-desktop.exe",
+                        "program_bytes":  11565056,
+                        "program_sha256":  "c32464ce9efbde7afee21c0eb36b3fce5acb13cc747756d9c7639786106923a6",
+                        "program_built_local":  "2026-12-02 00:41:43",
+                        "source_commit":  "aaaa561",
+                        "source_files_not_committed":  2,
+                        "operating_system":  "Microsoft Windows 11 Pro Insider Preview build 26340",
+                        "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                        "logical_processors":  16,
+                        "memory_gb":  31.7,
+                        "power":  "mains",
+                        "webview_runtime":  "WebView2 158.0.4370.45",
+                        "starts":  10,
+                        "settle_seconds_before_idle":  60,
+                        "idle_minutes_per_state":  10,
+                        "network_log_minutes":  5,
+                        "note":  "Other programs were running on this machine while it was measured."
+                    },
+    "startup":  {
+                    "launch_to_process_start_ms":  {
+                                                       "count":  10,
+                                                       "min":  22,
+                                                       "median":  30,
+                                                       "mean":  33.8,
+                                                       "max":  57
+                                                   },
+                    "engine_ready_ms":  {
+                                            "count":  10,
+                                            "min":  22.5,
+                                            "median":  32.4,
+                                            "mean":  36,
+                                            "max":  67.2
+                                        },
+                    "window_created_ms":  {
+                                              "count":  10,
+                                              "min":  560.8,
+                                              "median":  774.4,
+                                              "mean":  768.4,
+                                              "max":  935
+                                          },
+                    "page_loaded_ms":  {
+                                           "count":  10,
+                                           "min":  617.8,
+                                           "median":  844.3,
+                                           "mean":  834.2,
+                                           "max":  996.3
+                                       },
+                    "interface_ready_ms":  {
+                                               "count":  10,
+                                               "min":  671.1,
+                                               "median":  911,
+                                               "mean":  897.2,
+                                               "max":  1050.9
+                                           },
+                    "window_seen_by_script_ms":  {
+                                                     "count":  10,
+                                                     "min":  99,
+                                                     "median":  253.5,
+                                                     "mean":  255.4,
+                                                     "max":  452
+                                                 }
+                },
+    "idle":  [
+                 {
+                     "state":  "window open",
+                     "seconds":  600.7,
+                     "readings":  21,
+                     "shell_cpu_seconds":  0.031,
+                     "webview_cpu_seconds":  0.953,
+                     "shell_cpu_percent_of_one_core":  0.005,
+                     "webview_cpu_percent_of_one_core":  0.159,
+                     "shell_private_working_set_mb":  8.6,
+                     "webview_private_working_set_mb":  94.1,
+                     "shell_private_bytes_mb":  11,
+                     "webview_private_bytes_mb":  160.1,
+                     "processes":  7,
+                     "processes_most":  7,
+                     "threads":  168,
+                     "handles":  3293,
+                     "netstat_readings":  1252,
+                     "sockets_seen":  [
+                                          "webview browser: TCP to 40.104.77.130:443 ESTABLISHED (in 1038 readings)"
+                                      ],
+                     "system_processor_load_percent":  25.3
+                 },
+                 {
+                     "state":  "window minimised",
+                     "seconds":  600.9,
+                     "readings":  21,
+                     "shell_cpu_seconds":  0.109,
+                     "webview_cpu_seconds":  0.547,
+                     "shell_cpu_percent_of_one_core":  0.018,
+                     "webview_cpu_percent_of_one_core":  0.091,
+                     "shell_private_working_set_mb":  8.5,
+                     "webview_private_working_set_mb":  93.5,
+                     "shell_private_bytes_mb":  11,
+                     "webview_private_bytes_mb":  159.3,
+                     "processes":  7,
+                     "processes_most":  7,
+                     "threads":  158,
+                     "handles":  3292,
+                     "netstat_readings":  1273,
+                     "sockets_seen":  [
+                                          "webview browser: TCP to 40.104.77.130:443 ESTABLISHED (in 1354 readings)"
+                                      ],
+                     "system_processor_load_percent":  26.9
+                 },
+                 {
+                     "state":  "closed to tray",
+                     "seconds":  600.8,
+                     "readings":  21,
+                     "shell_cpu_seconds":  0,
+                     "webview_cpu_seconds":  0,
+                     "shell_cpu_percent_of_one_core":  0,
+                     "webview_cpu_percent_of_one_core":  0,
+                     "shell_private_working_set_mb":  8.5,
+                     "webview_private_working_set_mb":  0,
+                     "shell_private_bytes_mb":  10.9,
+                     "webview_private_bytes_mb":  0,
+                     "processes":  1,
+                     "processes_most":  1,
+                     "threads":  29,
+                     "handles":  329,
+                     "netstat_readings":  1304,
+                     "sockets_seen":  [
+
+                                      ],
+                     "system_processor_load_percent":  28.2
+                 }
+             ],
+    "network_log":  {
+                        "minutes":  5,
+                        "events":  188,
+                        "unreadable_events":  0,
+                        "names_looked_up":  [
+
+                                            ],
+                        "connections_attempted":  [
+
+                                                  ],
+                        "sends":  [
+
+                                  ],
+                        "requests":  [
+                                         {
+                                             "times":  1,
+                                             "address":  "https://edge.microsoft.com/componentupdater/api/v1/update",
+                                             "outcome":  "ERR_PROXY_CONNECTION_FAILED"
+                                         }
+                                     ],
+                        "requests_not_failed":  0
+                    }
+}

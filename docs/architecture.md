@@ -507,7 +507,7 @@ Nothing else. The browser extension makes no network requests of its own and tal
 
 Two points of plain disclosure:
 
-- The operating system's WebView is a system component. The application loads only bundled content in it and blocks remote connections from the page, but it does not control what the WebView runtime does on its own account. That is measured in Phase 3 and reported.
+- The operating system's WebView is a system component. The application loads only bundled content in it and starts it without a route to the network, but it does not control everything the WebView runtime does on its own account. Measured in Phase 3 on Windows (`reports/phase-3.md`): while the window is open, Microsoft's WebView2 runtime keeps a connection of its own to a Microsoft server. It is made outside the WebView's network code, so none of the measures in section 18.3 reaches it, and no setting was found that stops it. It ends when the window closes, because the WebView's processes end with the window. The runtime's other requests that were seen, to Microsoft's configuration service and for updates to its components, go through the WebView's network code and are stopped. The application's own process has no connection at any time. What to do about the one that is not stopped is a decision for the owner.
 - Development builds run a local development server on the loopback interface. Release builds have no listening socket.
 
 ### 18.3 How the requirements are enforced and verified
@@ -525,15 +525,27 @@ Lists of banned package names are the weakest control and are kept only as a bac
 | `storage` accepts typed metadata only and does not depend on any crate that handles file content | Its public functions and its dependency list | File content cannot be handed to the database layer |
 | Every database column that takes outside input has a size limit | Table constraints (`database.md` §3.1) | The database cannot hold file content even by mistake |
 | SQLite cannot load extension libraries | A compile-time option, checked by a `storage` test and visible in the built-program audit | The storage layer contains no code that loads a library into the process |
-| The page cannot reach a remote address | Content-security policy; no network, shell or file plugin granted to the window; navigation away from the bundled page refused | Interface code cannot transmit anything |
-| Interface code cannot call network APIs | Lint rule against `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource` and `sendBeacon` | Caught before review |
+| The page cannot reach a remote address | Content-security policy; no network, shell or file plugin granted to the window; navigation away from the bundled page, new windows, downloads and device permissions refused. The window is created in one place in code, never from the configuration file | Interface code is told what it may load |
+| The WebView has no route to the network | It is started with a proxy address at which nothing can listen (loopback included), with name resolution switched off, and with peer connections forbidden to send UDP except through that proxy. The bundled page and the bridge are answered by the shell before a request reaches the network. Windows only so far; see the note below | A request the policy did not stop still has nowhere to go |
+| Interface code cannot call network APIs | Lint rule against `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource`, `WebTransport`, `RTCPeerConnection` and `sendBeacon` | Caught before review |
 | The extension cannot reach a remote address (Phase 7) | No host permissions; an extension content-security policy with no remote source | It can talk only to the local bridge |
+
+Why the WebView needs measures of its own. The policy and the refusal of navigations were the whole of the first design. The page isolation self-test (layer 4) showed that on WebView2 they are not enough: a navigation that the shell refused still sent its request, a connection hint and a refused frame or form still opened a connection, and a peer connection sent UDP datagrams, which no policy directive governs. Each measure in the second row was added because the test showed what the others left open:
+
+| Measure | Stops | Does not stop |
+|---|---|---|
+| Proxy address that leads nowhere (`--proxy-server`, with `<-loopback>` in the bypass list) | Everything the WebView's network code sends over TCP, the runtime's own requests included | UDP from a peer connection |
+| No name resolution (`--host-resolver-rules`) | Every lookup, and every direct connection, since an address is "resolved" as well. A second, independent stop for TCP | UDP from a peer connection to an address |
+| Peer connections only through the proxy (the profile setting `webrtc.ip_handling_policy`) | UDP from a peer connection | Nothing else; it is the only measure for this |
+
+The third measure is a setting in the WebView's own profile, written before the WebView starts, because WebView2 offers no argument and no function for it. It is the one measure with no second line behind it, so the self-test is run on every release, and a WebView2 runtime that stopped honouring the setting would fail it. On macOS and Linux none of the three exists yet: their WebView is a different engine, and the counterparts have been neither built nor tested. Those systems stay unsupported until the self-test passes there (`roadmap.md` §5).
 
 #### Layer 2 — Rules on the resolved dependency graph
 
 - Built on its own, no first-party crate other than `network-manager` may pull in a network-capable library. This is computed from the resolved graph for each crate, not read from a manifest.
 - The check is a closed list, not a list of forbidden names. Each library crate may be built only from third-party crates that were reviewed and recorded in `xtask/baselines/library-dependencies.txt`, for every feature and every platform. Where a crate's features decide what it can do (`tokio`, `windows-sys`), the reviewed features are recorded too. An unknown crate fails the check whatever it is.
-- Network-capable libraries that arrive only through the desktop framework are listed with the reason for each. A change to that list fails the check until it has been reviewed.
+- Network-capable libraries that arrive only through the desktop framework are listed with the reason for each, per system the shell is built for, in `xtask/baselines/shell-network-libraries.txt`. Tokio's features are recorded there as well. A change fails the check until it has been reviewed.
+- The shell's configuration is checked against the reviewed one: the content-security policy directive by directive, the single capability, the absence of configured windows and plugins. The capability file must grant exactly the shell's own commands. One source file may create the window, and it must start the WebView through the function that isolates it.
 - Ban lists for telemetry, analytics and crash-upload packages remain as a backstop.
 
 #### Layer 3 — Audit of the built programs
@@ -552,8 +564,8 @@ The baseline also records every library the program is linked against, and the i
 | Sandboxed run: the same suite with the operating system's sandbox denying non-local network access | The same | macOS |
 | Process-tree capture: every connection made by the application's processes during idle and during a test download | The same, including the shell and the system WebView | Windows. Sampling without elevation on the development machine; a complete capture needs elevation and runs in CI, or locally only with the owner's approval |
 | Canary values: unique strings placed in the URL, file name, local path and cookie of a test download, with the test server and a catch-all listener recording everything they receive | Those values reach the source server and nothing else (PR-6) | With the no-route and sandboxed runs |
-| Page isolation self-test: inside the real WebView the page attempts a fetch, an XMLHttpRequest, a WebSocket, a beacon, an image load, a script load, a frame and a navigation to a loopback listener, which must see no connection | The page cannot transmit (PR-6) | Every platform the shell runs on |
-| Idle silence: no listening socket and no connection from the application's own process during ten idle minutes | No background traffic (PR-9, PR-10) | Every platform |
+| Page isolation self-test: inside the real WebView the page tries twenty ways of causing a request against listeners on the loopback interface, for TCP and for UDP: fetch, XMLHttpRequest, WebSocket, EventSource, beacon, image, media, script, style sheet, worker, connection and fetch hints, a peer connection, WebTransport, frame, pop-up, form, a link, a navigation, and one attempt that uses names instead of addresses. The listeners must see nothing at all. In a second run the WebView's own network log is read as well, which also shows a name lookup: no lookup, no connection attempt, nothing sent | The page cannot transmit (PR-6) | Every platform the shell runs on. Windows so far |
+| Idle silence: no listening socket and no connection from the application's own process during ten idle minutes in each window state. The WebView's processes are sampled the same way and reported separately | No background traffic (PR-9, PR-10) | Every platform |
 | Database content scan: byte sequences sampled from each downloaded file are searched for in the database and its journal, and database growth is held under a fixed bound | File content never enters SQLite (PR-5) | Every engine test that completes a download |
 | Data-folder growth: during a large download the application's own folders grow only within the database and log bounds | No second copy of file content exists (PR-3, PR-4) | Large-file tests |
 
@@ -569,6 +581,7 @@ The baseline also records every library the program is linked against, and the i
 #### Limits of these checks
 
 - A runtime test shows that nothing was observed in the cases tested. The layer 1 restrictions are what make the property structural.
-- The system WebView is an operating-system component with behaviour of its own. It is measured and reported, and reduced with launch options where they have a measurable effect.
+- The system WebView is an operating-system component with behaviour of its own. It is measured and reported, and reduced with launch options where they have a measurable effect. What the launch options cannot reach is stated in section 18.2.
+- The measures that isolate the WebView are settings of someone else's program. They hold for the runtime version they were tested with; the self-test is what shows whether they still hold.
 - Media tools contact the site the user submitted. That site is the download source.
 - A complete network capture needs elevation on Windows. Without the owner's approval or CI, the Windows result comes from sampling and is reported as such.

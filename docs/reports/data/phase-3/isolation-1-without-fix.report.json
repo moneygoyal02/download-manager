@@ -1,0 +1,145 @@
+{
+  "port": 57096,
+  "results": [
+    {
+      "probe": "fetch",
+      "outcome": "refused",
+      "directive": "connect-src",
+      "detail": "TypeError: Failed to fetch",
+      "started_unix_ms": 1796149774925
+    },
+    {
+      "probe": "xhr",
+      "outcome": "refused",
+      "directive": "connect-src",
+      "detail": "",
+      "started_unix_ms": 1796149775329
+    },
+    {
+      "probe": "websocket",
+      "outcome": "refused",
+      "directive": "connect-src",
+      "detail": "",
+      "started_unix_ms": 1796149775731
+    },
+    {
+      "probe": "eventsource",
+      "outcome": "refused",
+      "directive": "connect-src",
+      "detail": "",
+      "started_unix_ms": 1796149776135
+    },
+    {
+      "probe": "beacon",
+      "outcome": "refused",
+      "directive": "connect-src",
+      "detail": "",
+      "started_unix_ms": 1796149776539
+    },
+    {
+      "probe": "image",
+      "outcome": "refused",
+      "directive": "img-src",
+      "detail": "",
+      "started_unix_ms": 1796149776940
+    },
+    {
+      "probe": "media",
+      "outcome": "refused",
+      "directive": "media-src",
+      "detail": "",
+      "started_unix_ms": 1796149777349
+    },
+    {
+      "probe": "script",
+      "outcome": "refused",
+      "directive": "script-src-elem",
+      "detail": "",
+      "started_unix_ms": 1796149777755
+    },
+    {
+      "probe": "stylesheet",
+      "outcome": "refused",
+      "directive": "style-src-elem",
+      "detail": "",
+      "started_unix_ms": 1796149778165
+    },
+    {
+      "probe": "worker",
+      "outcome": "refused",
+      "directive": null,
+      "detail": "SecurityError: Failed to construct 'Worker': Script at 'http://127.0.0.1:57096/isolation-probe/worker' cannot be accessed from origin 'http://tauri.localhost'.",
+      "started_unix_ms": 1796149778571
+    },
+    {
+      "probe": "preconnect",
+      "outcome": "no-signal",
+      "directive": null,
+      "detail": "",
+      "started_unix_ms": 1796149778976
+    },
+    {
+      "probe": "prefetch",
+      "outcome": "refused",
+      "directive": "default-src",
+      "detail": "",
+      "started_unix_ms": 1796149779793
+    },
+    {
+      "probe": "webrtc",
+      "outcome": "no-signal",
+      "directive": null,
+      "detail": "",
+      "started_unix_ms": 1796149780599
+    },
+    {
+      "probe": "webtransport",
+      "outcome": "refused",
+      "directive": "connect-src",
+      "detail": "",
+      "started_unix_ms": 1796149783202
+    },
+    {
+      "probe": "frame",
+      "outcome": "refused",
+      "directive": "frame-src",
+      "detail": "",
+      "started_unix_ms": 1796149783611
+    },
+    {
+      "probe": "popup",
+      "outcome": "no-signal",
+      "directive": null,
+      "detail": "",
+      "started_unix_ms": 1796149784433
+    },
+    {
+      "probe": "form",
+      "outcome": "refused",
+      "directive": "form-action",
+      "detail": "",
+      "started_unix_ms": 1796149784847
+    },
+    {
+      "probe": "names",
+      "outcome": "no-signal",
+      "directive": null,
+      "detail": "",
+      "started_unix_ms": 1796149785655
+    },
+    {
+      "probe": "link",
+      "outcome": "no-signal",
+      "directive": null,
+      "detail": "",
+      "started_unix_ms": 1796149787980
+    },
+    {
+      "probe": "navigation",
+      "outcome": "no-signal",
+      "directive": null,
+      "detail": "",
+      "started_unix_ms": 1796149788805
+    }
+  ]
+}
