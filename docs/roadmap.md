@@ -52,8 +52,8 @@ Decisions made by the project owner on 2026-12-01, in two reviews.
 | D13 | Implementation order | **Set by the owner** | Section 3 |
 | D14 | Old drafts | **Keep** | The nine superseded files in the OneDrive folder are left untouched until the owner confirms the new repository holds every required document |
 | D15 | Reporting | **Rule** | Actual test results and measurements only. No claim of platform support or performance that has not been tested. The eight-point report follows every phase |
-| D16 | Third-party licences that are not permissive | **Open; asked 2026-12-01** | MPL-2.0: one small crate that ends up in the program (`option-ext`, required by Tauri itself and by `directories`), four crates used only while Tauri builds, three development tools. CC-BY-4.0: one data package used only by development tools. Details and recommendation in `phase-3-plan.md` §11.4 |
-| D17 | Library for interface component tests | **Open; asked 2026-12-01** | The listed jsdom 31.0.1 does not start on the installed Node.js 22.14.0. Options: an older jsdom, a newer Node.js (an installation), or another library. `phase-3-plan.md` §11.4 |
+| D16 | Third-party licences that are not permissive | **Decided 2026-12-01** | MPL-2.0 is accepted for third-party packages that are used unmodified, and the notices file names the source of each. CC-BY-4.0 is accepted for data packages used only by development tools. No third-party file is changed or copied into the repository without a new decision; the licence check refuses any package that is not the registry's own copy. Everything else outside the list still comes to the owner. Background in `phase-3-plan.md` §11.4 |
+| D17 | Library for interface component tests | **Decided 2026-12-01** | jsdom 29.1.1, the newest release that runs on the installed Node.js 22.14.0. Test-only. To be revisited when Node.js is next updated |
 
 ### 2.1 Still open
 
@@ -62,8 +62,6 @@ Decisions made by the project owner on 2026-12-01, in two reviews.
 | Branding (D2) | Before Phase 7 starts, and before any build leaves this machine | Phase 7 is the first time identifiers are registered outside the app's own folders: native-messaging host names and extension ids |
 | Project licence (D9) | Before the repository or any build is shared with anyone else | The licence file, the dependency policy and tool distribution depend on it |
 | Private GitHub repository (D8) | When the owner is ready | CI is the only place macOS and Linux can be verified; until then both are reported as not run |
-| Licences that are not permissive (D16) | Before the Tauri shell is added to the workspace | Tauri cannot be built without the MPL-2.0 crates, and the licence check fails until the policy says what is accepted |
-| Component-test library (D17) | Before Phase 3 is reported | The 14 component tests cannot run until it is settled |
 | Update checks on or off by default | Phase 12 | A privacy default. Until decided, the app makes no update requests |
 | Signing certificates | Phase 12 | Signed installers need the owner's certificates |
 
@@ -84,7 +82,7 @@ Decisions made by the project owner on 2026-12-01, in two reviews.
 
 - No licence file is added and no licence is declared in package metadata. Packages are marked private and unpublishable.
 - The dependency allow-list contains only licences that suit both a proprietary and an open-source outcome. Anything else fails CI and is brought to the owner as an explicit decision.
-- The list is `xtask/baselines/licences.txt`. `cargo xtask licenses` reads every package from the resolved graphs of both ecosystems and judges it by the strongest role it plays: shipped, build-time or development. Licences waiting for the owner are listed there under their own heading and fail the check until answered (D16).
+- The list is `xtask/baselines/licences.txt`. `cargo xtask licenses` reads every package from the resolved graphs of both ecosystems and judges it by the strongest role it plays: shipped, build-time or development. Licences waiting for the owner are listed there under their own heading and fail the check until answered. D16 settled the first such case.
 - Third-party notices are generated from the real dependency graph from Phase 3 on.
 
 ## 3. Implementation order

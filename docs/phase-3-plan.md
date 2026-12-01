@@ -456,6 +456,8 @@ Nothing else was installed and no system setting was changed. No elevated comman
 
 ### 11.4 Decisions requested from the owner
 
+**All three were answered on 2026-12-01:** option a for decision 1 (jsdom 29.1.1), the recommendation for decision 2 (MPL-2.0 for unmodified packages, CC-BY-4.0 for development-only data), and "run now" for decision 3. The text below is kept as it was put to the owner. Section 12 records what followed.
+
 **Decision 1: the library for interface component tests (D17).**
 
 | Option | What it means |

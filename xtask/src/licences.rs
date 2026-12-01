@@ -78,6 +78,9 @@ struct Item {
     scope: String,
     /// Where the exact source of this version can be obtained.
     source: String,
+    /// Whether this is the registry's own copy, pinned by a checksum in the lockfile. A patched,
+    /// vendored or git copy is not, and cannot be shown to be unmodified.
+    from_registry: bool,
     folder: Option<PathBuf>,
 }
 
@@ -144,6 +147,18 @@ impl Policy {
     }
 }
 
+/// The policy's verdict on one package.
+fn judge(policy: &Policy, item: &Item) -> Verdict {
+    if !item.from_registry && item.role != Role::NotBuilt {
+        // The licences are accepted for packages used as published. Some of them (MPL-2.0) put
+        // conditions on changed copies, so a copy from anywhere else is refused outright.
+        return Verdict::Refused(
+            "it is not the registry's own copy, so it cannot be shown to be unmodified".to_owned(),
+        );
+    }
+    policy.verdict(item.licence.as_deref(), item.role)
+}
+
 fn contains(list: &[String], candidate: &str) -> bool {
     list.iter().any(|licence| licence.eq_ignore_ascii_case(candidate))
 }
@@ -178,10 +193,7 @@ pub fn run(repository: &Path, arguments: &[String]) -> Result<(), String> {
                 &right.version,
             ))
     });
-    let verdicts: Vec<Verdict> = items
-        .iter()
-        .map(|item| policy.verdict(item.licence.as_deref(), item.role))
-        .collect();
+    let verdicts: Vec<Verdict> = items.iter().map(|item| judge(&policy, item)).collect();
 
     for ecosystem in ["Rust", "JavaScript"] {
         println!("{}", summary_line(ecosystem, &items));
@@ -298,7 +310,7 @@ fn rust_items(repository: &Path) -> Result<Vec<Item>, String> {
     for package in lockfile
         .packages
         .iter()
-        .filter(|package| package.is_third_party())
+        .filter(|package| !lockfile.is_member(package))
     {
         let (role, platforms) = strongest
             .get(&package.id)
@@ -319,6 +331,10 @@ fn rust_items(repository: &Path) -> Result<Vec<Item>, String> {
             role,
             scope,
             source: format!("https://crates.io/crates/{}/{}", package.name, package.version),
+            from_registry: package
+                .source
+                .as_deref()
+                .is_some_and(|source| source.starts_with("registry+")),
             folder: Some(package.folder().to_owned()),
         });
     }
@@ -372,9 +388,7 @@ impl<'metadata> Graph<'metadata> {
     }
 
     fn is_third_party(&self, id: &str) -> bool {
-        self.packages
-            .get(id)
-            .is_some_and(|package| package.is_third_party())
+        !self.members.iter().any(|member| member.id == id)
     }
 
     /// Everything any crate of this repository reaches, through any kind of dependency.
@@ -501,7 +515,16 @@ struct JavaScriptPackage {
     license: Option<String>,
 }
 
+/// Files in which pnpm records patches applied to third-party packages.
+const PATCH_RECORDS: &[&str] = &["pnpm-workspace.yaml", "package.json", "pnpm-lock.yaml"];
+
 fn javascript_items(repository: &Path) -> Result<Vec<Item>, String> {
+    // pnpm installs each package as published and checks it against the hash in the lockfile,
+    // unless a patch is configured. No patch is configured in this repository; if one appears, no
+    // JavaScript package can be shown to be unmodified until it is reviewed.
+    let patched = PATCH_RECORDS.iter().any(|name| {
+        std::fs::read_to_string(repository.join(name)).is_ok_and(|text| text.contains("patchedDependencies"))
+    });
     let bundled: BTreeSet<(String, String)> = pnpm_licences(repository, true)?
         .into_iter()
         .flat_map(|package| {
@@ -529,6 +552,7 @@ fn javascript_items(repository: &Path) -> Result<Vec<Item>, String> {
                     String::new()
                 },
                 source: format!("https://www.npmjs.com/package/{}/v/{version}", package.name),
+                from_registry: !patched,
                 folder: package.paths.get(index).cloned(),
             });
         }
@@ -745,6 +769,23 @@ mod tests {
             policy.verdict(Some("MIT AND MPL-2.0"), Role::Development),
             Verdict::AwaitingDecision
         );
+    }
+
+    #[test]
+    fn a_copy_from_outside_the_registry_is_refused_whatever_its_licence() {
+        let item = |from_registry: bool| Item {
+            ecosystem: "Rust",
+            name: "example".to_owned(),
+            version: "1.0.0".to_owned(),
+            licence: Some("MIT".to_owned()),
+            role: Role::Shipped,
+            scope: String::new(),
+            source: String::new(),
+            from_registry,
+            folder: None,
+        };
+        assert_eq!(judge(&policy(), &item(true)), Verdict::Accepted);
+        assert!(matches!(judge(&policy(), &item(false)), Verdict::Refused(_)));
     }
 
     #[test]

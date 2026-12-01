@@ -6,14 +6,18 @@
 # these lists. Such a package is taken to the project owner as an explicit decision; nothing is
 # added here without one.
 #
+# Every package must also be the registry's own copy, pinned by a checksum in the lockfile. A
+# patched, vendored or git copy fails the check whatever its licence. No third-party file is
+# changed or copied into this repository without a new decision by the owner.
+#
 # A package is judged by the strongest role it plays:
 #   shipped      linked into a distributed program, or bundled into the interface
 #   build-time   build scripts and procedural macros; they run during the build only
 #   development  tests and tooling
 
 [accepted]
-# For every role, including shipped code. All of these are permissive: they ask that the licence
-# text and copyright notice be kept, which the generated notices file does.
+# For every role, including shipped code. All but the last are permissive: they ask that the
+# licence text and copyright notice be kept, which the generated notices file does.
 MIT
 MIT-0
 Apache-2.0
@@ -29,12 +33,12 @@ Python-2.0
 Unicode-3.0
 Unlicense
 CC0-1.0
+MPL-2.0  # Owner's decision D16, 2026-12-01: accepted for packages used unmodified. The notices file names the source of each one
 
 [accepted-for-tools]
 # Additionally accepted for build-time and development packages, which are never distributed.
-# Empty until the owner decides.
+CC-BY-4.0  # Owner's decision D16, 2026-12-01: accepted for data packages used only by development tools
 
 [awaiting-decision]
-# Put to the owner on 2026-12-01. A package that needs one of these fails the check until answered.
-MPL-2.0    # weak copyleft, file by file: changes to the covered files must be published, and the source of those files must stay available
-CC-BY-4.0  # attribution licence on a data package that only development tools use
+# Nothing is waiting. A licence is listed here while a question about it is with the owner; packages
+# that need it fail the check until it is answered.
