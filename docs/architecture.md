@@ -209,7 +209,7 @@ Specified in `database.md`: SQLite in WAL mode, one writer thread, migrations, a
 
 ### 8.1 Stack
 
-React, TypeScript, Vite and Tailwind CSS, with Radix UI primitives for accessible dialogs, menus and tabs, TanStack Table and TanStack Virtual for the list, and a small Zustand store. Icons are individual inline SVGs. Exact versions are pinned when the workspace is created.
+React, TypeScript, Vite and Tailwind CSS, TanStack Table and TanStack Virtual for the list, and a small Zustand store. Dialogs use the browser's own `<dialog>` element, which is accessible by itself; Radix UI primitives are added for menus and tabs when the interface needs them (Phase 5B). Icons are individual inline SVGs. Exact versions are pinned when the workspace is created.
 
 ### 8.2 Layout
 
@@ -408,7 +408,7 @@ A passing run on one OS is never taken as evidence for another: the engine suite
 - **Cross-compilation.** macOS bundles cannot be built on Windows and Linux packages need Linux. All three come from CI runners, not from the development machine.
 - **Signing.** Windows and macOS signing need certificates and an Apple developer account that only the project owner can provide (Phase 12).
 - **TLS provider.** According to its build documentation, the HTTP stack's default cryptography provider needs CMake and NASM to build on Windows, and this machine has neither. The plan is to start with the alternative provider that builds with the MSVC toolchain alone, confirm that when the workspace is created, and compare the two in Phase 10.
-- **Third-party licences.** A notices file is generated from the dependency graph and CI enforces a licence allow-list. FFmpeg and yt-dlp are credited in the About dialog with links to their sources. The project's own licence is undecided (decision D9); until it is, the allow-list contains only licences that suit both a proprietary and an open-source outcome (`roadmap.md` §2.3).
+- **Third-party licences.** A notices file is generated from the dependency graph and CI enforces a licence allow-list (`cargo xtask licenses`; the policy is `xtask/baselines/licences.txt`). FFmpeg and yt-dlp are credited in the About dialog with links to their sources. The project's own licence is undecided (decision D9); until it is, the allow-list contains only licences that suit both a proprietary and an open-source outcome (`roadmap.md` §2.3).
 
 ## 15. Requirement traceability
 
@@ -524,6 +524,7 @@ Lists of banned package names are the weakest control and are kept only as a bac
 | The HTTP client type is private to `network-manager`, whose public functions can express only a GET or a HEAD with no body | Rust visibility, and a request type with exactly two variants | No other crate can write an upload request |
 | `storage` accepts typed metadata only and does not depend on any crate that handles file content | Its public functions and its dependency list | File content cannot be handed to the database layer |
 | Every database column that takes outside input has a size limit | Table constraints (`database.md` §3.1) | The database cannot hold file content even by mistake |
+| SQLite cannot load extension libraries | A compile-time option, checked by a `storage` test and visible in the built-program audit | The storage layer contains no code that loads a library into the process |
 | The page cannot reach a remote address | Content-security policy; no network, shell or file plugin granted to the window; navigation away from the bundled page refused | Interface code cannot transmit anything |
 | Interface code cannot call network APIs | Lint rule against `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource` and `sendBeacon` | Caught before review |
 | The extension cannot reach a remote address (Phase 7) | No host permissions; an extension content-security policy with no remote source | It can talk only to the local bridge |
@@ -531,12 +532,15 @@ Lists of banned package names are the weakest control and are kept only as a bac
 #### Layer 2 — Rules on the resolved dependency graph
 
 - Built on its own, no first-party crate other than `network-manager` may pull in a network-capable library. This is computed from the resolved graph for each crate, not read from a manifest.
+- The check is a closed list, not a list of forbidden names. Each library crate may be built only from third-party crates that were reviewed and recorded in `xtask/baselines/library-dependencies.txt`, for every feature and every platform. Where a crate's features decide what it can do (`tokio`, `windows-sys`), the reviewed features are recorded too. An unknown crate fails the check whatever it is.
 - Network-capable libraries that arrive only through the desktop framework are listed with the reason for each. A change to that list fails the check until it has been reviewed.
 - Ban lists for telemetry, analytics and crash-upload packages remain as a backstop.
 
 #### Layer 3 — Audit of the built programs
 
 Each built executable is scanned for the operating-system networking functions it imports, and the result is compared with a recorded baseline for that program. The bridge must import none. The engine may use sockets but not the system HTTP stacks. Any new import fails the check until it has been reviewed. This examines what was actually built, whatever the manifests say.
+
+The baseline also records every library the program is linked against, and the imports that start another program or load code at run time. Those last two are the routes an import table cannot follow, so they are listed with their reasons and left to the runtime tests.
 
 #### Layer 4 — Runtime network tests
 

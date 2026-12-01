@@ -29,6 +29,8 @@ PRAGMA journal_size_limit = 16777216; -- keep the WAL file from growing without 
 
 The database file lives in the per-user application data directory (never in a roaming or cloud-synchronised location) and is readable by the owning user only.
 
+SQLite is compiled from its bundled source without the loader for extension libraries (`SQLITE_OMIT_LOAD_EXTENSION`, set in `.cargo/config.toml`). The SQL function `load_extension()` does not exist in this build. A test in `storage` checks both.
+
 ## 3. Schema
 
 Columns marked `-- added` extend the tables recommended in the brief; each addition is explained in section 4. All timestamps are Unix milliseconds in UTC. All tables are `STRICT`.

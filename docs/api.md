@@ -51,6 +51,7 @@ Both carry the same envelopes, defined once as Rust types in `ipc-protocol`. Typ
 
 - `id` is chosen by the client and echoed in the response. Events have no `id`.
 - Unknown fields in requests are rejected. Unknown fields in responses and events are ignored by clients, so the engine can add fields without a version bump.
+- The order of keys inside a JSON object carries no meaning. Neither side may depend on it.
 - Integers (ids, sizes, offsets, timestamps) are always below $2^{53}$, so they are exact as JavaScript numbers. The engine refuses a file size at or above that bound.
 
 ### 1.4 Handshake and versioning
@@ -69,6 +70,7 @@ The first request on a connection must be `engine.hello`:
 ```
 
 - The engine picks the highest protocol version both sides support, or refuses with `protocol_unsupported`.
+- Any other request that arrives before the handshake is refused with `handshake_required`.
 - `capabilities` lists what this engine build actually implements on this platform. The UI disables anything missing and says why; it never simulates a missing feature.
 - A breaking change increments the protocol number. The shell replaces an engine it cannot talk to (see `architecture.md` §3.5).
 
@@ -145,11 +147,14 @@ Progress is sent as compact rows of `[id, bytes_done, bytes_per_second, connecti
 
 | Group | Codes |
 |---|---|
-| Protocol | `protocol_unsupported`, `bad_request`, `unknown_method`, `forbidden_for_role`, `rate_limited`, `too_large` |
+| Protocol | `protocol_unsupported`, `handshake_required`, `bad_request`, `unknown_method`, `forbidden_for_role`, `rate_limited`, `too_large` |
+| Engine state | `engine_unavailable`: the engine is not running or is shutting down. Marked retryable |
 | Input | `url_invalid`, `url_blocked`, `path_invalid`, `not_found`, `conflict` |
 | Capability | `unsupported`, `unsupported_on_platform`, `tool_missing` |
 | Transfer | The codes in `download-engine.md` §15 |
 | Internal | `internal` (with a correlation id that appears in the log) |
+
+Phase 3 implements `protocol_unsupported`, `handshake_required`, `bad_request`, `unknown_method`, `forbidden_for_role`, `engine_unavailable` and `internal`. The others arrive with the features that need them.
 
 ## 2. Native-messaging protocol
 

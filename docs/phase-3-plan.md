@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | **Approved in principle by the project owner on 2026-12-01, with the conditions in section 1.3.** Nothing has been executed or installed. Step A is paused at the installer's confirmation screen: the owner chooses between two routes in section 2.1. Work starts after Step A passes the read-only checks there |
-| Revision | 3 (2026-12-01): Step A expectation corrected after the installer showed 4.36 GB; two routes. Revision 2 added the owner's conditions, the local-only repository, the strengthened privacy checks and the stop conditions |
+| Status | **In progress.** Approved in principle by the project owner on 2026-12-01, with the conditions in section 1.3. Steps A and B are done and verified. Steps 1 to 6 are complete, and the interface and the development checks are built. The shell, the measurements and the report wait for three decisions by the owner. Section 11 has the details |
+| Revision | 4 (2026-12-01): section 11 added, with progress, findings and the decisions requested. Revision 3 corrected the Step A expectation after the installer showed 4.36 GB. Revision 2 added the owner's conditions, the local-only repository, the strengthened privacy checks and the stop conditions |
 
 ## 1. Scope, conditions and order
 
@@ -236,10 +236,11 @@ C:\download-manager\
 │   ├── storage/
 │   └── service-host/
 ├── packages/protocol/        generated TypeScript types
-├── xtask/                    graph rules, built-program audit, placeholder check
+├── xtask/                    graph rules, built-program audit, licence check, placeholder check
+│   └── baselines/            the reviewed lists those checks compare against
 ├── scripts/                  smoke test, measurements, development helpers
 ├── docs/                     these documents, plus reports/
-├── Cargo.toml, Cargo.lock, rust-toolchain.toml, clippy.toml, deny.toml
+├── Cargo.toml, Cargo.lock, rust-toolchain.toml, clippy.toml
 ├── package.json, pnpm-workspace.yaml, pnpm-lock.yaml
 └── README.md
 ```
@@ -285,9 +286,11 @@ The newest of these needs Rust 1.92; the pinned toolchain is 1.100.1.
 | `prettier` (development) | 3.10.1 | MIT | Formatting |
 | `@types/react`, `@types/react-dom` (development) | 19.3.3, 19.3.0 | MIT | Types |
 
+Two entries of this table did not survive contact with the machine: the Radix dialog is not used, and jsdom 31.0.1 does not start on the installed Node.js. Section 11.3 explains both.
+
 Two versions are held back on purpose. TypeScript stays on 6.0.x because the lint tooling supports versions below 6.1 and the current release is 7.0.2. ESLint stays on 9.x because the accessibility plugin supports up to 9 and the current release is 10.16.
 
-Every direct dependency above is under a permissive licence. Transitive dependencies are checked against the policy in `roadmap.md` §2.3 from the resolved dependency graph, and the result is in the phase report. A dedicated licence tool is not installed for this; if a fuller check is wanted, I ask first.
+Every direct dependency above is under a permissive licence. Transitive dependencies are checked against the policy in `roadmap.md` §2.3 from the resolved dependency graph, and the result is in the phase report. That check has found packages outside the policy: section 11.4, decision 2. A dedicated licence tool is not installed for this; if a fuller check is wanted, I ask first.
 
 ## 5. Tests
 
@@ -411,3 +414,109 @@ No unapproved change will be made. Specifically:
 - Branding stays on placeholders and no licence is declared.
 - The interface stays within the four items in section 1.1.
 - The phase report states what was actually tested and measured, per platform, and nothing more.
+
+## 11. Progress and findings (2026-12-01)
+
+This section records what has actually happened. Sections 1 to 10 are the plan as approved and are left as they were, apart from notes that point here.
+
+### 11.1 Steps A and B as carried out
+
+| Step | What happened | Checked |
+|---|---|---|
+| A, Windows 10 SDK | Done by the owner in the Visual Studio Installer, by route 2: the "Desktop development with C++" workload was kept, which installed the SDK and "C++ core desktop features". The installer showed 4.36 GB | The read-only checks of section 2.1 passed: SDK 10.0.19041.0 with `kernel32.lib`, `ucrt.lib`, `windows.h`, `stdio.h` and `rc.exe`; Visual Studio reports the installation as complete, with no error record |
+| B, Rust | Done by me, exactly as listed in section 2.2: rustup 1.29.3 from the versioned address, Rust 1.100.1, components `rustc`, `cargo`, `rust-std`, `rustfmt`, `clippy`, target `x86_64-pc-windows-msvc` | Installer: 12,839,424 bytes, SHA-256 equal to the published value. It carries no Authenticode signature, so its identity rests on that hash. `%USERPROFILE%\.rustup` is 633.6 MB; `%USERPROFILE%\.cargo\bin` was 12.2 MB (one launcher with 14 names). One entry was added to the front of the user PATH (26 characters). The system PATH is unchanged (1,301 characters before and after). One uninstall entry for the current user; no service, no scheduled task. The installer and its temporary folder were deleted. A test program compiled and linked with the Build Tools' linker |
+
+Nothing else was installed and no system setting was changed. No elevated command was run.
+
+### 11.2 State of the work breakdown
+
+| # | Step | State |
+|---|---|---|
+| 1 | Repository | Done (`f629e47`) |
+| 2–6 | Toolchains and workspaces, `ipc-protocol`, `platform-services`, `storage`, `service-host` | Done (`bc194d4`, `d760d1f`) |
+| 7 | Tauri shell | Not started. Waits for decision 2 in section 11.4 |
+| 8 | Interface skeleton | Built (`5e494a6`). Type-check, lint, formatting, production build and the 14 logic tests pass. The 14 component tests have not run: decision 1 |
+| 9 | Quality gates | The `xtask` checks exist and pass, except the licence check, which fails on five packages until decision 2. The checks of the shell's configuration, the shell's import baseline and the CI workflow file follow step 7 |
+| 10 | Measurements and runtime privacy tests | Not started. Needs step 7 and decision 3 |
+| 11 | Report | Not started |
+
+### 11.3 Where the work differs from this plan
+
+| Subject | The plan | What happened |
+|---|---|---|
+| Commits | One per step | Steps 2 to 6 are one commit, and the interface with the `xtask` checks is another. Each commit passed every check that could run at that point |
+| Order of steps 7 and 8 | Shell, then interface | The interface was built first, because the shell embeds the built interface |
+| Dialog library | `@radix-ui/react-dialog` 1.3.1 | Not used. The browser's own `<dialog>` element does the job without a dependency |
+| jsdom | 31.0.1 | Installed as listed, but it does not start on Node.js 22.14.0: it needs 22.22.2 or later. This is an error in the plan. I checked the Node.js range of Vitest and not that of jsdom. Decision 1 |
+| Licences | Section 4: every direct dependency is permissive | That is true of the direct dependencies. `option-ext`, under MPL-2.0, came in behind `directories` in step 4, and the work went on to steps 5 and 6. Stop condition 4 applied at that moment and I should have stopped and asked then. Decision 2 |
+| `deny.toml` | Listed in the directory layout | Not created. `cargo-deny` is not installed, and a configuration that has never run would claim more than was tested. The policy is `xtask/baselines/licences.txt` and `cargo xtask licenses` enforces it |
+| SQLite build | The bundled build as it comes | Compiled without its loader for extension libraries (`d760d1f`). The audit of the built program showed an import that loads code at run time; the option removes it, and a test fails if the option is lost |
+| Interface tests | One test environment | Two. Logic tests run in plain Node.js, component tests in a simulated document. The logic tests therefore run today |
+| Crate cache | The crates of section 4.1 and their dependencies | It also holds the sources of Tauri's dependency graph for Windows, macOS and Linux. They were downloaded when that graph was resolved in a scratch manifest to list its licences. None of it has been compiled and the workspace does not depend on it yet. The cache is 500 MB |
+
+### 11.4 Decisions requested from the owner
+
+**Decision 1: the library for interface component tests (D17).**
+
+| Option | What it means |
+|---|---|
+| a. jsdom 29.1.1 | The newest jsdom that supports Node.js 22.14 (it declares 22.13 or later). Two major versions behind the listed one. MIT. Used only by tests, never shipped. No installation. Not yet tried here |
+| b. Update Node.js to 22.22.2 or later | Keeps jsdom 31.0.1. It is an installation on the owner's machine and affects the owner's other Node.js work |
+| c. happy-dom 21.0.4 | A different library, not in this plan. MIT, supports Node.js 20 and later |
+
+Recommendation: a. It changes nothing on the machine and can be reversed when Node.js is next updated.
+
+**Decision 2: licences that are not permissive (D16).**
+
+`cargo xtask licenses` lists every package of both ecosystems with its role. Today: 74 Rust packages (41 shipped, 15 build-time, 13 development, 5 only for platforms this project does not build for) and 357 JavaScript packages (5 shipped, 352 development). Five do not meet the present policy:
+
+| Package | Licence | Role | Why it is there |
+|---|---|---|---|
+| `option-ext` 0.2.0 (Rust) | MPL-2.0 | Shipped, every platform | A helper of about 90 lines used by `dirs-sys`, which finds the per-user folders. `directories` uses it, and so does Tauri itself |
+| `lightningcss` 1.33.0 and its Windows binary (JavaScript) | MPL-2.0 | Development | The CSS compiler inside Vite and Tailwind. Its output is our own CSS |
+| `axe-core` 4.14.1 (JavaScript) | MPL-2.0 | Development | The accessibility rules behind the lint plugin |
+| `caniuse-lite` (JavaScript) | CC-BY-4.0 | Development | Browser-support data used by the lint tooling |
+
+Tauri adds to this. Its dependency graph was resolved in a scratch manifest, without building anything: 227 third-party crates on Windows, 230 on macOS and 301 on Linux. Five are under MPL-2.0 on every platform, and everything else is permissive. Of the five, only `option-ext` is linked into the program. The other four (`cssparser`, `cssparser-macros`, `dtoa-short`, `selectors`) are used by Tauri's build-time code alone.
+
+What MPL-2.0 asks, as an engineering reading and not legal advice: the licence covers the files of that package only. They may be combined with code under any other licence, proprietary or open. The source of the covered files must stay available to whoever receives the program, and changes made to those files must be published under the same licence. The notices file already gives the address of the exact source of every shipped package.
+
+Recommendation:
+
+- Accept MPL-2.0 for third-party packages that are used unmodified, in any role, with the notices file naming their source.
+- Add a rule that MPL-covered files are never changed or copied into this repository without a new decision.
+- Accept CC-BY-4.0 for development-only data packages.
+- Everything else outside the list still stops the work and comes to the owner.
+
+If MPL-2.0 is refused, Tauri cannot be used as it stands, because its own code links `option-ext`.
+
+**Decision 3: when to run the tests that open windows.**
+
+The smoke test, the page isolation self-test and the idle measurements start the application several times and need about 40 minutes during which the machine is otherwise idle: ten minutes in each of three window states, plus the start-up runs. Activity on the machine during that time would distort the measurements. The owner chooses when they run.
+
+### 11.5 Results so far, on Windows
+
+| Check | Result |
+|---|---|
+| `cargo fmt --check`; `cargo clippy --workspace --all-targets -- -D warnings` | Clean |
+| Rust tests | 92 passed: `ipc-protocol` 18, `platform-services` 14, `storage` 13, `service-host` 17, `xtask` 30 |
+| `cargo xtask check-types` | The 20 generated files are up to date |
+| `cargo xtask check-architecture` | 8 checks pass. Each rule was also run against a deliberate violation, 15 cases in all, and failed as intended every time |
+| `cargo xtask audit-binary engine-tests` | Passes. The engine-side crates linked into one program import from 14 libraries, none of them a networking library, and import no networking function. An added socket call was detected. The library list was compared with the output of Microsoft's `dumpbin` and is the same |
+| `cargo xtask licenses` | Fails, as intended, on the five packages of decision 2. Nothing else is outside the policy |
+| TypeScript type-check, ESLint, Prettier | Clean |
+| Interface production build | Passes: script 235.02 kB (73.94 kB compressed), style sheet 8.61 kB, page 0.44 kB |
+| Interface logic tests | 14 passed, in 2 files |
+| Interface component tests | Not run: 14 tests in 2 files wait for decision 1 |
+| Shell, smoke test, isolation self-test, measurements | Not built and not run yet |
+| macOS and Linux | Not run |
+
+Sizes on disk: build output 804 MB, `node_modules` 187 MB, crate cache 500 MB.
+
+### 11.6 Noted for step 7
+
+Found while reading Tauri's resolved graph and the source of the single-instance plugin. Nothing here has been built yet.
+
+- `tauri-plugin-single-instance` 2.5.5 is the only crate in that graph that switches on Tokio's networking module, and it does so on every platform. On macOS it uses it for a local Unix-domain socket. On Linux it talks to the session D-Bus through `zbus`. On Windows it uses a named mutex and a window message and opens no socket, but the module is compiled in all the same.
+- First-party code still cannot use that module: the lint rejects it, as the self-test in `cargo xtask check-architecture` shows.
+- When the shell is built, these crates are listed with their reasons as section 8.1 requires, the audit of `dlm-desktop.exe` shows which networking functions, if any, the linker kept, and the idle-silence test checks for listening sockets at run time.

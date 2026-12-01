@@ -2,26 +2,26 @@
 
 | | |
 |---|---|
-| Status | Phases 1 and 2 approved on 2026-12-01. The Phase 3 plan was approved in principle the same day, with conditions (section 2). Phase 3 has not started: it waits for Step A, which the owner performs (`phase-3-plan.md` §2.1) |
-| Revision | 3 (2026-12-01); history in section 9 |
+| Status | Phases 1 and 2 approved on 2026-12-01. Phase 3 is in progress: Steps A and B are done, the library crates, the development checks and the interface skeleton are built, and three decisions are with the owner before the shell is built (`phase-3-plan.md` §11) |
+| Revision | 4 (2026-12-01); history in section 9 |
 
 ## 1. Repository and environment inspection
 
-Checked on the development machine on 2026-12-01.
+Checked on the development machine on 2026-12-01. Rows marked "now" were updated the same day, after Steps A and B.
 
 | Item | Finding |
 |---|---|
-| Project folder | `C:\download-manager`: outside OneDrive, on NTFS, containing only these documents. Not yet a git repository (created in Phase 3, step 1) |
+| Project folder | `C:\download-manager`: outside OneDrive, on NTFS. Now a local git repository on `main`, with no remote |
 | Earlier drafts | Still in the old OneDrive folder; superseded by the copies here |
 | Existing code, framework, dependencies | None. Greenfield |
 | OS | Windows 11 Pro Insider Preview, build 26340, 64-bit |
 | Hardware | Intel Core i5-12500H (12 cores, 16 threads), 31.7 GB RAM; C: has about 172 GB free |
 | git | 2.56.1; identity configured; Git Credential Manager configured; SSH keys present |
 | Node.js, npm, pnpm | 22.14.0, 11.4.2, 12.15.0 |
-| Rust | **Not installed.** Current stable is 1.100.1 (2026-11-25); rustup is 1.29.3 |
+| Rust | Was not installed. Now: rustup 1.29.3 and Rust 1.100.1 with `rustfmt` and `clippy`, per user, as approved (`phase-3-plan.md` §11.1) |
 | MSVC | Build Tools 2019 (16.11.44) with the x64 compiler, linker and C runtime libraries (toolset 14.29) |
-| Build Tools state | **Recorded as incomplete by Visual Studio's own tooling.** The C++ workload was selected on 2025-03-09, but the Windows 10 SDK package was skipped and several other selected components were never installed |
-| Windows SDK | **Missing.** Only the Universal C Runtime redistributable is present: no headers, no import libraries (`kernel32.lib`), no resource compiler (`rc.exe`). Rust cannot link without it |
+| Build Tools state | Was recorded as incomplete by Visual Studio's own tooling: the C++ workload had been selected on 2025-03-09, but the Windows 10 SDK package was skipped and several other selected components were never installed. Now complete: the owner finished the workload on 2026-12-01 (Step A, route 2) |
+| Windows SDK | Was missing. Now: Windows 10 SDK 10.0.19041.0, with headers, import libraries and the resource compiler |
 | WebView2 runtime | 158.0.4370.45 |
 | CMake, NASM | Not installed (needed only for a TLS provider option that is not planned) |
 | Browsers | Chrome 139, Edge 159, Brave 158. Firefox not found (deferred to Phase 7) |
@@ -52,6 +52,8 @@ Decisions made by the project owner on 2026-12-01, in two reviews.
 | D13 | Implementation order | **Set by the owner** | Section 3 |
 | D14 | Old drafts | **Keep** | The nine superseded files in the OneDrive folder are left untouched until the owner confirms the new repository holds every required document |
 | D15 | Reporting | **Rule** | Actual test results and measurements only. No claim of platform support or performance that has not been tested. The eight-point report follows every phase |
+| D16 | Third-party licences that are not permissive | **Open; asked 2026-12-01** | MPL-2.0: one small crate that ends up in the program (`option-ext`, required by Tauri itself and by `directories`), four crates used only while Tauri builds, three development tools. CC-BY-4.0: one data package used only by development tools. Details and recommendation in `phase-3-plan.md` §11.4 |
+| D17 | Library for interface component tests | **Open; asked 2026-12-01** | The listed jsdom 31.0.1 does not start on the installed Node.js 22.14.0. Options: an older jsdom, a newer Node.js (an installation), or another library. `phase-3-plan.md` §11.4 |
 
 ### 2.1 Still open
 
@@ -60,6 +62,8 @@ Decisions made by the project owner on 2026-12-01, in two reviews.
 | Branding (D2) | Before Phase 7 starts, and before any build leaves this machine | Phase 7 is the first time identifiers are registered outside the app's own folders: native-messaging host names and extension ids |
 | Project licence (D9) | Before the repository or any build is shared with anyone else | The licence file, the dependency policy and tool distribution depend on it |
 | Private GitHub repository (D8) | When the owner is ready | CI is the only place macOS and Linux can be verified; until then both are reported as not run |
+| Licences that are not permissive (D16) | Before the Tauri shell is added to the workspace | Tauri cannot be built without the MPL-2.0 crates, and the licence check fails until the policy says what is accepted |
+| Component-test library (D17) | Before Phase 3 is reported | The 14 component tests cannot run until it is settled |
 | Update checks on or off by default | Phase 12 | A privacy default. Until decided, the app makes no update requests |
 | Signing certificates | Phase 12 | Signed installers need the owner's certificates |
 
@@ -80,6 +84,7 @@ Decisions made by the project owner on 2026-12-01, in two reviews.
 
 - No licence file is added and no licence is declared in package metadata. Packages are marked private and unpublishable.
 - The dependency allow-list contains only licences that suit both a proprietary and an open-source outcome. Anything else fails CI and is brought to the owner as an explicit decision.
+- The list is `xtask/baselines/licences.txt`. `cargo xtask licenses` reads every package from the resolved graphs of both ecosystems and judges it by the strongest role it plays: shipped, build-time or development. Licences waiting for the owner are listed there under their own heading and fail the check until answered (D16).
 - Third-party notices are generated from the real dependency graph from Phase 3 on.
 
 ## 3. Implementation order
@@ -133,7 +138,7 @@ A platform counts as verified for a phase only when that phase's builds and test
 
 | Platform | Verified by | State |
 |---|---|---|
-| Windows | The development machine and the Windows CI job | Nothing built yet |
+| Windows | The development machine and the Windows CI job | Phase 3 in progress: library crates, development checks and interface logic tests pass on the development machine. The shell is not built yet. CI has not run |
 | Linux | The Linux CI job | Nothing built yet |
 | macOS | The macOS CI job; manual checks need a Mac | Nothing built yet |
 
@@ -202,3 +207,4 @@ A feature is reported as complete only when its engine behaviour exists and is t
 | 1 | 2026-12-01 | First draft, with Phases 1 and 2 |
 | 2 | 2026-12-01 | Owner's decisions on the design; implementation order; platform verification rule |
 | 3 | 2026-12-01 | Owner's conditions on the Phase 3 plan: scope approved, Step A performed by the owner, Step B approved, local-only repository, old drafts kept, privacy enforcement strengthened, reporting rule |
+| 4 | 2026-12-01 | Environment table updated after Steps A and B; open decisions D16 (licences) and D17 (component-test library); where the licence policy lives |
