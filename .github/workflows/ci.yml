@@ -1,0 +1,149 @@
+# Builds and tests on every push. Not yet run: the repository has no remote (docs/roadmap.md).
+#
+# A system counts as supported only when its job has passed, including the audit of the built
+# program and, where it exists for that system, the page isolation self-test.
+
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+# The jobs only read the repository. Nothing is published, uploaded or deployed.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
+      - name: Tools
+        shell: pwsh
+        run: |
+          corepack enable
+          rustup show
+          pnpm install --frozen-lockfile
+      - name: Interface checks
+        shell: pwsh
+        run: |
+          pnpm typecheck
+          pnpm lint
+          pnpm format:check
+          pnpm test
+      - name: Release build
+        shell: pwsh
+        run: pnpm build
+      - name: Rust checks
+        shell: pwsh
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+          cargo test --package dlm-desktop --features tauri/custom-protocol
+      - name: Project rules
+        shell: pwsh
+        run: |
+          cargo xtask check-types
+          cargo xtask check-architecture
+          cargo xtask licenses
+          cargo xtask audit-binary engine-tests
+          cargo xtask audit-binary desktop
+      - name: Smoke test
+        shell: powershell
+        run: scripts\smoke-test.ps1
+      - name: Page isolation self-test
+        shell: powershell
+        run: scripts\isolation-test.ps1 -NetworkLog
+
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
+      - name: System libraries for the WebView and the tray icon
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            build-essential libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev \
+            librsvg2-dev libxdo-dev libssl-dev
+      - name: Tools
+        run: |
+          corepack enable
+          rustup show
+          pnpm install --frozen-lockfile
+      - name: Interface checks
+        run: |
+          pnpm typecheck
+          pnpm lint
+          pnpm format:check
+          pnpm test
+      - name: Release build
+        run: pnpm build
+      - name: Rust checks
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+          cargo test --package dlm-desktop --features tauri/custom-protocol
+      # The audits fail here until a baseline has been recorded on this system and reviewed.
+      - name: Project rules
+        run: |
+          cargo xtask check-types
+          cargo xtask check-architecture
+          cargo xtask licenses
+          cargo xtask audit-binary engine-tests
+          cargo xtask audit-binary desktop
+
+  macos:
+    # Fewer runs: this runner is the expensive one.
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.14.0
+      - name: Tools
+        run: |
+          corepack enable
+          rustup show
+          pnpm install --frozen-lockfile
+      - name: Interface checks
+        run: |
+          pnpm typecheck
+          pnpm lint
+          pnpm format:check
+          pnpm test
+      - name: Release build
+        run: pnpm build
+      - name: Rust checks
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+          cargo test --workspace
+          cargo test --package dlm-desktop --features tauri/custom-protocol
+      # The audits fail here until a baseline has been recorded on this system and reviewed.
+      - name: Project rules
+        run: |
+          cargo xtask check-types
+          cargo xtask check-architecture
+          cargo xtask licenses
+          cargo xtask audit-binary engine-tests
+          cargo xtask audit-binary desktop
