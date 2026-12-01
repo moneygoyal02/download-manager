@@ -218,12 +218,21 @@ function Measure-Idle {
             $kinds = Get-ProgramProcessKinds -RootId $RootId
             $nextKinds += 5
         }
+        $listed = @{}
         foreach ($line in @(netstat -ano)) {
             if ($line -match '^\s*(TCP|UDP)\s+(\S+)\s+(\S+)\s+(?:([A-Z_]+)\s+)?(\d+)\s*$' -and $kinds.ContainsKey([int]$Matches[5])) {
                 # The local address is left out: it says nothing about where the connection goes.
                 $socket = "$($kinds[[int]$Matches[5]]): $($Matches[1]) to $($Matches[3]) $($Matches[4])".Trim()
-                $sockets[$socket] = 1 + [int]$sockets[$socket]
+                $listed[$socket] = 1 + [int]$listed[$socket]
             }
+        }
+        # Several connections can go to the same place, so readings and connections are counted apart.
+        foreach ($socket in $listed.Keys) {
+            if (-not $sockets.ContainsKey($socket)) {
+                $sockets[$socket] = [pscustomobject]@{ Readings = 0; MostAtOnce = 0 }
+            }
+            $sockets[$socket].Readings += 1
+            $sockets[$socket].MostAtOnce = [Math]::Max($sockets[$socket].MostAtOnce, $listed[$socket])
         }
         $netstatCalls += 1
         Start-Sleep -Milliseconds 400
@@ -284,7 +293,9 @@ function Measure-Idle {
         threads                           = Get-Median $threads
         handles                           = Get-Median $handles
         netstat_readings                  = $netstatCalls
-        sockets_seen                      = @($sockets.Keys | Sort-Object | ForEach-Object { "$_ (in $($sockets[$_]) readings)" })
+        sockets_seen                      = @($sockets.Keys | Sort-Object | ForEach-Object {
+                "$_ (in $($sockets[$_].Readings) of $netstatCalls readings; at most $($sockets[$_].MostAtOnce) at once)"
+            })
         system_processor_load_percent     = Get-ProcessorLoadPercent -Before $processorBefore -After $processorAfter
     }
 }
