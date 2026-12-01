@@ -5,6 +5,7 @@ members = [
     "crates/platform-services",
     "crates/storage",
     "crates/service-host",
+    "apps/desktop/src-tauri",
     "tests/support",
     "xtask",
 ]
@@ -19,6 +20,7 @@ publish = false
 [workspace.dependencies]
 ipc-protocol = { path = "crates/ipc-protocol" }
 platform-services = { path = "crates/platform-services" }
+service-host = { path = "crates/service-host" }
 storage = { path = "crates/storage" }
 test-support = { path = "tests/support" }
 
@@ -28,6 +30,10 @@ object = { version = "0.41.0", default-features = false, features = ["read", "st
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+# The desktop framework. Exact versions: these are the ones the owner approved for Phase 3.
+tauri = { version = "=2.13.0", features = ["tray-icon"] }
+tauri-build = "=2.8.0"
+tauri-plugin-single-instance = "=2.5.5"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 # Tokio is used without its networking feature. Only `network-manager` (Phase 4) may enable it.

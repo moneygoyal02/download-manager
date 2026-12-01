@@ -8,7 +8,21 @@ use crate::report::Check;
 use crate::workspace::{Member, Workspace};
 
 const REVIEWED_LIST: &str = "xtask/baselines/library-dependencies.txt";
+const SHELL_LIST: &str = "xtask/baselines/shell-network-libraries.txt";
 const JAVASCRIPT_LOCKFILE: &str = "pnpm-lock.yaml";
+
+/// The desktop shell, and the systems it is built for.
+const SHELL: &str = "dlm-desktop";
+const SHELL_TARGETS: &[&str] = &[
+    "x86_64-pc-windows-msvc",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+];
+
+/// Runtimes whose networking is an optional feature. In the shell their features are pinned, so
+/// that a feature switched on by a dependency is noticed.
+const PINNED_IN_SHELL: &[&str] = &["tokio"];
 
 /// Which crates of this repository each crate may depend on (section 4, rules 1 to 4 and 11).
 /// A new crate has to be given a line here before the check accepts it.
@@ -17,6 +31,11 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
     ("platform-services", &["ipc-protocol"]),
     ("storage", &["ipc-protocol", "platform-services"]),
     ("service-host", &["ipc-protocol", "platform-services", "storage"]),
+    // The shell reaches storage only through the engine's front door.
+    (
+        "dlm-desktop",
+        &["ipc-protocol", "platform-services", "service-host"],
+    ),
     ("test-support", &[]),
     ("xtask", &["ipc-protocol"]),
 ];
@@ -75,6 +94,8 @@ const NETWORK_CAPABLE: &[&str] = &[
     "polling",
     "smol",
     "socket2",
+    // the HTTP library inside the Linux system WebView
+    "soup*",
     // name resolution
     "c-ares*",
     "dns-lookup",
@@ -308,7 +329,7 @@ pub fn reviewed_dependencies(workspace: &Workspace) -> Result<Check, String> {
     let mut libraries = 0;
     for member in members.iter().filter(|member| member.is_library_crate()) {
         libraries += 1;
-        for (name, features) in resolved_graph(workspace, member.name())? {
+        for (name, features) in resolved_graph(workspace, member.name(), "all")? {
             if first_party.contains(name.as_str()) {
                 continue;
             }
@@ -375,11 +396,104 @@ pub fn reviewed_dependencies(workspace: &Workspace) -> Result<Check, String> {
     Ok(check)
 }
 
+/// The shell is built on a desktop framework, which the library crates may not use, and the
+/// framework brings libraries that are able to open connections. They cannot be refused there, so
+/// each one is recorded, per system, with the reason it is present. A new one fails the check.
+pub fn shell_network_libraries(workspace: &Workspace) -> Result<Check, String> {
+    let mut check = Check::new("network-capable libraries in the desktop shell are the recorded ones");
+    let entries = listfile::read(&workspace.root.join(SHELL_LIST))?;
+    for entry in &entries {
+        if !SHELL_TARGETS.contains(&entry.section.as_str()) {
+            check.problem(format!(
+                "{SHELL_LIST}: [{}] is not a system the shell is built for (entry {})",
+                entry.section, entry.key
+            ));
+        }
+    }
+
+    for target in SHELL_TARGETS {
+        let graph = resolved_graph(workspace, SHELL, target)?;
+        let recorded = listfile::section(&entries, target);
+        let present: Vec<String> = graph
+            .keys()
+            .filter(|name| is_watched_in_shell(name))
+            .cloned()
+            .collect();
+        for problem in shell_differences(&graph, &recorded) {
+            check.problem(format!("{target}: {problem}"));
+        }
+        check.note(format!(
+            "{target}: {} crates, of which network-capable: {}",
+            graph.len(),
+            present.join(", ")
+        ));
+    }
+    Ok(check)
+}
+
+fn is_watched_in_shell(name: &str) -> bool {
+    matches_any(name, NETWORK_CAPABLE) || PINNED_IN_SHELL.contains(&name)
+}
+
+/// How the network-capable libraries of one build of the shell differ from the recorded ones.
+fn shell_differences(
+    graph: &BTreeMap<String, BTreeSet<String>>,
+    recorded: &BTreeMap<&str, &listfile::Entry>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (name, features) in graph.iter().filter(|(name, _)| is_watched_in_shell(name)) {
+        let Some(entry) = recorded.get(name.as_str()) else {
+            problems.push(format!(
+                "{name} can open network connections and is new in the shell; find out why it is there and record it in {SHELL_LIST}"
+            ));
+            continue;
+        };
+        if entry.note.is_none() {
+            problems.push(format!(
+                "{name} is recorded in {SHELL_LIST} without the reason it is there"
+            ));
+        }
+        if PINNED_IN_SHELL.contains(&name.as_str()) {
+            let pinned: BTreeSet<String> = entry.values().into_iter().collect();
+            if &pinned != features {
+                let added: Vec<&str> = features.difference(&pinned).map(String::as_str).collect();
+                let gone: Vec<&str> = pinned.difference(features).map(String::as_str).collect();
+                problems.push(format!(
+                    "{name} is built with other features than recorded (new: {}; gone: {})",
+                    list_or_none(&added),
+                    list_or_none(&gone)
+                ));
+            }
+        }
+    }
+    for name in recorded.keys() {
+        if !graph.contains_key(*name) {
+            problems.push(format!(
+                "{name} is no longer part of the shell; remove it from {SHELL_LIST}"
+            ));
+        } else if !is_watched_in_shell(name) {
+            problems.push(format!(
+                "{name} is recorded in {SHELL_LIST} but is not a network-capable library"
+            ));
+        }
+    }
+    problems
+}
+
+fn list_or_none(items: &[&str]) -> String {
+    if items.is_empty() {
+        "none".to_owned()
+    } else {
+        items.join(", ")
+    }
+}
+
 /// The crates one crate is built from when it is built on its own with every feature it declares,
-/// each with the features that enables.
+/// each with the features that enables. `target` is a target triple, or `all` for every platform.
 fn resolved_graph(
     workspace: &Workspace,
     crate_name: &str,
+    target: &str,
 ) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
     let listing = process::run_checked(
         "cargo",
@@ -392,7 +506,7 @@ fn resolved_graph(
             "--edges",
             "normal,build",
             "--target",
-            "all",
+            target,
             "--prefix",
             "none",
             "--format",
@@ -545,12 +659,64 @@ mod tests {
         assert_eq!(parse_tree_line(""), None);
     }
 
+    fn graph_of(crates: &[(&str, &[&str])]) -> BTreeMap<String, BTreeSet<String>> {
+        crates
+            .iter()
+            .map(|(name, features)| {
+                let features = features.iter().map(|feature| (*feature).to_owned()).collect();
+                ((*name).to_owned(), features)
+            })
+            .collect()
+    }
+
+    fn differences(graph: &BTreeMap<String, BTreeSet<String>>, list: &str) -> String {
+        let entries = listfile::parse(list).unwrap();
+        shell_differences(graph, &listfile::section(&entries, "system")).join("\n")
+    }
+
+    #[test]
+    fn the_shells_network_libraries_must_match_the_record() {
+        let graph = graph_of(&[
+            ("serde", &["derive"]),
+            ("mio", &["net"]),
+            ("tokio", &["net", "rt", "sync"]),
+        ]);
+        let recorded = "[system]\nmio  # the event loop\ntokio = net, rt, sync  # the runtime\n";
+        assert_eq!(differences(&graph, recorded), "");
+
+        // A library that can open connections appears.
+        let mut grown = graph.clone();
+        grown.insert("reqwest".to_owned(), BTreeSet::new());
+        assert!(differences(&grown, recorded).contains("reqwest can open network connections and is new"));
+
+        // A dependency switches on another feature of the runtime.
+        let mut wider = graph.clone();
+        wider
+            .entry("tokio".to_owned())
+            .or_default()
+            .insert("process".to_owned());
+        assert!(
+            differences(&wider, recorded)
+                .contains("tokio is built with other features than recorded (new: process; gone: none)")
+        );
+
+        // The record has gone stale, lacks a reason, or lists something that is not watched.
+        let stale =
+            "[system]\nmio  # the event loop\ntokio = net, rt, sync  # the runtime\nsocket2  # gone\n";
+        assert!(differences(&graph, stale).contains("socket2 is no longer part of the shell"));
+        let unexplained = "[system]\nmio\ntokio = net, rt, sync  # the runtime\n";
+        assert!(differences(&graph, unexplained).contains("mio is recorded in"));
+        let padded = "[system]\nmio  # the event loop\ntokio = net, rt, sync  # the runtime\nserde  # why\n";
+        assert!(differences(&graph, padded).contains("serde is recorded in"));
+    }
+
     #[test]
     fn matches_exact_names_and_prefixes() {
         assert!(matches_any("reqwest", NETWORK_CAPABLE));
         assert!(matches_any("reqwest-middleware", NETWORK_CAPABLE));
         assert!(matches_any("hickory-resolver", NETWORK_CAPABLE));
         assert!(matches_any("socket2", NETWORK_CAPABLE));
+        assert!(matches_any("soup3-sys", NETWORK_CAPABLE));
         assert!(!matches_any("http", NETWORK_CAPABLE));
         assert!(!matches_any("tokio", NETWORK_CAPABLE));
         assert!(matches_any("tauri-plugin-single-instance", USER_INTERFACE));

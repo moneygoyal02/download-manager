@@ -14,7 +14,7 @@ mod settings;
 
 pub use envelope::{EventEnvelope, RequestEnvelope, ResponseEnvelope};
 pub use error::{ErrorBody, ErrorCode};
-pub use events::{EVENTS, Event, EventSpec, Topic, TopicsParams, TopicsResult};
+pub use events::{EVENTS, Event, EventSpec, Topic, TopicsParams, TopicsResult, event};
 pub use handshake::{Capability, ClientInfo, HelloParams, HelloResult, Role, negotiate};
 pub use info::{EngineInfo, PathsInfo};
 pub use methods::{Command, METHODS, MethodSpec, method, role_allows};

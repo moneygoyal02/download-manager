@@ -6,7 +6,14 @@ import tseslint from "typescript-eslint";
 // network code from being written at all; the content-security policy stops it at runtime
 // (docs/architecture.md, section 18.3, layer 1).
 const reason = "The interface must not use network APIs. Go through src/bridge instead.";
-const networkGlobals = ["fetch", "XMLHttpRequest", "WebSocket", "EventSource", "WebTransport"];
+const networkGlobals = [
+  "fetch",
+  "XMLHttpRequest",
+  "WebSocket",
+  "EventSource",
+  "WebTransport",
+  "RTCPeerConnection",
+];
 const networkProperties = [
   ...networkGlobals.flatMap((name) => [
     { object: "window", property: name, message: reason },

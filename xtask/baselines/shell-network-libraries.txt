@@ -1,0 +1,46 @@
+# Libraries in the desktop shell (apps/desktop/src-tauri) that are able to open network connections,
+# for each system the shell is built for.
+#
+# The library crates may contain none of these (xtask/baselines/library-dependencies.txt). The shell
+# is built on Tauri, which brings some, so they cannot be refused there. Instead each one is recorded
+# here with the reason it is present. `cargo xtask check-architecture` resolves the shell's
+# dependency graph for each system and fails if such a library appears that is not listed, if a
+# listed one is gone, or if tokio is built with other features than the ones written here.
+#
+# Being listed does not mean that a connection is made. What the built program imports from the
+# operating system is audited separately (`cargo xtask audit-binary desktop`), and what it does when
+# it runs is tested (scripts/isolation-test.ps1, scripts/measure.ps1).
+
+# On Windows a second launch is handed over with a named mutex and a window message,
+# so tokio's networking is compiled in but not used.
+[x86_64-pc-windows-msvc]
+mio  # tokio's event loop; it includes socket support because tokio's `net` feature is on (see tokio)
+socket2  # socket options for tokio's `net` feature (see tokio)
+tokio = bytes, default, fs, io-util, libc, mio, net, rt, rt-multi-thread, socket2, sync, time, windows-sys  # the asynchronous runtime of Tauri and of the engine host. Its `net` feature is switched on by tauri-plugin-single-instance, which needs it on macOS only. No code of this project uses it
+
+# On Linux a second launch is handed over through the D-Bus session bus, which stays on this
+# machine. WebKitGTK is not yet started without a route to the network on this system
+# (docs/roadmap.md).
+[x86_64-unknown-linux-gnu]
+async-io  # zbus's event loop
+dbus  # tao, the window library under Tauri: the D-Bus session bus of this machine, to ask the desktop for its settings, such as the light or dark theme
+mio  # tokio's event loop; it includes socket support because tokio's `net` feature is on (see tokio)
+polling  # part of async-io
+socket2  # socket options for tokio's `net` feature (see tokio)
+soup3  # binding to libsoup, the HTTP library inside WebKitGTK, the system WebView. Tauri's WebView layer uses its types to answer the page's requests for the bundled interface
+soup3-sys  # part of soup3
+tokio = bytes, default, fs, io-util, libc, mio, net, rt, rt-multi-thread, socket2, sync, time  # the asynchronous runtime of Tauri and of the engine host. Its `net` feature is switched on by tauri-plugin-single-instance, which needs it on macOS only. No code of this project uses it
+zbus  # tauri-plugin-single-instance: the D-Bus session bus of this machine, through which a second launch finds the running program
+
+# On macOS a second launch is handed over through a Unix socket in /tmp, which stays on this
+# machine. This is the one use of tokio's `net` feature.
+[aarch64-apple-darwin]
+mio  # tokio's event loop; it includes socket support because tokio's `net` feature is on (see tokio)
+socket2  # socket options for tokio's `net` feature (see tokio)
+tokio = bytes, default, fs, io-util, libc, mio, net, rt, rt-multi-thread, socket2, sync, time  # the asynchronous runtime of Tauri and of the engine host. Its `net` feature is switched on by tauri-plugin-single-instance, which needs it on macOS only. No code of this project uses it
+
+# As for aarch64-apple-darwin.
+[x86_64-apple-darwin]
+mio  # tokio's event loop; it includes socket support because tokio's `net` feature is on (see tokio)
+socket2  # socket options for tokio's `net` feature (see tokio)
+tokio = bytes, default, fs, io-util, libc, mio, net, rt, rt-multi-thread, socket2, sync, time  # the asynchronous runtime of Tauri and of the engine host. Its `net` feature is switched on by tauri-plugin-single-instance, which needs it on macOS only. No code of this project uses it

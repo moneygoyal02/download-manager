@@ -1,0 +1,27 @@
+[package]
+name = "dlm-desktop"
+description = "Desktop shell: the window, the tray icon and the bridge between the interface and the engine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[build-dependencies]
+tauri-build = { workspace = true }
+
+[dependencies]
+ipc-protocol = { workspace = true }
+platform-services = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+service-host = { workspace = true }
+tauri = { workspace = true }
+tauri-plugin-single-instance = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+tauri = { workspace = true, features = ["test"] }
+test-support = { workspace = true }
+
+[lints]
+workspace = true

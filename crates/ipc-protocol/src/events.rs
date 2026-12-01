@@ -3,6 +3,11 @@ use serde_json::Value;
 
 use crate::{EventEnvelope, PROTOCOL_VERSION, Settings};
 
+/// Event names as they appear on the wire.
+pub mod event {
+    pub const SETTINGS_CHANGED: &str = "settings.changed";
+}
+
 /// A group of events a client can subscribe to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
@@ -39,7 +44,7 @@ pub enum Event {
 impl Event {
     pub const fn name(&self) -> &'static str {
         match self {
-            Self::SettingsChanged(_) => "settings.changed",
+            Self::SettingsChanged(_) => event::SETTINGS_CHANGED,
         }
     }
 
@@ -72,7 +77,7 @@ pub struct EventSpec {
 }
 
 pub const EVENTS: &[EventSpec] = &[EventSpec {
-    name: "settings.changed",
+    name: event::SETTINGS_CHANGED,
     payload: "Settings",
     topic: Topic::Settings,
 }];

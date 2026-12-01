@@ -27,6 +27,7 @@ usage: cargo xtask audit-binary <program> [--record]
 programs:
   engine-tests   the engine-side crates linked into one program: the integration tests of
                  service-host (ipc-protocol, platform-services, storage, service-host)
+  desktop        the desktop program as last built with `pnpm build`. It is not rebuilt here
 
 --record writes the baseline from what the program imports now. Review the result, give every
 entry under [network], [process] and [dynamic] its reason, and commit it.";
@@ -67,8 +68,10 @@ pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
     }
     let (name, path) = match program {
         Some("engine-tests") => ("engine-tests", build_engine_tests(repository)?),
+        Some("desktop") => ("desktop", built_desktop_program(repository)?),
         _ => return Err(USAGE.to_owned()),
     };
+    println!("program: {}", describe_file(&path));
 
     let imports = read_imports(&path)?;
     let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
@@ -129,6 +132,36 @@ fn build_engine_tests(repository: &Path) -> Result<PathBuf, String> {
         }
     }
     Err("cargo did not report the test program of service-host".to_owned())
+}
+
+/// The desktop program as the last release build left it. Building it takes minutes and needs the
+/// JavaScript tools, so that is left to `pnpm build`.
+fn built_desktop_program(repository: &Path) -> Result<PathBuf, String> {
+    let file_name = format!("dlm-desktop{}", std::env::consts::EXE_SUFFIX);
+    let path = repository.join("target").join("release").join(file_name);
+    if path.is_file() {
+        Ok(path)
+    } else {
+        Err(format!(
+            "{} has not been built. Run `pnpm build` first.",
+            path.display()
+        ))
+    }
+}
+
+/// The path of a program, its size and how long ago it was built: an audit of a stale program says
+/// nothing about the sources as they are now.
+fn describe_file(path: &Path) -> String {
+    let metadata = std::fs::metadata(path).ok();
+    let size = metadata.as_ref().map_or(0, std::fs::Metadata::len);
+    let age = metadata
+        .and_then(|metadata| metadata.modified().ok())
+        .and_then(|modified| modified.elapsed().ok())
+        .map_or_else(
+            || "at an unknown time".to_owned(),
+            |elapsed| format!("{} min ago", elapsed.as_secs() / 60),
+        );
+    format!("{} ({size} bytes, built {age})", path.display())
 }
 
 fn read_imports(path: &Path) -> Result<Imports, String> {

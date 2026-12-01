@@ -9,6 +9,7 @@ mod listfile;
 mod process;
 mod report;
 mod selftest;
+mod shell;
 mod sources;
 mod spdx;
 mod types;
@@ -70,6 +71,9 @@ fn check_architecture(repository: &Path) -> Result<(), String> {
     report.add(graph::internal_dependencies(&workspace));
     report.add(graph::reviewed_dependencies(&workspace)?);
     report.add(graph::banned_packages(&workspace));
+    report.add(graph::shell_network_libraries(&workspace)?);
+    report.add(shell::configuration(&workspace));
+    report.add(shell::webview(&workspace));
     report.add(sources::platform_conditions(&workspace));
     report.add(sources::lint_exceptions(&workspace));
     report.add(sources::interface_network_apis(&workspace));

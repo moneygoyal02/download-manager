@@ -1,0 +1,52 @@
+# What `desktop` imports from the operating system on windows-x86_64.
+# Recorded with `cargo xtask audit-binary desktop --record` and reviewed by a person.
+# 
+# [libraries]  every library the program is linked against
+# [network]    operating-system networking functions
+# [process]    functions that start another program
+# [dynamic]    functions that load code or system components at run time
+# 
+# Every entry in the last three sections carries the reason it is present. A difference
+# between this file and a built program fails `cargo xtask audit-binary desktop`.
+
+[libraries]
+advapi32.dll
+api-ms-win-core-synch-l1-2-0.dll
+api-ms-win-core-winrt-error-l1-1-0.dll
+api-ms-win-crt-convert-l1-1-0.dll
+api-ms-win-crt-heap-l1-1-0.dll
+api-ms-win-crt-locale-l1-1-0.dll
+api-ms-win-crt-math-l1-1-0.dll
+api-ms-win-crt-runtime-l1-1-0.dll
+api-ms-win-crt-stdio-l1-1-0.dll
+api-ms-win-crt-string-l1-1-0.dll
+api-ms-win-crt-time-l1-1-0.dll
+api-ms-win-crt-utility-l1-1-0.dll
+bcryptprimitives.dll
+combase.dll
+comctl32.dll
+dwmapi.dll
+gdi32.dll
+imm32.dll
+kernel32.dll
+msimg32.dll
+ntdll.dll
+ole32.dll
+oleaut32.dll
+shell32.dll
+shlwapi.dll
+user32.dll
+
+[network]
+
+[process]
+kernel32.dll!CreateProcessW  # Rust standard library's way of starting a program, linked because Tauri is able to restart the program (tauri::process::restart, reached from its event loop). This project never asks for a restart, and its own code may not start programs (clippy.toml)
+shell32.dll!ShellExecuteW    # Tauri's message for a machine without the WebView2 Runtime (tauri-runtime-wry, dialog): if the user clicks the link in that message, Microsoft's download page opens in the default browser. Nothing else uses it
+
+[dynamic]
+kernel32.dll!GetProcAddress  # Rust standard library, the window libraries (tao, wry, muda, tauri-runtime-wry) and Microsoft's WebView2 loader: look up optional Windows functions by name, such as the ones for display scaling and dark mode
+kernel32.dll!LoadLibraryA    # Rust standard library (dbghelp.dll, to print a backtrace after a panic); tao and muda (uxtheme.dll, for dark mode)
+kernel32.dll!LoadLibraryExA  # windows-core: loads the system library that implements a Windows Runtime class when the class cannot be activated directly
+kernel32.dll!LoadLibraryExW  # Microsoft's WebView2 loader, linked statically through webview2-com-sys: loads the client library of the installed WebView2 Runtime. That library, not this program, starts the WebView's processes
+kernel32.dll!LoadLibraryW    # tao, wry, muda, tauri-runtime-wry and Microsoft's WebView2 loader: load system libraries such as user32.dll and shcore.dll to look up optional functions
+ole32.dll!CoCreateInstance   # tao: the taskbar's own object (ITaskbarList), used to show or hide the window's taskbar button

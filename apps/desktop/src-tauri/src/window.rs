@@ -1,0 +1,169 @@
+//! The main window.
+//!
+//! The window is created here, in code, and not from the configuration file, so that its
+//! restrictions are in one place. It may load only the bundled interface. It may not open another
+//! window, start a download of its own or be granted a device permission. Its WebView is started
+//! without a route to the network (`platform::isolate`).
+
+use std::io;
+
+use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionResponse};
+use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindowBuilder};
+
+use crate::diagnostics::Moment;
+use crate::platform;
+use crate::shell::ShellState;
+
+pub const MAIN: &str = "main";
+
+/// Brings the main window to the front, creating it again if it was closed.
+pub fn show<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let shown = window
+            .unminimize()
+            .and_then(|()| window.show())
+            .and_then(|()| window.set_focus());
+        if let Err(error) = shown {
+            tracing::warn!(%error, "the window could not be brought to the front");
+        }
+    } else if let Err(error) = create(app) {
+        tracing::error!(%error, "the window could not be created");
+    }
+}
+
+fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    let state = app.state::<ShellState>();
+    let Some(folder) = state.webview_folder() else {
+        // A WebView that cannot be given its restrictions is not started at all.
+        let reason = "the application's folders are not known";
+        return Err(io::Error::new(io::ErrorKind::NotFound, reason).into());
+    };
+    // While developing, the page comes from the development server on this machine.
+    let development_server = if tauri::is_dev() {
+        app.config().build.dev_url.clone()
+    } else {
+        None
+    };
+    let navigable_server = development_server.clone();
+
+    let builder = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+        .title(product_name(app))
+        .inner_size(960.0, 640.0)
+        .min_inner_size(640.0, 400.0)
+        .theme(state.native_theme())
+        .on_navigation(move |url| {
+            let allowed = may_navigate_to(url, navigable_server.as_ref());
+            if !allowed {
+                // The address may hold anything the page put into it, so only its origin is logged.
+                tracing::warn!(
+                    scheme = url.scheme(),
+                    host = url.host_str(),
+                    port = url.port(),
+                    "a navigation away from the interface was refused"
+                );
+            }
+            allowed
+        })
+        .on_new_window(|_url, _features| NewWindowResponse::Deny)
+        // Downloads belong to the engine. The WebView never fetches a file itself.
+        .on_download(|_webview, _event| false)
+        .on_permission_request(|_webview, _kind| PermissionResponse::Deny)
+        .on_page_load(|window, payload| {
+            let state = window.state::<ShellState>();
+            match payload.event() {
+                // A page that loads again must not inherit the session of the page before it.
+                PageLoadEvent::Started => state.bridge.end_session(window.label()),
+                PageLoadEvent::Finished => state.timeline.mark(Moment::PageLoaded),
+            }
+        });
+    platform::isolate(builder, folder, development_server.as_ref())?.build()?;
+    state.timeline.mark(Moment::WindowCreated);
+    Ok(())
+}
+
+/// The name shown in the title bar and on the tray icon. It is defined once, in the configuration.
+pub fn product_name<R: Runtime>(app: &AppHandle<R>) -> String {
+    app.config()
+        .product_name
+        .clone()
+        .unwrap_or_else(|| app.package_info().name.clone())
+}
+
+/// The window may show the bundled interface and, while developing, the development server.
+/// Every other address is refused.
+fn may_navigate_to(url: &Url, development_server: Option<&Url>) -> bool {
+    platform::is_bundled_interface(url)
+        || development_server.is_some_and(|server| url.origin() == server.origin())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use tauri::App;
+    use tauri::test::{MockRuntime, mock_builder};
+
+    use super::*;
+    use crate::arguments::Launch;
+    use crate::diagnostics::Clock;
+    use crate::shell;
+
+    fn url(address: &str) -> Url {
+        address.parse().unwrap()
+    }
+
+    /// A program on the mock runtime whose WebView would keep its files in `webview_folder`.
+    fn program(webview_folder: Option<PathBuf>) -> App<MockRuntime> {
+        let state = ShellState::new(None, &Launch::default(), Clock::start(), None, webview_folder);
+        mock_builder().manage(state).build(shell::context()).unwrap()
+    }
+
+    #[test]
+    fn showing_the_window_twice_creates_it_once() {
+        let scratch = test_support::scratch_dir();
+        let app = program(Some(scratch.path().join("webview")));
+
+        show(app.handle());
+        show(app.handle());
+
+        assert!(app.get_webview_window(MAIN).is_some());
+        assert_eq!(app.webview_windows().len(), 1);
+    }
+
+    #[test]
+    fn without_a_folder_for_its_webview_the_window_is_not_created() {
+        let app = program(None);
+
+        show(app.handle());
+
+        assert!(app.get_webview_window(MAIN).is_none());
+    }
+
+    #[test]
+    fn a_built_program_may_only_show_its_own_interface() {
+        for refused in [
+            "https://example.org/",
+            "http://127.0.0.1:1420/",
+            "http://127.0.0.1:49152/isolation-probe/navigation",
+            "http://localhost/",
+            "file:///C:/Windows/win.ini",
+            "about:blank",
+            "data:text/html,<p>page</p>",
+        ] {
+            assert!(!may_navigate_to(&url(refused), None), "{refused}");
+        }
+    }
+
+    #[test]
+    fn the_development_server_is_allowed_only_while_developing_and_only_at_its_own_address() {
+        let server = url("http://127.0.0.1:1420");
+        assert!(may_navigate_to(
+            &url("http://127.0.0.1:1420/index.html"),
+            Some(&server)
+        ));
+        assert!(!may_navigate_to(&url("http://127.0.0.1:1421/"), Some(&server)));
+        assert!(!may_navigate_to(&url("https://127.0.0.1:1420/"), Some(&server)));
+        assert!(!may_navigate_to(&url("http://localhost:1420/"), Some(&server)));
+        assert!(!may_navigate_to(&url("https://example.org/"), Some(&server)));
+    }
+}
