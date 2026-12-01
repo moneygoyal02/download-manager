@@ -1,0 +1,26 @@
+# Build output
+/target/
+node_modules/
+dist/
+/apps/desktop/src-tauri/gen/schemas/
+
+# Temporary and local data
+/.tmp/
+*.log
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+
+# Secrets and local environment: never committed
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+
+# Editors and operating systems
+.idea/
+.vscode/
+Thumbs.db
+.DS_Store

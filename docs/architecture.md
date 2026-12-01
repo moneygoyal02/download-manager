@@ -1,0 +1,570 @@
+# Architecture
+
+| | |
+|---|---|
+| Phase | 2 — Architecture |
+| Status | Approved by the project owner on 2026-12-01, with the conditions recorded in `roadmap.md` §2. No code exists yet |
+| Revision | 3 (2026-12-01): privacy enforcement layers (section 18.3). Revision 2 added the owner's decisions and section 18 |
+| Working title | `dlm` (placeholder until the owner confirms branding; see `roadmap.md` §2.2) |
+| Companion documents | `feature-spec.md`, `download-engine.md`, `api.md`, `database.md`, `security.md`, `performance.md`, `roadmap.md`, `phase-3-plan.md` |
+
+## 1. Goals and constraints
+
+**Primary objective:** the highest practical download throughput per unit of CPU, memory, GPU and disk activity.
+
+Constraints that shape every decision:
+
+- The engine is a native Rust component with no dependency on the UI.
+- Every displayed value comes from real engine activity. Features that are not implemented or not possible on a platform are reported as such.
+- All state survives a crash, and a completed file is never silently wrong.
+- OS-specific code is confined to one crate.
+- Nothing privileged is installed, and background execution is the user's choice.
+- There is no account, no project server and no telemetry. Everything the application knows stays on the user's machine.
+
+Section 15 maps each of the brief's eighteen non-negotiable requirements to a mechanism and a test. Section 18 does the same for the owner's privacy and resource requirements.
+
+## 2. System overview
+
+```text
++----------------------------- user session ------------------------------+
+|                                                                          |
+|  Browser (Chrome / Edge / Firefox)           Desktop shell (Tauri 2)     |
+|  +------------------+                        +----------------------+    |
+|  | Extension (MV3)  |                        | WebView: React UI    |    |
+|  +--------+---------+                        +----------+-----------+    |
+|           | native messaging (stdio)                    | 1 command, 1 channel
+|  +--------v---------+                        +----------v-----------+    |
+|  | dlm-bridge       |                        | Rust core: tray,     |    |
+|  | (one per message)|                        | windows, notifier    |    |
+|  +--------+---------+                        +----------+-----------+    |
+|           |            engine protocol (local IPC)      |                |
+|           +------------------------+--------------------+                |
+|                                    |                                     |
+|                         +----------v-----------+                         |
+|                         | Engine               |                         |
+|                         | downloads, queues,   |                         |
+|                         | scheduler, media jobs|                         |
+|                         +---+-------+-------+--+                         |
+|                             |       |       |                            |
+|                       SQLite DB  partial   child processes               |
+|                                  files     (yt-dlp, ffmpeg, ffprobe)     |
++--------------------------------------------------------------------------+
+```
+
+In Stage A (section 3.2) the engine box lives inside the shell's Rust core; from Stage B it is its own process.
+
+## 3. Process model and lifecycle
+
+### 3.1 Processes
+
+| Process | Binary | Lifetime | Contains |
+|---|---|---|---|
+| Shell | `dlm-desktop` | While the user wants a window or tray icon | Tray, windows, WebView host, notifications. In Stage A also the engine |
+| WebView | OS WebView (WebView2, WKWebView, WebKitGTK) | Only while a window exists | React UI |
+| Engine | `dlm-engine` (Stage B) | While downloads, queues or schedules need it | Engine services and the IPC server |
+| Bridge | `dlm-bridge` | One browser message | Native-messaging host, stateless |
+| Tools | `yt-dlp`, `ffmpeg`, `ffprobe`, a JavaScript runtime | One job | Media extraction and processing |
+| CLI | `dlm` | One command | Scripting and tests |
+
+### 3.2 Two stages, one interface
+
+- **Stage A (Phases 3–6).** The engine library runs inside the shell's Rust process on its own Tokio runtime.
+- **Stage B (from Phase 7).** The engine runs as `dlm-engine`. The shell, the CLI and the bridge are IPC clients.
+
+The step between them is small by construction. Clients use an `EngineClient` trait with two operations, `request` and `subscribe`, carrying the envelopes in `api.md`. In Stage A the transport is an in-memory channel; in Stage B it is a named pipe or Unix socket. No business logic sees the difference, and the in-memory client remains as a test fixture afterwards.
+
+**Why Stage A already meets "downloads survive frontend reload and window closure".** In Tauri the Rust core and the WebView are different operating-system processes. Reloading the page, a renderer crash, or destroying the window does not stop the Rust process that hosts the engine.
+
+**What Stage A cannot do.** Keep downloading after the shell itself quits, or run without a desktop session. Both need Stage B, which Phase 7 requires anyway: the browser starts the bridge whether or not a window exists, and the bridge must reach an engine.
+
+### 3.3 Three distinct user actions
+
+| Action | Effect |
+|---|---|
+| **Close window** (default: close to tray) | The window and its WebView are destroyed, releasing the WebView's memory. Shell, tray and engine continue. A setting keeps the window loaded for instant reopening instead |
+| **Minimise** | The page stays loaded but unsubscribes from progress and statistics. The engine is unaffected |
+| **Quit** (tray or menu) | Stage A: confirm if transfers are active, checkpoint, exit; downloads resume at next launch. Stage B: choose "Quit and pause downloads" or, if background downloading is enabled, "Quit and keep downloading" |
+| **Stop engine** (Stage B) | Checkpoint, close files, exit the engine. Always explicit |
+
+An engine running with no shell posts OS notifications for completions and failures, and exits by itself once no download is active, no queue is running and no schedule is enabled.
+
+### 3.4 Start at login and background service
+
+Both are off by default and are separate settings: "Open at login (in the tray)" and "Run the engine in the background at login".
+
+| Platform | Mechanism |
+|---|---|
+| Windows | Per-user start-up entry or logon task. Not a Windows Service: services run outside the user's session and need elevation |
+| macOS | User LaunchAgent, started on demand through its socket where practical |
+| Linux | systemd user unit with socket activation where systemd is present; XDG autostart entry otherwise |
+
+Schedules fire only while the engine is running. With background start disabled, a schedule whose time passes while the engine is not running is handled by the missed-run rule in section 6.2 at the next start. Registering wake-ups with the OS scheduler is a possible later addition.
+
+### 3.5 Single instance and version skew
+
+- The engine holds an exclusive lock file in the data directory and owns the IPC endpoint. A second engine exits immediately.
+- A second launch of the shell focuses the existing window and forwards its arguments (Tauri single-instance plugin).
+- After an update, the shell's handshake detects an engine with an incompatible protocol, asks it to checkpoint and exit, and starts the new one.
+
+### 3.6 Shutdown
+
+Graceful path: stop admitting work, cancel workers, final checkpoint, truncate the WAL, exit; bounded to a few seconds. Session end (logoff, shutdown) arrives through a platform shutdown signal and takes the same path. Abrupt termination is always safe because of the checkpoint ordering in `download-engine.md` §9.
+
+## 4. Workspace and crate boundaries
+
+```text
+download-manager/
+├── apps/
+│   ├── desktop/              React UI (src/) and Tauri shell (src-tauri/)
+│   ├── engine/               dlm-engine: headless engine process and test harness
+│   ├── cli/                  dlm: command-line client
+│   └── browser-extension/    src/ plus chrome/, edge/, firefox/ manifests
+├── crates/
+│   ├── ipc-protocol/         message types, error codes, versioning
+│   ├── platform-services/    every OS-specific adapter, behind traits
+│   ├── storage/              SQLite: migrations, repositories, writer thread
+│   ├── network-manager/      HTTP client, URL policy, connection manager, limiter
+│   ├── segment-manager/      segment map, buffer pool, writers, checkpoints
+│   ├── resource-manager/     modes, budgets, metrics, adaptive controller
+│   ├── download-engine/      coordinators, engine service, recovery
+│   ├── queue-manager/        queues, priorities, admission
+│   ├── scheduler/            persistent schedules
+│   ├── media-manager/        media sources, playlists, job orchestration
+│   ├── browser-bridge/       dlm-bridge: native-messaging host
+│   └── service-host/         wires services together, routes commands, IPC server
+├── media/
+│   ├── ffmpeg-worker/        FFmpeg / FFprobe process control, progress, limits
+│   └── metadata/             media metadata model and parsing
+├── packages/
+│   └── protocol/             TypeScript types generated from ipc-protocol
+├── tests/
+│   ├── support/              fault-injection server, deterministic data generator
+│   ├── integration/
+│   ├── performance/
+│   └── cross-platform/
+├── docs/
+├── scripts/
+└── README.md
+```
+
+Crates and packages are created when their first real code is written. No empty placeholders are added for later phases.
+
+Additions to the structure suggested in the brief, and why:
+
+| Addition | Reason |
+|---|---|
+| `apps/engine`, `apps/cli` | The engine must be runnable and testable without any UI |
+| `crates/service-host` | One place wires the engine, queues, scheduler and media together, so those crates do not depend on each other in a cycle |
+| `packages/protocol` | The desktop UI and the extension share generated types |
+| `tests/support` | Shared fault-injection server and data generator |
+
+Dependency rules, enforced in CI:
+
+1. `ipc-protocol` depends on nothing else in the workspace.
+2. `platform-services`, `storage`, `network-manager`, `segment-manager` and `resource-manager` are leaves. They may use `ipc-protocol` and `platform-services` only.
+3. `download-engine` composes the leaves. `queue-manager`, `scheduler` and `media-manager` reach it through traits.
+4. Only `service-host` knows every service. Only `apps/*` and `browser-bridge` contain a `main`.
+5. Nothing under `crates/` or `media/` may depend on Tauri or any UI or windowing library.
+6. `cfg(target_os)` appears only in `platform-services` and in the shell's own `platform` module, which holds the window and tray differences that need Tauri types.
+7. Only `network-manager` may use an HTTP, TLS or socket client library. No other first-party crate may name one as a dependency or use one in code. Local IPC endpoints belong to `platform-services`. Network-capable libraries that arrive only through the desktop framework are listed with the reason, audited in the built program and covered by runtime tests.
+8. No telemetry, analytics or crash-upload dependency is allowed in the Rust or JavaScript dependency graphs.
+9. Only `platform-services`, `media-manager` and `ffmpeg-worker` may start another program.
+10. `unsafe` code is forbidden outside `platform-services`.
+11. `storage` does not depend on any crate that handles file content, and its public functions accept typed metadata only.
+
+Rules 7 to 11 are enforced by the compiler and by lint configuration as well as by graph checks. Section 18.3 describes the layers.
+
+## 5. Download engine
+
+Specified in `download-engine.md`. In one paragraph: every download starts on one connection whose first request doubles as the capability probe; ranges are split dynamically by handing unrequested tails to new connections; connections are added only after a measured gain; all segments write to one partial file at their final offsets through a fixed buffer pool that provides backpressure; progress is recorded only after the data is synced; resume revalidates the source and restarts from zero when it changed.
+
+## 6. Queues, scheduler and limits
+
+### 6.1 Queues
+
+- Every download belongs to exactly one queue; a default queue always exists.
+- A queue has a priority, a maximum number of simultaneous downloads (1 means sequential), an optional speed limit, and a running or idle state that is persisted.
+- **Admission.** Whenever a slot frees, the next download is chosen from running queues by queue priority, then download priority, then position, subject to the queue's limit and the global limit from the resource mode.
+- **Manual start.** Starting a download by hand bypasses queue order but still counts against the global limit; if no slot is free it waits at the front.
+- **Recovery.** Queues that were running when the engine stopped resume at the next start.
+
+### 6.2 Scheduler
+
+- Schedules are rows in SQLite with a start time, an optional stop time, a recurrence (once, daily, selected weekdays), target queues, and actions.
+- Start actions: start the queues, set a speed limit, set a resource mode. Stop actions: stop the queues, clear the limit.
+- On completion: nothing, quit the app, sleep, or shut down. Sleep and shutdown are opt-in per schedule and show a 60-second cancellable countdown.
+- Times are local wall-clock times, converted to instants with the system time zone at evaluation, which keeps daily schedules correct across daylight-saving changes. A time that does not exist on a given day fires at the next valid minute; a repeated time fires once.
+- **Missed runs.** If the engine starts or the machine wakes inside a schedule's window, the start action runs immediately. If the window has passed, the run is skipped and logged.
+- The timer lives in the engine and is described in `download-engine.md` §17. No frontend timer is involved.
+
+### 6.3 Bandwidth
+
+Global, queue and download limits are enforced by the hierarchical limiter in `download-engine.md` §14.
+
+## 7. Storage
+
+Specified in `database.md`: SQLite in WAL mode, one writer thread, migrations, and a write pattern in which progress reaches the database only at checkpoints.
+
+## 8. Desktop UI
+
+### 8.1 Stack
+
+React, TypeScript, Vite and Tailwind CSS, with Radix UI primitives for accessible dialogs, menus and tabs, TanStack Table and TanStack Virtual for the list, and a small Zustand store. Icons are individual inline SVGs. Exact versions are pinned when the workspace is created.
+
+### 8.2 Layout
+
+Navigation sidebar (the views listed in the brief plus custom categories), toolbar, search field, download table, a details panel for the selection, and a status bar with totals, current speed, resource mode and optional resource indicators. Dialogs: Add URL, Add multiple URLs, queue manager, scheduler, media selection, settings with twelve pages.
+
+### 8.3 Rules that keep the UI cheap
+
+1. Rows live in a store keyed by download id. A row component subscribes to its own row only.
+2. The list is windowed twice: the engine returns only the rows for the current filter, sort and scroll position, and the table renders only visible rows.
+3. A progress event patches three numbers per affected row. Visible active rows re-render at most four times per second.
+4. When the window is hidden or minimised the page unsubscribes from progress and statistics and runs no timers.
+5. No continuous animation: progress bars change width without transitions, there are no perpetual spinners, and no blur or shadow effects on scrolling content. The reduced-motion preference is respected.
+6. The UI shows only what the engine's capability list contains. Missing features are disabled with the reason.
+
+### 8.4 Accessibility and appearance
+
+Everything is reachable from the keyboard. The virtualised table uses grid semantics with row counts and indices. Dialogs manage focus. State changes are announced to screen readers; progress ticks are not. Light and dark themes follow the OS preference with a manual override. All strings are externalised from the start; v1 ships English.
+
+### 8.5 Tauri integration
+
+- **Commands.** One command carries engine requests and one channel carries events, both using the envelopes in `api.md`. A handful of shell-only commands cover window and tray behaviour.
+- **Capabilities.** The window is granted those commands, the folder picker and window controls. It has no general filesystem, shell or HTTP permission (`security.md` §10).
+- **Tray.** Show, pause all, resume all, speed-limit toggle, mode, quit. The tooltip shows a summary updated at most once per second while transfers are active.
+- **Plugins.** Single-instance, dialog, notification, opener, and updater in Phase 12.
+- **Linux.** The tray is not available on every desktop. When the app cannot confirm a tray is visible, the close button minimises instead of hiding, and a second launch always re-opens the window.
+
+### 8.6 Sequencing
+
+Under the owner's priorities the interface is built in two steps. Phase 3 delivers only a skeleton: the layout frame, a settings dialog on real persisted settings, and a diagnostics panel. The download list, dialogs, toolbar actions and remaining settings pages are built in Phase 5B on top of the working engine (`roadmap.md` §3). No interface polish precedes a working engine.
+
+## 9. Browser integration
+
+### 9.1 Parts
+
+1. **Extension.** One TypeScript code base built into three packages with their own manifests. Manifest V3 everywhere: a service worker in Chrome and Edge, an event page in Firefox.
+2. **Bridge.** `dlm-bridge`, a small executable started by the browser for each message. It validates input and talks to the engine with the restricted `browser` role.
+3. **Registration.** Per-user native-messaging manifests written by the app (registry keys on Windows, JSON files on macOS and Linux) when the user enables integration for a browser, and removed when they disable it.
+
+### 9.2 Capture flow
+
+```text
+1. The browser starts a download and tells the extension
+   (Chrome/Edge: downloads.onDeterminingFilename; Firefox: downloads.onCreated).
+2. The extension applies its rules: integration enabled, http(s) GET, file type and
+   minimum size, excluded sites.
+3. The extension sends "capture" to the bridge and waits briefly.
+4. The bridge validates the message and calls bridge.capture on the engine.
+5. Accepted      -> the extension cancels and erases the browser's download.
+   Anything else -> the browser's download continues untouched.
+```
+
+The browser's download is cancelled only after the app has accepted it.
+
+Other entry points: context-menu items for a link, a selection and "all links on this page" (using `activeTab` and `scripting` at the moment of the click), and a popup showing connection status with an on/off switch.
+
+### 9.3 Browser differences
+
+| | Chrome | Edge | Firefox |
+|---|---|---|---|
+| Background | Service worker | Service worker | Event page |
+| Hand-off event | `onDeterminingFilename`: name, type and size are known | Same | `onCreated` only: name and size can be incomplete, so the engine's own probe fills them in |
+| Host manifest caller list | `allowed_origins` | `allowed_origins` | `allowed_extensions`, with a fixed add-on id |
+| Media button on YouTube pages | Not accepted by the Chrome Web Store | To be checked at submission | To be checked at submission |
+
+Other Chromium browsers (Brave, Vivaldi, Chromium) can use the Chrome package with their own host-manifest locations; that is planned after v1.
+
+### 9.4 Permissions
+
+Install-time: `downloads`, `contextMenus`, `nativeMessaging`, `storage`, `activeTab`, `scripting`, and no host permissions.
+
+Optional, requested when the user enables the feature:
+
+- **Use my browser session** (`cookies` plus host access): needed for downloads behind a login. Without it such downloads are refused by the server, and the extension leaves them to the browser.
+- **Detect media in the active tab**: off by default.
+
+### 9.5 Limits
+
+- A link that works only once may already be used up by the browser's own request before hand-off.
+- Downloads started by a form POST, and `blob:` or `data:` URLs, stay in the browser.
+- Browsers installed as Snap or Flatpak packages may be unable to start a native-messaging host.
+- Firefox is not installed on the development machine; Firefox work needs it.
+
+## 10. Media manager and FFmpeg worker
+
+### 10.1 Tools
+
+| Tool | Role | Distribution |
+|---|---|---|
+| yt-dlp | Metadata, formats, playlists; downloader for sources that need it | Not bundled. Installed on request from the official release with checksum verification, or the user's existing copy is used |
+| FFmpeg, FFprobe | Merge, remux, convert, probe, thumbnails | Same. The on-request build is an LGPL build |
+| JavaScript runtime (Deno) | Required by yt-dlp for some sites, including YouTube | Same |
+
+Nothing from these projects is linked into the application. Each runs as a child process.
+
+### 10.2 Flow
+
+```text
+URL -> media.probe -> title, creator, thumbnail, duration, real format list
+    -> user selects format(s), or audio only
+    -> transfer (native engine or delegated, section 10.3)
+    -> merge / remux by stream copy if the selection needs it
+    -> optional conversion, only when the user asked for it
+    -> completed item in Videos or Music with stored metadata
+```
+
+- The format list is exactly what the source reports. Sizes marked approximate by the source are shown as approximate.
+- If the tools are missing, the media views say so and offer installation.
+
+### 10.3 Native and delegated transfers
+
+| Source reports | Transfer | Shown as |
+|---|---|---|
+| A plain range-capable HTTPS file, on a source verified to work this way | Native engine (segmented, limited, checkpointed) | Normal download |
+| Manifest-based streams (HLS, DASH), or a site with special delivery rules such as YouTube | Delegated to yt-dlp's downloader, with real progress parsed from its output | Download labelled "handled by yt-dlp" |
+
+Consequences of delegation, stated plainly: such downloads do not use the adaptive controller; their speed limit is fixed when they start and re-applied by a brief pause and resume when the limit changes; resume follows the tool's own rules. They still count against connection and active-download budgets. Moving more sources to the native engine is Phase 10 work, source by source, after tests.
+
+### 10.4 Processing
+
+- **Remux before transcode.** If the chosen streams already fit the requested container, they are copied without re-encoding: no quality loss and little CPU. Re-encoding happens only on an explicit request, never automatically.
+- **Honest format lists.** Conversion targets offered are those the installed FFmpeg reports as supported encoders. An LGPL build has no libx264 or libx265, so H.264/H.265 software encoding is offered only if the user supplies a build that includes it or a hardware encoder is present.
+- **Worker.** Jobs run in a queue separate from downloads, with their own concurrency and thread limits from the resource mode, at reduced process priority. Progress comes from FFmpeg's machine-readable progress output against the duration from FFprobe.
+- **CPU limits.** A hard cap is applied where the platform has one (Windows job objects; Linux control groups where the session allows it). macOS has no hard cap, so priority alone applies there.
+- **Cancellation and cleanup.** The whole process tree is terminated on cancel and when the engine exits. Output is written to a temporary file and renamed on success; temporary files are removed on failure, on cancel and by a start-up sweep of the app's own job directory.
+- **Large files.** Probing reads container headers. Nothing loads a media file into memory.
+
+### 10.5 Playlists and mixes
+
+- A playlist import stores name, creator, item count and every entry in original order. The user selects items, queues them, and the playlist tracks which are done. An interrupted playlist continues with the remaining selected items.
+- Long mixes are ordinary large downloads plus chapter metadata when the source has it. Splitting by chapter is an explicit stream-copy action.
+- Thumbnails are downloaded or generated one at a time, only for items that have been displayed, into a size-capped cache.
+
+### 10.6 Scope and policy
+
+- Media features are for content the user has the right to download: their own uploads, openly licensed or public-domain material, and sources that permit downloading. The Media settings page asks the user to acknowledge this before first use.
+- YouTube's Terms of Service restrict downloading to cases the service expressly authorises or its rights holders permit. The app does not check rights and cannot; responsibility stays with the user.
+- DRM-protected streams are not supported and no circumvention will be built.
+- The Chrome Web Store does not accept extensions that download YouTube videos. The store build therefore offers no media action on YouTube pages; pasting a URL into the desktop app is unaffected.
+- This is an engineering position, not legal advice. Licensing and store terms should be confirmed by the project owner before public distribution.
+
+## 11. Platform services
+
+All OS-specific code sits behind traits in `platform-services`.
+
+| Trait | Windows | macOS | Linux |
+|---|---|---|---|
+| `Paths` | Local app data; Known Folders | `~/Library` Application Support, Caches, Logs | XDG data, config, cache, state and runtime directories |
+| `FileAllocator` | Sparse flag after capability check | `F_PREALLOCATE`, `ftruncate` | `fallocate`, sparse fallback |
+| `AtomicFs` | Move without replace; reparse-point checks | Exclusive rename; no-follow opens | Exclusive rename with a hard-link fallback; no-follow opens |
+| `OriginTagger` | Attachment Execution Services (Mark of the Web, registered scanner) | Quarantine attribute | Origin extended attributes |
+| `IpcTransport` | Named pipe with explicit access control | Unix socket with peer credentials | Unix socket with peer credentials |
+| `SecretStore` | Credential Manager | Keychain | Secret Service, in-memory fallback |
+| `Autostart`, `ServiceLifecycle` | Start-up entry or logon task | LaunchAgent | systemd user unit, XDG autostart |
+| `ShutdownSignal` | Console control and session-end messages | Signals | Signals |
+| `Notifications` | Toast | User notifications | Desktop notification service |
+| `PowerManager` | Keep-awake request; sleep and shutdown | Power assertion; sleep and shutdown | Session inhibitor; sleep and shutdown through the login manager |
+| `ProcessControl` | Job objects, priority classes, CPU rate cap | Process groups, background quality of service | Process groups, niceness, control groups where delegated |
+| `SystemMetrics` | Process and system counters; GPU counters | Process counters; GPU not available | Process counters; GPU vendor-dependent |
+| `BrowserRegistrar` | Registry keys per browser | Manifest files per browser | Manifest files per browser |
+
+Where a platform cannot provide something, the trait returns "unsupported" with a reason and the UI shows it.
+
+## 12. Resource monitor and observability
+
+- **Monitor.** Engine CPU and memory, disk and network throughput, active connections, workers and downloads. Sampled once per second and only while the panel is open. GPU use is shown on Windows and reported as unavailable elsewhere until a reliable source exists.
+- **Controller inputs.** While downloads are active the resource manager samples process CPU and system memory every few seconds for its vetoes. Nothing is sampled when idle.
+- **Logging.** Structured logs through `tracing` to a rotated, size-capped local file. URLs are logged without query strings.
+- **History.** User-visible events are stored in the `events` table.
+
+## 13. Testing
+
+| Layer | What | Runs on |
+|---|---|---|
+| Unit | Range maths with property tests, header parsers, sanitiser, limiter with paused time, controller scenarios, schedule computation including daylight-saving cases, retry classification | All three OSes in CI |
+| Fuzz | `Content-Disposition` and `Content-Range` parsers, file-name sanitiser, IPC and native-messaging frames | Linux, nightly |
+| Engine integration | Real transfers against a local fault-injection server: range and no range, ignored range, wrong `Content-Range`, short body, resets, stalls, throttling per connection and overall, `429`/`503` with `Retry-After`, changing ETag, expiring URL, redirects, missing HEAD, forced content encoding, bad certificates | All three OSes |
+| Large files | Multi-gigabyte generated streams verified by hash without storing a source file; memory flatness | Nightly |
+| Crash recovery | `dlm-engine` killed at random points and restarted until the download completes; final hash must match | All three OSes, nightly loop |
+| Disk faults | Injected write failures in unit tests; a real size-limited volume | Injected: all. Real volume: Linux |
+| Filesystems | Allocation strategy, segmented writes, fallback to sequential mode, and resume after a kill, on every filesystem in `download-engine.md` §8.5 | NTFS on the development machine; the rest on CI runners using virtual disks, loop-mounted images or disk images |
+| Privacy | The runtime tests of section 18.3: method check at the test server, connection log, no-route and sandboxed runs, canary values, page isolation self-test, idle silence, database content scan, data-folder growth | As listed in section 18.3: Windows first; Linux and macOS when CI exists |
+| Frontend | Vitest for stores and components; Playwright against the UI with a mocked engine | All |
+| Desktop end-to-end | WebDriver through `tauri-driver`: add, pause, resume, reload the page mid-download, close the window mid-download | Windows and Linux. Tauri has no WebDriver support on macOS, so macOS relies on the mocked-engine UI tests, the engine suite and a manual checklist |
+| Extension | Unit tests; browser-driven tests of capture, fail-open and limits with the real bridge | Chrome and Edge on Windows and Linux; Firefox once installed |
+| Performance | Scenarios in `performance.md` | Reference machines; results recorded per phase |
+
+The fault-injection server generates content from the byte offset, so any range can be produced and any file verified without storage.
+
+A passing run on one OS is never taken as evidence for another: the engine suite runs on each.
+
+## 14. Build, CI, packaging and licensing
+
+- **Tooling.** Cargo workspace and pnpm workspace in one repository. Toolchain pinned with `rust-toolchain.toml`. `rustfmt`, `clippy` with warnings denied, ESLint with accessibility rules, Prettier, TypeScript in strict mode.
+- **CI.** GitHub Actions in a private repository (decision D8). Work is local until that repository exists; the workflow file is kept ready and is reported as not run. A matrix of Windows, macOS (Apple Silicon; Intel added for packaging) and Linux runs formatting, lints, unit and integration tests, the frontend and extension tests, and dependency audits. Nightly jobs run large-file, crash-loop, disk-fault, filesystem and fuzz tests. Windows and Linux run on every push; macOS runs on merges to the main branch and on demand, because at GitHub's listed prices a macOS minute costs about ten times a Linux minute in a private repository. A platform is reported as verified only after its jobs have passed there (`roadmap.md` §5).
+- **Packages.** Windows: NSIS per-user installer (no elevation), MSI optional. macOS: universal app in a DMG, hardened runtime, notarisation-ready, distributed outside the App Store because the app spawns tools and writes to arbitrary folders. Linux: AppImage, DEB and RPM.
+- **Cross-compilation.** macOS bundles cannot be built on Windows and Linux packages need Linux. All three come from CI runners, not from the development machine.
+- **Signing.** Windows and macOS signing need certificates and an Apple developer account that only the project owner can provide (Phase 12).
+- **TLS provider.** According to its build documentation, the HTTP stack's default cryptography provider needs CMake and NASM to build on Windows, and this machine has neither. The plan is to start with the alternative provider that builds with the MSVC toolchain alone, confirm that when the workspace is created, and compare the two in Phase 10.
+- **Third-party licences.** A notices file is generated from the dependency graph and CI enforces a licence allow-list. FFmpeg and yt-dlp are credited in the About dialog with links to their sources. The project's own licence is undecided (decision D9); until it is, the allow-list contains only licences that suit both a proprietary and an open-source outcome (`roadmap.md` §2.3).
+
+## 15. Requirement traceability
+
+| # | Requirement (brief §2) | Mechanism | Verified by |
+|---|---|---|---|
+| 1 | Engine independent of the frontend | Engine crates have no UI dependency; `dlm-engine` and `dlm` run without a window | CI dependency rule; engine suite runs headless |
+| 2 | Asynchronous network operations | Tokio with an async HTTP client; no blocking network calls | Code review rule; lint for blocking calls in async code |
+| 3 | Downloads continue when minimised | The engine does not depend on window state; minimising only drops subscriptions | End-to-end test |
+| 4 | Downloads survive frontend reload and window closure | The engine runs in the Rust core or its own process, never in the page | End-to-end reload and close tests |
+| 5 | Recovery after application or system restart | Checkpoint ordering, start-up recovery, optional start at login | Kill-and-restart loop |
+| 6 | Stream to disk | Fixed buffer pool with backpressure | Memory-flatness test with multi-gigabyte streams |
+| 7 | Adaptive connection counts | Controller driven by measured gain, with hysteresis | Controller scenario tests; throttled-server benchmark |
+| 8 | Media processing never blocks downloads | Separate child processes with their own limits and lower priority | Throughput measured with a conversion running |
+| 9 | Negligible GPU use | The engine links no graphics code; the UI has no continuous animation | Dependency check; GPU counters on Windows |
+| 10 | Resource use measured and optimised | Benchmark scenarios and per-phase reports | `performance.md` reports |
+| 11 | Supported extension APIs only | `downloads`, `contextMenus`, native messaging; no request interception | Manifest review; store submission |
+| 12 | Progress reflects backend activity | Progress events carry engine counters; the UI does not interpolate | Stall test: displayed speed falls to zero when the server stalls |
+| 13 | File integrity verified | Integrity levels with reference digests where available | Corruption-injection tests |
+| 14 | All download states persisted | Transactional state transitions | Restart test for every state |
+| 15 | No fake processing or progress | Capability-driven UI; tests use real transfers | Review at every phase gate |
+| 16 | Automated tests for major operations | Test layers in section 13 | CI gates |
+| 17 | Platform code behind abstractions | `platform-services` traits | CI rule on `cfg(target_os)` |
+| 18 | Unsupported functionality reported honestly | Capability list and `unsupported` errors with reasons | UI tests for missing capabilities |
+
+## 16. Decisions
+
+AD-01 to AD-14 were approved by the project owner on 2026-12-01. AD-15 to AD-17 record the owner's additional requirements from the same review.
+
+| ID | Decision | Alternatives considered | Reason |
+|---|---|---|---|
+| AD-01 | Engine as a library with a message API; in-process first, own process from Phase 7 | Separate process from the first day | Follows the brief; the boundary is real from the start and IPC is needed by Phase 7 regardless |
+| AD-02 | One partial file with positional writes | One file per segment, joined at the end | No rebuild pass, half the disk writes, half the peak disk use |
+| AD-03 | Dynamic segmentation by stealing unrequested tails, with bounded request spans | Fixed split into N parts up front | Connections are reused, nothing is aborted, parts stay balanced as conditions change |
+| AD-04 | Start with one connection and grow on measured gain | A fixed count such as 8 or 16 | The brief forbids unnecessary connections; many servers gain nothing from more |
+| AD-05 | reqwest with rustls; HTTP/1.1 for segmented transfers | hyper directly; HTTP/2 multiplexing; libcurl bindings | Redirect, proxy and resolver hooks are available; parallel HTTP/2 streams share one connection's limits |
+| AD-06 | rusqlite with bundled SQLite on a single writer thread | SQLx | Fits the single-writer design; same SQLite version everywhere |
+| AD-07 | Sync file data, then record progress | Record first; never sync | The record can never claim bytes that are not on disk |
+| AD-08 | Named pipe / Unix socket with OS access control, JSON frames | Localhost HTTP or WebSocket; gRPC | No listener reachable from browsers or other users; negligible encoding cost at these rates |
+| AD-09 | Stateless bridge started per message | Persistent native-messaging port | No resident process, and the extension's service worker is not kept alive |
+| AD-10 | Media through external tools as child processes | Linking FFmpeg libraries; writing site extractors | Isolation, licence separation, and extractors that the upstream project keeps current |
+| AD-11 | Tools installed on request or user-provided, not bundled | Bundling in the installer | Smaller installer, simpler licence position, and yt-dlp must be updated often anyway |
+| AD-12 | List queries answered by the engine in windows | Loading the whole history into the page | Memory stays flat with large histories |
+| AD-13 | Progress coalesced to 2–4 messages per second, none without a visible subscriber | Per-chunk events | Meets the brief's update target and costs nothing when hidden |
+| AD-14 | TypeScript types generated from Rust | Hand-written duplicates | UI and extension cannot drift from the engine |
+| AD-15 | No accounts, no project servers, no telemetry; all state is local | Cloud sync, usage analytics, crash upload | Owner requirement; removes whole classes of privacy risk and any cloud dependency |
+| AD-16 | Outbound network access is confined to one crate | Any crate may use an HTTP client | Makes "nothing else is transmitted" something CI can check |
+| AD-17 | Sequential in-order writing is the always-available fallback, chosen by declared capability and by observed behaviour | Assuming positional and sparse writes work everywhere | Owner condition on AD-02 |
+
+## 17. Risks
+
+| Risk | Effect | Mitigation |
+|---|---|---|
+| Only Windows can be exercised on the development machine | macOS and Linux defects found late | CI on all three from Phase 3; Docker for local Linux engine runs |
+| Media sites change often | Media features break between releases | yt-dlp is updatable independently of the app; delegated mode by default |
+| Store review of the extension | Rejection or forced feature removal | Minimal permissions; no YouTube action in store builds; policies re-read before submission |
+| Adaptive controller tuning | Too timid or too aggressive on real networks | Pure state machine with scenario tests; thresholds tuned on benchmarks in Phase 10 |
+| Signing and notarisation | Installers trigger OS warnings | Unsigned builds are usable for testing; signing needs the owner's certificates |
+| The development machine's Build Tools are half-installed and its compiler dates from 2019 | Nothing builds until the Windows SDK is added; a later native dependency may need a newer compiler | Exact installation list in `phase-3-plan.md` §2; a new exact request if more is needed |
+| CI allowance in a private repository | macOS jobs use the monthly allowance quickly | macOS on merges and on demand; build caching; superseded runs cancelled |
+| Branding and licence still open | Identifiers or licence terms fixed too early | Placeholders defined in one place and checked by CI; nothing registered outside the app's folder before Phase 7 (`roadmap.md` §2.1, §2.2) |
+| Linux desktop variety | Tray and native messaging behave differently across distributions and packaging formats | Capability checks, documented limits, fallback behaviours |
+
+## 18. Privacy and resource requirements
+
+These requirements were set by the project owner on 2026-12-01 and are mandatory. They rank with the non-negotiable requirements in section 15.
+
+### 18.1 Requirements, mechanisms and tests
+
+| ID | Requirement | Mechanism | Verified by |
+|---|---|---|---|
+| PR-1 | Works without any account, login or sign-up | There is no account system and no feature is gated behind one | Review at every phase gate |
+| PR-2 | Downloads transfer directly from their source to the user's local disk | The engine connects only to a download's own hosts and their redirects, or through a proxy the user configured. There is no relay | Connection log in every engine test; no-route and sandboxed runs |
+| PR-3 | Downloaded and partial files are never uploaded | The network layer can build only GET and HEAD requests without a body. There is no upload code path and no project server to upload to | Request type with two variants; method check at every test server; rules 7 and 9 in section 4 |
+| PR-4 | File contents are never stored in a remote database or cloud storage | No backend exists. Partial files are kept out of cloud-synchronised folders (`download-engine.md` §8.4) | Review; partial-file placement test |
+| PR-5 | SQLite stays local and holds only metadata, settings, queue information, download state and recovery information. File contents are never stored in it | The storage layer accepts typed metadata only and every column is size-limited (`database.md` §1, §3.1). File bytes go from the network to the destination file and nowhere else (`download-engine.md` §8.6). The database file lives in the per-user data folder and is never copied or synchronised by the application | Storage API and schema tests; database content scan and growth bound after test downloads; database path test |
+| PR-6 | URLs, file names, local paths, cookies, credentials and browsing history are never sent to analytics services | No telemetry, analytics or crash-upload component exists in the application, the engine or the extension. The page cannot make network requests. Logs stay local | Canary values; page isolation self-test; idle silence; built-program audit; ban lists as a backstop |
+| PR-7 | No cloud dependency for core download functionality | Everything except the transfer itself works offline. No licence server, remote configuration or feature flags | The whole engine suite passes in a run that has no route to the outside |
+| PR-8 | Efficient use of CPU, memory, network and disk | `download-engine.md` §8, §12, §13, §14 | `performance.md` scenarios |
+| PR-9 | Idle CPU and memory as low as reasonably possible | No timers when idle (`download-engine.md` §17); the WebView is released when the window closes | Scenario S1 |
+| PR-10 | No unnecessary background processes, polling, threads or connections | Fixed small thread pools; event-driven design; a bridge process that exists only for one message; an engine that exits when it has nothing to do | Idle inventory in S1: processes, threads, sockets, wake-ups |
+| PR-11 | Economy, Balanced and Performance modes | `download-engine.md` §16 | Mode tests in Phase 4B |
+
+Section 18.3 describes how these are enforced and tested.
+
+### 18.2 Every outbound connection the application can make
+
+| Connection | When | What is sent | Control |
+|---|---|---|---|
+| The download's source hosts and their redirects | A download or preflight the user started | The request for that file: its URL and headers, plus that site's cookies or credentials only if the user provided them | Per download |
+| A proxy | Only when the user configured one | The same requests, through the proxy | Settings |
+| A media site, through yt-dlp | A media URL the user submitted | The tool's requests to that site | Per item |
+| Tool release hosts | The user chose to install or update yt-dlp, FFmpeg or the JavaScript runtime | A request for the release file | Per action |
+| An update server | Only if update checks are enabled. They are off until the owner decides (`roadmap.md` §2.1) | Application version and platform | Setting |
+
+Nothing else. The browser extension makes no network requests of its own and talks only to the local bridge.
+
+Two points of plain disclosure:
+
+- The operating system's WebView is a system component. The application loads only bundled content in it and blocks remote connections from the page, but it does not control what the WebView runtime does on its own account. That is measured in Phase 3 and reported.
+- Development builds run a local development server on the loopback interface. Release builds have no listening socket.
+
+### 18.3 How the requirements are enforced and verified
+
+Lists of banned package names are the weakest control and are kept only as a backstop. The requirements rest on four layers. Each one fails a build or a test on its own.
+
+#### Layer 1 — Restrictions enforced by the compiler and the platform
+
+| Restriction | Enforced by | Effect |
+|---|---|---|
+| Socket, DNS and HTTP types can be used only inside `network-manager` | Lint configuration that rejects those types and functions everywhere else. An exception can be granted only to a file named in a short list that the checks compare against | First-party code cannot open a connection anywhere else |
+| Another program can be started only from `platform-services`, `media-manager` and `ffmpeg-worker` | The same lint, applied to process-starting types | No crate can hand data to an external program such as a command-line HTTP client |
+| `unsafe` code is forbidden outside `platform-services` | A compiler setting that cannot be switched off inside a crate | Operating-system networking calls cannot be made around the lint |
+| The HTTP client type is private to `network-manager`, whose public functions can express only a GET or a HEAD with no body | Rust visibility, and a request type with exactly two variants | No other crate can write an upload request |
+| `storage` accepts typed metadata only and does not depend on any crate that handles file content | Its public functions and its dependency list | File content cannot be handed to the database layer |
+| Every database column that takes outside input has a size limit | Table constraints (`database.md` §3.1) | The database cannot hold file content even by mistake |
+| The page cannot reach a remote address | Content-security policy; no network, shell or file plugin granted to the window; navigation away from the bundled page refused | Interface code cannot transmit anything |
+| Interface code cannot call network APIs | Lint rule against `fetch`, `XMLHttpRequest`, `WebSocket`, `EventSource` and `sendBeacon` | Caught before review |
+| The extension cannot reach a remote address (Phase 7) | No host permissions; an extension content-security policy with no remote source | It can talk only to the local bridge |
+
+#### Layer 2 — Rules on the resolved dependency graph
+
+- Built on its own, no first-party crate other than `network-manager` may pull in a network-capable library. This is computed from the resolved graph for each crate, not read from a manifest.
+- Network-capable libraries that arrive only through the desktop framework are listed with the reason for each. A change to that list fails the check until it has been reviewed.
+- Ban lists for telemetry, analytics and crash-upload packages remain as a backstop.
+
+#### Layer 3 — Audit of the built programs
+
+Each built executable is scanned for the operating-system networking functions it imports, and the result is compared with a recorded baseline for that program. The bridge must import none. The engine may use sockets but not the system HTTP stacks. Any new import fails the check until it has been reviewed. This examines what was actually built, whatever the manifests say.
+
+#### Layer 4 — Runtime network tests
+
+| Test | Shows | Runs |
+|---|---|---|
+| Method check: every test server fails the suite if it receives anything other than a GET or a HEAD without a body | Nothing is uploaded (PR-3) | Every engine test, each OS |
+| Connection log: the engine's connector records each address it connects to, and each test asserts that the set equals the test server's addresses | Direct transfer with no third party (PR-2, PR-6) | Every engine test, each OS |
+| No-route run: the whole engine suite runs in a network namespace that has only a loopback interface, with every connection attempt traced | No hidden destination and no cloud dependency (PR-6, PR-7) | Linux |
+| Sandboxed run: the same suite with the operating system's sandbox denying non-local network access | The same | macOS |
+| Process-tree capture: every connection made by the application's processes during idle and during a test download | The same, including the shell and the system WebView | Windows. Sampling without elevation on the development machine; a complete capture needs elevation and runs in CI, or locally only with the owner's approval |
+| Canary values: unique strings placed in the URL, file name, local path and cookie of a test download, with the test server and a catch-all listener recording everything they receive | Those values reach the source server and nothing else (PR-6) | With the no-route and sandboxed runs |
+| Page isolation self-test: inside the real WebView the page attempts a fetch, an XMLHttpRequest, a WebSocket, a beacon, an image load, a script load, a frame and a navigation to a loopback listener, which must see no connection | The page cannot transmit (PR-6) | Every platform the shell runs on |
+| Idle silence: no listening socket and no connection from the application's own process during ten idle minutes | No background traffic (PR-9, PR-10) | Every platform |
+| Database content scan: byte sequences sampled from each downloaded file are searched for in the database and its journal, and database growth is held under a fixed bound | File content never enters SQLite (PR-5) | Every engine test that completes a download |
+| Data-folder growth: during a large download the application's own folders grow only within the database and log bounds | No second copy of file content exists (PR-3, PR-4) | Large-file tests |
+
+#### When each layer starts
+
+| Phase | Added |
+|---|---|
+| 3 | Layer 1 for the crates that exist; layer 2; the layer 3 baseline for the shell; the page isolation self-test and idle silence on Windows |
+| 4A | Request type, connection log, method check, canary values, database content scan; the no-route and sandboxed runs once CI exists |
+| 7 | Bridge audit with an empty allow-list; extension policy |
+| 8, 9 | The process-start restriction exercised by the media tools; FFmpeg run without network protocols |
+
+#### Limits of these checks
+
+- A runtime test shows that nothing was observed in the cases tested. The layer 1 restrictions are what make the property structural.
+- The system WebView is an operating-system component with behaviour of its own. It is measured and reported, and reduced with launch options where they have a measurable effect.
+- Media tools contact the site the user submitted. That site is the download source.
+- A complete network capture needs elevation on Windows. Without the owner's approval or CI, the Windows result comes from sampling and is reported as such.

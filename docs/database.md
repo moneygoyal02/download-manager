@@ -1,0 +1,327 @@
+# Database Design
+
+| | |
+|---|---|
+| Phase | 2 — Architecture (`settings` in Phase 3; `downloads` and `segments` in Phase 4C; the rest in Phase 5A) |
+| Status | Approved by the project owner on 2026-12-01 |
+| Crate | `storage` |
+| Engine | SQLite, bundled with the application through `rusqlite` |
+
+## 1. Approach
+
+- **One writer.** A dedicated thread owns the only read-write connection and receives work over a channel. Writes are serialised without lock contention and pending writes are grouped into one transaction.
+- **Few readers.** One or two read-only connections serve list queries. WAL mode lets them run while the writer works.
+- **Why `rusqlite` and not SQLx.** The synchronous API fits a single writer thread, the bundled SQLite gives the same version on every platform, and there is no build-time database requirement. SQLx's compile-time query checks are the feature given up.
+- **The database stores state, not telemetry.** Speed, ETA and individual progress updates are never written.
+- **Local only, metadata only.** It holds application metadata, settings, queue information, download state and recovery information. It never holds the contents of downloaded files: the engine writes those directly from the source to the destination on the user's disk, and they never pass through the database. The application never copies, synchronises or sends the database anywhere.
+
+## 2. Connection settings
+
+```sql
+PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;          -- raised to FULL for structural transactions, see section 5
+PRAGMA busy_timeout = 5000;
+PRAGMA temp_store = MEMORY;
+PRAGMA cache_size = -2048;            -- 2 MiB page cache per connection
+PRAGMA journal_size_limit = 16777216; -- keep the WAL file from growing without bound
+```
+
+The database file lives in the per-user application data directory (never in a roaming or cloud-synchronised location) and is readable by the owning user only.
+
+## 3. Schema
+
+Columns marked `-- added` extend the tables recommended in the brief; each addition is explained in section 4. All timestamps are Unix milliseconds in UTC. All tables are `STRICT`.
+
+```sql
+CREATE TABLE categories (
+  id                 INTEGER PRIMARY KEY,
+  name               TEXT    NOT NULL UNIQUE,
+  destination_folder TEXT,                              -- NULL = default download folder
+  file_extensions    TEXT    NOT NULL DEFAULT '[]',     -- JSON array, lower case, no dot
+  mime_prefixes      TEXT    NOT NULL DEFAULT '[]',     -- added: JSON array, e.g. ["video/"]
+  is_builtin         INTEGER NOT NULL DEFAULT 0 CHECK (is_builtin IN (0, 1)),  -- added
+  sort_order         INTEGER NOT NULL DEFAULT 0                                -- added
+) STRICT;
+
+CREATE TABLE downloads (
+  id               INTEGER PRIMARY KEY,
+  url              TEXT    NOT NULL,                    -- as added, with user:password removed
+  filename         TEXT    NOT NULL,
+  destination      TEXT    NOT NULL,                    -- absolute directory
+  total_size       INTEGER CHECK (total_size IS NULL OR total_size >= 0),
+  downloaded_size  INTEGER NOT NULL DEFAULT 0 CHECK (downloaded_size >= 0),  -- durable bytes at last checkpoint
+  status           TEXT    NOT NULL CHECK (status IN (
+                     'queued', 'connecting', 'downloading', 'paused', 'stopped',
+                     'waiting_retry', 'needs_attention', 'verifying', 'processing',
+                     'completed', 'failed')),
+  category_id      INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+  created_at       INTEGER NOT NULL,
+  updated_at       INTEGER NOT NULL,
+  etag             TEXT,
+  last_modified    TEXT,
+  content_type     TEXT,
+  error_code       TEXT,
+
+  url_hash         INTEGER NOT NULL,                    -- added: 64-bit hash of the normalised URL
+  final_url        TEXT,                                -- added
+  referrer         TEXT,                                -- added
+  part_path        TEXT,                                -- added: NULL once completed
+  completed_at     INTEGER,                             -- added
+  error_detail     TEXT,                                -- added
+  attention_kind   TEXT,                                -- added: url_expired, credentials, file_exists,
+                                                        --        disk_full, source_changed, private_target
+  source_kind      TEXT    NOT NULL DEFAULT 'http'
+                     CHECK (source_kind IN ('http', 'media_native', 'media_delegated')),  -- added
+  parent_id        INTEGER REFERENCES downloads(id) ON DELETE CASCADE,                    -- added
+  priority         INTEGER NOT NULL DEFAULT 0,                                            -- added
+  range_support    TEXT    NOT NULL DEFAULT 'unknown'
+                     CHECK (range_support IN ('unknown', 'yes', 'no')),                   -- added
+  identity         TEXT    NOT NULL DEFAULT 'none'
+                     CHECK (identity IN ('strong', 'weak', 'none')),                      -- added
+  generation       INTEGER NOT NULL DEFAULT 0,                                            -- added
+  max_connections  INTEGER,                             -- added: NULL = mode default
+  speed_limit_bps  INTEGER,                             -- added: NULL = unlimited
+  conflict_policy  TEXT    NOT NULL DEFAULT 'ask'
+                     CHECK (conflict_policy IN ('ask', 'rename', 'overwrite', 'skip')),   -- added
+  expected_digest  TEXT,                                -- added: e.g. "sha-256:<hex>"
+  actual_digest    TEXT,                                -- added
+  integrity        TEXT    NOT NULL DEFAULT 'pending'
+                     CHECK (integrity IN ('pending', 'hash_verified', 'size_verified',
+                                          'unverified', 'mismatch')),                     -- added
+  retry_count      INTEGER NOT NULL DEFAULT 0,          -- added
+  next_retry_at    INTEGER,                             -- added
+  clean_stop       INTEGER NOT NULL DEFAULT 1 CHECK (clean_stop IN (0, 1)),               -- added
+  part_fingerprint TEXT                                 -- added: "<length>:<mtime_ns>" at a clean stop
+) STRICT;
+
+CREATE INDEX idx_downloads_status   ON downloads(status);
+CREATE INDEX idx_downloads_created  ON downloads(created_at DESC);
+CREATE INDEX idx_downloads_category ON downloads(category_id, created_at DESC);
+CREATE INDEX idx_downloads_urlhash  ON downloads(url_hash);
+CREATE INDEX idx_downloads_parent   ON downloads(parent_id) WHERE parent_id IS NOT NULL;
+
+CREATE TABLE segments (
+  id              INTEGER PRIMARY KEY,
+  download_id     INTEGER NOT NULL REFERENCES downloads(id) ON DELETE CASCADE,
+  start_byte      INTEGER NOT NULL CHECK (start_byte >= 0),
+  end_byte        INTEGER NOT NULL,                     -- inclusive
+  completed_bytes INTEGER NOT NULL DEFAULT 0,           -- durable, contiguous from start_byte
+  status          TEXT    NOT NULL DEFAULT 'pending'
+                    CHECK (status IN ('pending', 'done', 'failed')),
+  retry_count     INTEGER NOT NULL DEFAULT 0,
+  CHECK (end_byte >= start_byte),
+  CHECK (completed_bytes BETWEEN 0 AND end_byte - start_byte + 1),
+  UNIQUE (download_id, start_byte)
+) STRICT;
+
+CREATE TABLE queues (
+  id                   INTEGER PRIMARY KEY,
+  name                 TEXT    NOT NULL UNIQUE,
+  priority             INTEGER NOT NULL DEFAULT 0,
+  max_active_downloads INTEGER NOT NULL DEFAULT 1 CHECK (max_active_downloads >= 1),
+  enabled              INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  speed_limit_bps      INTEGER,                                                        -- added
+  run_state            TEXT    NOT NULL DEFAULT 'idle'
+                         CHECK (run_state IN ('idle', 'running')),                     -- added
+  is_default           INTEGER NOT NULL DEFAULT 0 CHECK (is_default IN (0, 1)),        -- added
+  on_complete          TEXT    NOT NULL DEFAULT 'none'
+                         CHECK (on_complete IN ('none', 'quit_app', 'sleep', 'shutdown'))  -- added
+) STRICT;
+
+CREATE TABLE queue_items (
+  id          INTEGER PRIMARY KEY,
+  queue_id    INTEGER NOT NULL REFERENCES queues(id)    ON DELETE CASCADE,
+  download_id INTEGER NOT NULL UNIQUE REFERENCES downloads(id) ON DELETE CASCADE,
+  position    INTEGER NOT NULL
+) STRICT;
+
+CREATE INDEX idx_queue_items_order ON queue_items(queue_id, position);
+
+CREATE TABLE media_metadata (
+  id             INTEGER PRIMARY KEY,
+  download_id    INTEGER NOT NULL UNIQUE REFERENCES downloads(id) ON DELETE CASCADE,
+  title          TEXT,
+  creator        TEXT,
+  duration       REAL,                                  -- seconds
+  format         TEXT,                                  -- container: mp4, webm, mkv, m4a, ...
+  resolution     TEXT,                                  -- e.g. 1920x1080; NULL for audio
+  thumbnail_path TEXT,
+  media_kind     TEXT    NOT NULL DEFAULT 'video' CHECK (media_kind IN ('video', 'audio')),  -- added
+  source_page    TEXT,                                  -- added
+  extractor      TEXT,                                  -- added
+  extractor_id   TEXT,                                  -- added
+  format_id      TEXT,                                  -- added
+  video_codec    TEXT,                                  -- added
+  audio_codec    TEXT,                                  -- added
+  chapters       TEXT                                   -- added: JSON array, for long mixes
+) STRICT;
+
+CREATE TABLE schedules (
+  id          INTEGER PRIMARY KEY,
+  name        TEXT    NOT NULL,
+  start_time  TEXT    NOT NULL,       -- local wall clock "HH:MM"; for 'once': "YYYY-MM-DDTHH:MM"
+  stop_time   TEXT,                   -- same format; NULL = until the queues are empty
+  recurrence  TEXT    NOT NULL DEFAULT 'daily',  -- 'once', 'daily', or 'weekly:1,2,3,4,5' (ISO days, Monday = 1)
+  enabled     INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  start_actions       TEXT NOT NULL DEFAULT '{}',   -- added: JSON, e.g. {"speed_limit_bps": 500000, "mode": "economy"}
+  stop_actions        TEXT NOT NULL DEFAULT '{}',   -- added
+  on_complete         TEXT NOT NULL DEFAULT 'none'
+                        CHECK (on_complete IN ('none', 'quit_app', 'sleep', 'shutdown')),  -- added
+  last_start_fired_at INTEGER,                      -- added
+  last_stop_fired_at  INTEGER                       -- added
+) STRICT;
+
+CREATE TABLE settings (
+  key        TEXT PRIMARY KEY CHECK (octet_length(key) <= 128),
+  value      TEXT    NOT NULL CHECK (octet_length(value) <= 65536),  -- JSON
+  updated_at INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE events (
+  id          INTEGER PRIMARY KEY,
+  download_id INTEGER REFERENCES downloads(id) ON DELETE CASCADE,
+  event_type  TEXT    NOT NULL,
+  timestamp   INTEGER NOT NULL,
+  details     TEXT                    -- JSON; URLs stored without query strings
+) STRICT;
+
+CREATE INDEX idx_events_download ON events(download_id, id);
+CREATE INDEX idx_events_time     ON events(timestamp);
+```
+
+### Tables added to the recommended set
+
+```sql
+-- Which queues a schedule controls.
+CREATE TABLE schedule_queues (
+  schedule_id INTEGER NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+  queue_id    INTEGER NOT NULL REFERENCES queues(id)    ON DELETE CASCADE,
+  PRIMARY KEY (schedule_id, queue_id)
+) STRICT, WITHOUT ROWID;
+
+-- Cookies, authorisation headers and URL credentials, encrypted (see security.md).
+CREATE TABLE download_secrets (
+  download_id INTEGER PRIMARY KEY REFERENCES downloads(id) ON DELETE CASCADE,
+  nonce       BLOB NOT NULL CHECK (octet_length(nonce) <= 32),
+  ciphertext  BLOB NOT NULL CHECK (octet_length(ciphertext) <= 65536)
+) STRICT;
+
+CREATE TABLE playlists (
+  id             INTEGER PRIMARY KEY,
+  source_url     TEXT    NOT NULL,
+  extractor      TEXT,
+  title          TEXT,
+  creator        TEXT,
+  item_count     INTEGER NOT NULL DEFAULT 0,
+  thumbnail_path TEXT,
+  imported_at    INTEGER NOT NULL,
+  refreshed_at   INTEGER
+) STRICT;
+
+CREATE TABLE playlist_items (
+  id          INTEGER PRIMARY KEY,
+  playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+  position    INTEGER NOT NULL,       -- original order from the source
+  source_url  TEXT    NOT NULL,
+  title       TEXT,
+  creator     TEXT,
+  duration    REAL,
+  selected    INTEGER NOT NULL DEFAULT 1 CHECK (selected IN (0, 1)),
+  state       TEXT    NOT NULL DEFAULT 'new'
+                CHECK (state IN ('new', 'queued', 'completed', 'failed', 'unavailable')),
+  download_id INTEGER REFERENCES downloads(id) ON DELETE SET NULL,
+  UNIQUE (playlist_id, position)
+) STRICT;
+
+CREATE TABLE media_jobs (
+  id           INTEGER PRIMARY KEY,
+  download_id  INTEGER REFERENCES downloads(id) ON DELETE SET NULL,
+  kind         TEXT    NOT NULL CHECK (kind IN ('probe', 'merge', 'remux', 'convert', 'thumbnail')),
+  input_paths  TEXT    NOT NULL,      -- JSON array
+  output_path  TEXT,
+  temp_path    TEXT,                  -- removed on failure, on cancel, and by the start-up sweep
+  options      TEXT    NOT NULL DEFAULT '{}',
+  status       TEXT    NOT NULL DEFAULT 'queued'
+                 CHECK (status IN ('queued', 'running', 'completed', 'failed', 'cancelled')),
+  error_code   TEXT,
+  error_detail TEXT,
+  created_at   INTEGER NOT NULL,
+  finished_at  INTEGER
+) STRICT;
+```
+
+### 3.1 Size limits
+
+Every column that receives outside input has a length limit in bytes, enforced by a constraint when its table is created and by the repository code before a write. The limits make the database structurally unable to hold file content. The definitions above show the constraints for `settings` and `download_secrets`; the others are written with their tables in the phases that create them.
+
+| Columns | Limit |
+|---|---|
+| URLs (`url`, `final_url`, `referrer`, `source_url`, `source_page`) | 16 KiB |
+| File name | 255 bytes |
+| Folder and file paths | 32 KiB |
+| Header-derived values (`etag`, `last_modified`, `content_type`), codes and digests | 1 KiB |
+| Titles, names and other display text | 1 KiB |
+| `error_detail` | 4 KiB |
+| JSON fields (`events.details`, actions, options, extension lists) | 16 KiB |
+| `settings.value`, `media_metadata.chapters`, `media_jobs.input_paths` | 64 KiB |
+| `download_secrets.nonce`, `download_secrets.ciphertext` | 32 bytes, 64 KiB |
+
+No column is larger than 64 KiB, and the only binary columns are the two in `download_secrets`.
+
+Three tests hold this in place:
+
+1. A schema test fails if any table gains a binary column or an input column without a limit.
+2. After each test download, byte sequences sampled from the downloaded file are searched for in the database file and its journal. None may be found.
+3. Completing a 256 MiB test download may grow the database by no more than 64 KiB.
+
+## 4. Why the additions exist
+
+| Addition | Reason |
+|---|---|
+| `final_url`, `referrer` | Resume starts from the original URL because redirect targets expire; the referrer supports the refresh-address flow |
+| `url_hash` | Duplicate detection without indexing long URLs |
+| `part_path`, `clean_stop`, `part_fingerprint` | Locate the partial file and detect outside modification after a clean stop |
+| `range_support`, `identity`, `generation` | Honest resumability reporting, resume validation strength, and fencing of stale writes after a restart from zero |
+| `expected_digest`, `actual_digest`, `integrity` | Record what was verified and how |
+| `attention_kind`, `error_detail`, `retry_count`, `next_retry_at` | Recovery options and automatic retry survive a restart |
+| `source_kind`, `parent_id` | Media jobs made of several streams appear as one item |
+| `priority`, `max_connections`, `speed_limit_bps`, `conflict_policy` | Per-download options from the Add dialog |
+| `segments.status` without an "active" value | Which worker owns a segment is runtime state and would be wrong after a crash |
+| `queue_items` index instead of a unique constraint on position | Reordering renumbers positions inside one transaction; a unique constraint would be violated mid-statement |
+| `schedule_queues`, `start_actions`, `stop_actions`, `on_complete` | A schedule needs targets and actions, not just times |
+| `download_secrets` | Credentials must not be stored in plaintext |
+| `playlists`, `playlist_items` | Playlist import, selection, original order, and resumable playlist queues |
+| `media_jobs` | Interrupted conversions are detected and their temporary files removed |
+| Size limits on every input column (section 3.1) | The database is structurally unable to hold file content, and the only binary columns are bounded |
+
+## 5. What is written, and when
+
+| Occasion | Transaction | Durability |
+|---|---|---|
+| Add, remove or edit a download, queue, schedule, category or setting | One per user action | `synchronous = FULL` |
+| State transition | Status update plus one `events` row | `FULL` |
+| Checkpoint | One transaction for all active downloads per interval: segment cursors, merged segments, `downloaded_size` | `NORMAL` |
+| Progress, speed, ETA | Never written | — |
+| Segment split | Not written on its own; captured by the next checkpoint | — |
+
+`NORMAL` is safe for checkpoints because of the ordering rule in `download-engine.md` §9: file data is synced before the cursor is recorded, so a lost commit only makes the record more conservative.
+
+## 6. Queries for large lists
+
+- The UI asks for a window of rows with a sort key, filter and search term (`downloads.list`); the engine answers from indexed queries. Active downloads are always pushed through events.
+- Search is a substring match on file name and URL. At the expected scale (up to roughly 100,000 rows) this needs no full-text index; that assumption is checked in Phase 10 with a generated history.
+
+## 7. Migrations
+
+- Numbered, forward-only SQL files embedded in the binary; the version is tracked in `PRAGMA user_version`; each migration runs in a transaction.
+- A database with a version newer than the binary supports is not opened. The user is told to update instead.
+- Every migration has a test that upgrades a fixture database created by the previous version.
+
+## 8. Recovery and maintenance
+
+- **Start-up**: downloads left in `connecting`, `downloading` or `waiting_retry` are returned to `queued` with `clean_stop = 0`. A download left in `verifying` is first reconciled as described in `download-engine.md` §18. Queues that were `running` resume. Media jobs that were running have their temporary files removed; a merge needed to finish a download is queued again, and a user-requested conversion is marked failed for the user to retry.
+- **Unclean shutdown**: `PRAGMA quick_check` runs before use. On failure the database is moved aside with a timestamp, a new one is created, and the user is told. Partial files stay on disk, but without their records they cannot be resumed.
+- **Backups**: at most once a day, at start-up, a snapshot is written with `VACUUM INTO` and the three most recent are kept.
+- **Retention**: `events` is trimmed at start-up to a configurable age and count (default 30 days, 10,000 rows). Download records are removed only by the user or by a cleanup rule the user enabled.
+- **Shutdown**: the WAL is checkpointed and truncated.

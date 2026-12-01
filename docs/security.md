@@ -1,0 +1,170 @@
+# Security Design
+
+| | |
+|---|---|
+| Phase | 2 — Architecture (controls built with each feature; audit in Phase 11) |
+| Status | Approved by the project owner on 2026-12-01. Section 12 carries the owner's privacy requirements |
+| Brief sections | §8, §17 |
+
+## 1. Scope and assumptions
+
+Protected: the user's files, stored credentials, the integrity of the system, the user's browsing privacy, and availability of the machine's resources.
+
+Assumed trustworthy: the operating system, the browser itself, and software already running as the same user. Malware running as the user can read the user's files and modify the app directly; defending against it is outside what a desktop application can do, and this document does not claim otherwise.
+
+## 2. Trust boundaries
+
+```text
+ web pages --(untrusted)--> extension --(native messaging)--> bridge --(local IPC, role=browser)--> engine
+ download servers --(untrusted: headers, names, redirects, bodies)----------------------------------> engine
+ network --(untrusted: TLS required for confidentiality and integrity)-------------------------------> engine
+ other local users --(blocked by OS access control)--------------------------------------------------> IPC endpoint, files
+ media files and extractor output --(untrusted)--> yt-dlp / ffmpeg child processes --(validated)-----> engine
+ WebView UI --(restricted commands only)--> shell --> engine
+```
+
+## 3. Threats and controls
+
+| Threat | Control |
+|---|---|
+| Malicious or malformed URL | Scheme allow-list (`http`, `https`); strict parse; length limit; credentials in the URL are removed and stored encrypted |
+| Local file access through a crafted URL (`file:`, UNC paths, custom schemes) | Rejected by the scheme allow-list at every entry point and at every redirect hop |
+| Server-side request forgery against local or private services | Address policy in section 4, applied to the address actually connected to |
+| Redirect abuse | At most 10 hops; every hop re-validated; no `https` → `http` downgrade when credentials or cookies are attached; credentials and cookies dropped on cross-origin redirects |
+| DNS rebinding | The address is checked on the resolution used for the connection, not on a separate lookup |
+| Malicious file names | Sanitiser in section 5 |
+| Path traversal, writing outside the chosen folder | The server never supplies directories; the final path must resolve inside the destination folder |
+| Symlink and junction attacks | Exclusive create, no link following on the final path component, destination re-checked at rename time |
+| Overwriting existing files | Rename without replace unless the user chose overwrite |
+| Tampered content in transit | TLS validation with the OS trust store; no bypass option |
+| Corrupt or substituted content | Integrity levels in `download-engine.md` §11 |
+| Endless or oversized responses | Free-space reserve, optional per-download size cap, bounded buffers |
+| Executing downloads | Nothing is opened automatically. Opening is always a user action, with a warning for executable types. Files carry the OS origin mark |
+| Unauthorised local IPC commands | Section 6 |
+| Hostile web page driving the extension | Section 7 |
+| Credential theft from disk | Section 8 |
+| Malicious media files, hostile extractor output | Section 9 |
+| Compromised dependency or tool download | Section 11 |
+| Resource exhaustion | Ceilings on connections, tasks, buffers, batch sizes, message sizes and rates |
+| Archive bombs | Archive inspection is not in v1. If added: listing only, with limits on entries, total uncompressed size, ratio and nesting |
+
+## 4. Network address policy
+
+Private, loopback and link-local destinations are legitimate for a download manager (a NAS on the home network), so they are not blocked outright. The policy depends on who asked:
+
+| Request origin | Loopback, private (RFC 1918, ULA), CGNAT | Link-local and cloud metadata (169.254.0.0/16, fe80::/10) |
+|---|---|---|
+| Typed or pasted by the user | Allowed, labelled "local network" | Blocked unless enabled in Advanced settings |
+| Captured from a public web page | `needs_attention`: user confirms the local target | Blocked |
+| Redirect from a public host | Blocked; the user may override for that download | Blocked |
+
+- Literal IP addresses in URLs are checked when the URL is parsed and at each redirect; host names are checked in the resolver used for the connection.
+- With a proxy configured, name resolution happens at the proxy and host-name filtering cannot be enforced locally. The Connections settings page states this.
+
+## 5. File names and paths
+
+A name from the server or from extractor metadata is transformed in this order:
+
+1. Take the last path component only; discard any directory parts and drive prefixes.
+2. Remove control characters and Unicode bidirectional override and isolate characters (used to disguise extensions).
+3. Normalise to NFC.
+4. Replace characters invalid on any supported platform (`< > : " / \ | ? *`).
+5. Strip trailing dots and spaces; rename Windows reserved device names (`CON`, `NUL`, `COM1`, …).
+6. Limit the name to 255 bytes, preserving the extension.
+7. If nothing remains, use `download` plus an extension inferred from the content type.
+
+Additional rules:
+
+- An executable or script hidden behind a second extension (`report.pdf.exe`) is flagged in the UI.
+- The final path is built from the validated destination folder and the sanitised name, then checked to resolve inside that folder.
+- Filename templates are rendered first and sanitised afterwards.
+- The same sanitiser is applied on all platforms, so a name accepted on Linux is also valid on Windows.
+
+## 6. Local IPC (engine endpoint)
+
+| Aspect | Windows | macOS and Linux |
+|---|---|---|
+| Endpoint | Named pipe whose name includes the user's SID | Unix domain socket in a directory only the user can enter (Linux: under `$XDG_RUNTIME_DIR`) |
+| Access control | Explicit security descriptor granting the current user only. The default descriptor is not used because it grants read access more widely. Remote clients rejected | Directory mode 0700, socket mode 0600 |
+| Peer check | Client process owner compared with the engine's user | Peer credentials compared with the engine's user id |
+| Squatting | First-instance flag on creation; the client verifies the server's owner and connects with identification-level impersonation only | Stale sockets removed only if owned by the user; ownership checked before connecting |
+
+Further rules: frames are size-limited, `engine.hello` is required first, methods are filtered by role, requests are rate-limited per connection, and there is no network listener.
+
+## 7. Browser extension and bridge
+
+- **Permissions requested at install**: `downloads`, `contextMenus`, `nativeMessaging`, `storage`, `activeTab`, `scripting`. No host permissions.
+- **Optional, requested only when the user turns the feature on**: `cookies` plus host access (for downloads that need the browser's login session), and media detection in the active tab.
+- **No content scripts by default**, no blocking request interception, no debugger API, no remote code.
+- **Data handling**: the extension sends only what a hand-off needs (URL, referrer, name, type, size; cookies only if enabled). It keeps no browsing history and sends nothing anywhere except the local bridge.
+- **Fail open**: if the bridge or app does not accept a download, the browser keeps it. The browser's download is cancelled only after the app has accepted.
+- **Bridge**: validates every field, enforces the limits in `api.md` §2.3, checks the calling extension id, and can only issue the `browser` role's methods.
+- **Private windows**: captures from private windows are off by default.
+
+## 8. Credentials and secrets
+
+- Secrets are: passwords for HTTP and proxy authentication, cookies and authorisation headers captured for a download, and credentials found in a URL.
+- A random 256-bit key is stored in the OS credential store (Windows Credential Manager, macOS Keychain, Linux Secret Service). Secrets are encrypted with an authenticated cipher under that key and stored in `download_secrets`. The indirection exists because some credential stores limit entry size to a few kilobytes.
+- If no credential store is available (for example a Linux session without a Secret Service provider), secrets are held in memory only. After a restart the affected downloads ask for credentials again. Nothing is written in plaintext.
+- Secrets for a download are deleted when it completes or is removed.
+- **Not solvable**: tokens embedded in a URL's query string are part of the address and are stored with it. They are kept out of logs and event details, and the database is readable only by the user.
+
+## 9. Media tools (yt-dlp, FFmpeg, JavaScript runtime)
+
+- Run as separate child processes with argument arrays, never through a shell. URLs are passed after an end-of-options marker.
+- User configuration files and plugins of the tools are not loaded.
+- Extractor output is parsed as untrusted JSON with size limits; names from it go through the sanitiser.
+- FFmpeg receives only local files produced by the app. Network protocols are disabled for it, and playlist-style inputs that can reference other files are refused.
+- Each job has a timeout for stalls, a memory and CPU limit where the platform supports one, and is terminated with its whole process tree on cancel or when the engine exits.
+- The JavaScript runtime is run without file, network or environment permissions where the runtime supports that restriction.
+- Sandboxing these tools more tightly (AppContainer, seccomp or Landlock, the macOS sandbox) is recorded as a Phase 11 hardening item, not promised for v1.
+- DRM is not circumvented. Protected streams are reported as unsupported.
+
+## 10. WebView hardening
+
+- The window loads only bundled content. Strict Content-Security-Policy; no remote scripts, styles or frames.
+- The WebView is granted one engine command, one event channel, the folder picker and window controls. It has no general filesystem, shell or HTTP permission.
+- File operations take a download id, never a path from the UI. The engine resolves the path from its own records.
+- Thumbnails are served from the thumbnail cache directory only.
+- Text from servers and extractors is rendered as text, never as HTML.
+
+## 11. Supply chain and updates
+
+- `Cargo.lock` and the JavaScript lockfile are committed. CI runs `cargo audit`, `cargo deny` (advisories, licences, sources) and the package manager's audit.
+- External tools are downloaded only on the user's request, from their official release locations, and verified against published SHA-256 checksums before first use. They are stored in a user-only directory and never run from a download or temporary folder.
+- Application updates are signed and verified before installation (Tauri updater). The signing key is held by the project owner, not in the repository.
+- Installers are code-signed when certificates are available (Phase 12).
+
+## 12. Privacy and logging
+
+The project owner's privacy requirements are binding. They are listed with their mechanisms and tests in `architecture.md` §18; this section states what they mean for security. Enforcement does not rest on lists of banned packages. It rests on restrictions the compiler enforces, an audit of the built programs and runtime network tests (`architecture.md` §18.3).
+
+- **No accounts.** The application has no sign-in, registration or licence check.
+- **No project servers.** There is no backend. File contents, partial files, URLs, file names, local paths, cookies, credentials and history are never sent to the project or to any analytics, telemetry or crash-reporting service, because no such component exists and CI rejects dependencies that would add one.
+- **A closed list of outbound connections.** The complete list is in `architecture.md` §18.2: the user's own downloads, a proxy the user configured, media sites the user submitted, tool installation the user asked for, and update checks only if enabled. Only one crate is able to open an outbound connection.
+- **Transfers are downloads only.** The network layer can build GET and HEAD requests without a body and nothing else.
+- **Local state only.** The database, logs, thumbnails and partial files stay on the user's machine. The application never copies or synchronises them anywhere.
+- **Logs** are local, size-capped and rotated. URLs are logged without query strings or credentials. A diagnostics export produces a local file the user may choose to share; nothing is sent automatically.
+- **The extension** makes no network requests of its own and talks only to the local bridge. It does not observe browsing unless the user enables media detection, and then only for the active tab, in memory.
+- **The page** inside the WebView cannot contact any remote address. What the system WebView runtime does on its own account is outside the application's control; it is measured and reported in Phase 3.
+
+## 13. Out of scope
+
+- Protection from other software running as the same user.
+- Antivirus functionality. The app marks files with their origin so the operating system's own protections apply.
+- Anonymity. Downloads are made from the user's own address unless they configure a proxy.
+
+## 14. Security tests (Phase 11 exit criteria)
+
+| Area | Tests |
+|---|---|
+| URL policy | Table tests for schemes, encodings, literal addresses, IPv6 forms, redirects to each blocked class |
+| File names | Table tests plus fuzzing of the sanitiser and the `Content-Disposition` parser |
+| Paths | Traversal attempts, links planted in the destination, reserved names, long paths, on each OS |
+| IPC | Connection attempt as another user (where CI allows), oversized frames, methods outside the role, missing handshake, flooding |
+| Bridge | Fuzzed frames, oversized messages, unknown extension id, rate limit |
+| TLS | Self-signed, expired and wrong-host certificates against a local test server |
+| Secrets | Database inspected for plaintext after captured-cookie downloads |
+| Tools | Option injection through URLs and names; refusal of playlist-style local inputs |
+| Dependencies | Audit jobs green; licences within policy |
+| Privacy | The four layers in `architecture.md` §18.3: compiler and lint restrictions; dependency-graph rules; audit of the networking functions each built program imports; runtime tests (method check at the test server, connection log, no-route and sandboxed runs, canary values, page isolation self-test, idle silence, database content scan, data-folder growth). Also: database and logs free of plaintext credentials and outside any synchronised folder |

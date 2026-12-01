@@ -1,0 +1,204 @@
+# Roadmap and Implementation Plan
+
+| | |
+|---|---|
+| Status | Phases 1 and 2 approved on 2026-12-01. The Phase 3 plan was approved in principle the same day, with conditions (section 2). Phase 3 has not started: it waits for Step A, which the owner performs (`phase-3-plan.md` §2.1) |
+| Revision | 3 (2026-12-01); history in section 9 |
+
+## 1. Repository and environment inspection
+
+Checked on the development machine on 2026-12-01.
+
+| Item | Finding |
+|---|---|
+| Project folder | `C:\download-manager`: outside OneDrive, on NTFS, containing only these documents. Not yet a git repository (created in Phase 3, step 1) |
+| Earlier drafts | Still in the old OneDrive folder; superseded by the copies here |
+| Existing code, framework, dependencies | None. Greenfield |
+| OS | Windows 11 Pro Insider Preview, build 26340, 64-bit |
+| Hardware | Intel Core i5-12500H (12 cores, 16 threads), 31.7 GB RAM; C: has about 172 GB free |
+| git | 2.56.1; identity configured; Git Credential Manager configured; SSH keys present |
+| Node.js, npm, pnpm | 22.14.0, 11.4.2, 12.15.0 |
+| Rust | **Not installed.** Current stable is 1.100.1 (2026-11-25); rustup is 1.29.3 |
+| MSVC | Build Tools 2019 (16.11.44) with the x64 compiler, linker and C runtime libraries (toolset 14.29) |
+| Build Tools state | **Recorded as incomplete by Visual Studio's own tooling.** The C++ workload was selected on 2025-03-09, but the Windows 10 SDK package was skipped and several other selected components were never installed |
+| Windows SDK | **Missing.** Only the Universal C Runtime redistributable is present: no headers, no import libraries (`kernel32.lib`), no resource compiler (`rc.exe`). Rust cannot link without it |
+| WebView2 runtime | 158.0.4370.45 |
+| CMake, NASM | Not installed (needed only for a TLS provider option that is not planned) |
+| Browsers | Chrome 139, Edge 159, Brave 158. Firefox not found (deferred to Phase 7) |
+| Internet Download Manager | Not installed (deferred to the comparison benchmark) |
+| Docker | 29.1.3 installed, not running. No general-purpose WSL distribution |
+| GitHub CLI | Not installed |
+| FFmpeg, FFprobe | On PATH; a GPL build. Fine for local development, not a build to ship |
+| yt-dlp, Deno | On PATH |
+
+## 2. Decision record
+
+Decisions made by the project owner on 2026-12-01, in two reviews.
+
+| ID | Subject | Outcome | Conditions and notes |
+|---|---|---|---|
+| D1 | Repository location | **Approved**: `C:\download-manager` | Source kept in git. GitHub remote added when the repository is ready. A private repository is acceptable. Nothing is published without the owner's approval |
+| D2 | Product name, application identifier, publisher, extension ids | **Open** | Temporary internal placeholders only (section 2.2). The owner confirms branding before anything is locked in |
+| D3 | Engine lifecycle | **Approved** | In the Tauri Rust process for Phases 3–6, a separate background process from Phase 7, same versioned message interface throughout. Downloads continue when the UI is minimised, reloaded or closed, according to the background settings |
+| D4 | Download engine and file handling | **Approved, with a condition** | One connection first; more only for measured gain; dynamic segmentation; one partial file written at final offsets; bounded memory; progress recorded only after sync; source validated before resume. Condition: test the partial-file strategy on different filesystems and keep a reliable fallback where positional or sparse writes are unsuitable (`download-engine.md` §8.3, §8.5) |
+| D5 | Media tools | **Approved** | yt-dlp and FFmpeg/FFprobe as separate external tools, installed only when needed or supplied by the user. Licence compliance maintained; no incompatible build bundled; no DRM bypass |
+| D6 | Browser integration | **Approved** | Minimal permissions for Chrome, Edge and Firefox. Capture only according to user settings and explicit actions. If the desktop app cannot accept a download, the browser continues it normally |
+| D7 | First-release scope | **Approved** | A stable, reliable engine comes before secondary features |
+| D8 | CI and cross-platform testing | **Approved; start deferred** | GitHub Actions on Windows, macOS and Linux. Windows is the primary development environment. macOS and Linux are not marked complete until builds and tests have passed on those platforms (section 5). Work is local for now: the repository is kept ready for a private remote, nothing is pushed or published, and Actions is configured for all three platforms when the owner's private repository is ready |
+| D9 | Project licence | **Open** | Not decided until the owner confirms proprietary or open source. Dependency licences are still checked and notices generated |
+| D10 | Phase 3 scope | **Approved** | A thin foundation: protocol, platform services, SQLite set-up with the settings table, service host and a minimal Tauri shell. The interface is limited to the basic layout, the theme setting, close-button behaviour and diagnostics. No download list, Add URL dialogs or advanced settings yet. The engine is the priority after Phase 3 |
+| D11 | Installations and system changes | **Rule, with two approvals** | Nothing is installed, no administrator-level change is made and no system setting is modified without the owner's explicit confirmation of an exact list. Step A (Windows 10 SDK): the owner runs the Visual Studio Installer personally; if it shows unexpected components, a repair or resume option, or substantially different requirements, work stops until the owner decides; the standalone SDK is not used without separate approval. Step B (rustup 1.29.3 and Rust 1.100.1, listed components, per-user folders): approved; the system PATH is not changed and no further tool is installed without asking. Firefox and IDM wait for their testing phases |
+| D12 | Privacy and resource requirements | **Mandatory; strengthened** | Recorded in `architecture.md` §18. SQLite holds only metadata, settings, queue information, download state and recovery information. File contents go directly from the source to the user's local disk and are never stored in SQLite or uploaded. Telemetry, analytics, crash uploads and unnecessary outbound connections stay disabled. Enforcement rests on architectural restrictions and runtime network tests, not on dependency bans alone (`architecture.md` §18.3) |
+| D13 | Implementation order | **Set by the owner** | Section 3 |
+| D14 | Old drafts | **Keep** | The nine superseded files in the OneDrive folder are left untouched until the owner confirms the new repository holds every required document |
+| D15 | Reporting | **Rule** | Actual test results and measurements only. No claim of platform support or performance that has not been tested. The eight-point report follows every phase |
+
+### 2.1 Still open
+
+| Item | Must be settled by | Reason |
+|---|---|---|
+| Branding (D2) | Before Phase 7 starts, and before any build leaves this machine | Phase 7 is the first time identifiers are registered outside the app's own folders: native-messaging host names and extension ids |
+| Project licence (D9) | Before the repository or any build is shared with anyone else | The licence file, the dependency policy and tool distribution depend on it |
+| Private GitHub repository (D8) | When the owner is ready | CI is the only place macOS and Linux can be verified; until then both are reported as not run |
+| Update checks on or off by default | Phase 12 | A privacy default. Until decided, the app makes no update requests |
+| Signing certificates | Phase 12 | Signed installers need the owner's certificates |
+
+### 2.2 Placeholders in use until branding is confirmed
+
+| Thing | Placeholder |
+|---|---|
+| Display name | `Download Manager (dev)` |
+| Application identifier | `dev.dlm.placeholder` |
+| Binary names | `dlm-desktop`; later `dlm-engine`, `dlm-bridge`, `dlm` |
+| Repository name | `download-manager` |
+
+- Each placeholder is defined in one place, and a CI check lists every occurrence, so a rename is one contained change.
+- Until branding is confirmed nothing is registered outside the app's own data folder: no native-messaging hosts, no extension ids, no file associations, no start-up entries.
+- Data created by development builds under the placeholder identifier is disposable.
+
+### 2.3 Licence handling while D9 is open
+
+- No licence file is added and no licence is declared in package metadata. Packages are marked private and unpublishable.
+- The dependency allow-list contains only licences that suit both a proprietary and an open-source outcome. Anything else fails CI and is brought to the owner as an explicit decision.
+- Third-party notices are generated from the real dependency graph from Phase 3 on.
+
+## 3. Implementation order
+
+The owner's priority order, mapped to phases. The phase numbers of the original brief are kept; Phases 4 and 5 are split so that each priority has its own gate.
+
+| Owner priority | Work | Phase |
+|---|---|---|
+| — | Foundation: repository, toolchain, CI, protocol types, storage skeleton, minimal shell | 3 |
+| 1, 2 | Rust download engine; reliable HTTP/HTTPS downloads | 4A |
+| 3 | Adaptive segmented downloading | 4B |
+| 4 | Pause, resume and crash recovery | 4C |
+| 5 | Local SQLite persistence | 5A |
+| 6 | Engine integrated with the Tauri interface | 5B |
+| 7 | Queues, scheduling and bandwidth controls | 6 |
+| 8 | Browser extensions | 7 |
+| 9 | Media management and FFmpeg integration | 8, 9 |
+| 10 | Resource optimisation and benchmarks | 10 |
+| 11 | Security testing and cross-platform packaging | 11, 12 |
+
+Rules that follow from this order:
+
+- Interface work before Phase 5B is limited to the shell skeleton in Phase 3. No polish before the engine works.
+- Crash recovery (priority 4) needs durable state, so Phase 4C adds the `downloads` and `segments` tables on top of the Phase 3 storage skeleton. Phase 5A completes the rest of the schema.
+
+## 4. Phases
+
+Each phase ends with the report in section 6 and does not start until the previous one meets its exit criteria.
+
+| Phase | Scope | Exit criteria |
+|---|---|---|
+| 1 Research | Feature inventory, expected behaviour, challenges, platform differences | Done: `feature-spec.md` approved |
+| 2 Architecture | System, engine, IPC, database, security, platform abstractions | Done: documents approved with the conditions in section 2 |
+| 3 Foundation and shell skeleton | See `phase-3-plan.md` | See `phase-3-plan.md` §6 |
+| 4A Reliable HTTP/HTTPS | Single-connection transfers: probe, metadata, redirects, URL policy, response validation, bounded write path, sequential mode, retries and the error table, CLI harness, fault-injection server | Every non-segmented case in `architecture.md` §13 "Engine integration" passes; memory-flatness test passes; hashes match in every test; baseline for S2 (one connection) and S6 recorded |
+| 4B Adaptive segmentation | Segment map, work stealing, bounded request spans, connection manager, adaptive controller, resource modes, allocation strategies and the sequential fallback | Segmented tests and controller scenarios pass; the filesystem matrix in `download-engine.md` §8.5 has run, and every filesystem either passes segmented mode or demonstrably falls back with a correct file; untested rows are listed as untested; S2 (eight connections), S3 and S4 recorded |
+| 4C Pause, resume, crash recovery | Checkpoint ordering, `downloads` and `segments` persistence, resume revalidation, start-up recovery | Kill-and-restart loop of at least 200 random kill points produces correct files; changed-source and pause/resume tests pass |
+| 5A Local persistence | Full schema, list queries, event history, retention, backups, attention flows, migrations | Every state survives restart; migration tests pass; S5 and the engine side of S12 recorded |
+| 5B Desktop integration | Download list, Add URL and batch dialogs, toolbar actions, details, attention prompts, tray actions, background settings, notifications; browser-driven and WebDriver tests | End-to-end add, pause, resume, reload mid-download and close-window mid-download pass on Windows and Linux; S9, S11 and the interface side of S12 recorded |
+| 6 Download management | Queues, priorities, scheduler, limiter, categories, filename templates, conflict policies | Schedule tests including daylight-saving cases; measured rate within ±5 % of the limit over 30 s; queues recover after restart |
+| 7 Browser integration | IPC transport and `dlm-engine` process; bridge; three extension packages; per-user registration. **Branding must be confirmed first** | Capture, fail-open and limit tests pass in Chrome and Edge, and in Firefox once installed; IPC security tests pass; the engine keeps downloading with the shell closed |
+| 8 Media management | Tool installation and detection; probe, formats, playlists, mixes; native and delegated transfers; media library views | Tests against recorded extractor output; live checks with openly licensed test media; an interrupted playlist continues correctly |
+| 9 FFmpeg integration | Worker with limits, progress, cancellation and cleanup; merge, remux, convert, thumbnails | Each offered conversion works with a real FFmpeg; cancel leaves no temporary files; S10 measured |
+| 10 Resource optimisation | Profiling of CPU, memory and disk; tuning of every default in `download-engine.md`; Economy and background behaviour | Benchmark report for all scenarios; each target met or its miss explained |
+| 11 Security and reliability | Tests in `security.md` §14; dependency audit; soak and recovery tests | Reliability report; no open high-severity finding |
+| 12 Packaging | Installers and packages for three OSes; update signing; registration at install; `installation.md` | Installers produced by CI and installed on each OS; signing where certificates exist |
+
+## 5. Platform verification
+
+A platform counts as verified for a phase only when that phase's builds and tests have actually passed on that platform. Results on one operating system are never used as evidence for another.
+
+| Platform | Verified by | State |
+|---|---|---|
+| Windows | The development machine and the Windows CI job | Nothing built yet |
+| Linux | The Linux CI job | Nothing built yet |
+| macOS | The macOS CI job; manual checks need a Mac | Nothing built yet |
+
+Every phase report states, per platform: built, tests passed, or not run. Until the GitHub repository exists, macOS and Linux are reported as not run.
+
+## 6. Report after every phase
+
+1. What was implemented.
+2. Files created.
+3. Files modified.
+4. Tests executed.
+5. Test results.
+6. Actual performance measurements.
+7. Known issues.
+8. Remaining tasks.
+
+A feature is reported as complete only when its engine behaviour exists and is tested. A user-interface control alone never counts.
+
+## 7. Definition of Done tracker
+
+| Criterion (brief §25) | Phase | Evidence required | State |
+|---|---|---|---|
+| Desktop app works on all targeted platforms | 3–12 | CI green on three OSes; manual checklist per OS | Not started |
+| Native engine downloads actual files | 4A | Integration tests with hash checks | Not started |
+| Multi-segment downloading works where supported | 4B | Segmented tests; S3; filesystem matrix | Not started |
+| Pause and resume work | 4C | Pause, resume and revalidation tests | Not started |
+| Downloads survive frontend closure | 5B, 7 | End-to-end tests | Not started |
+| State recovers after restart | 4C, 5A | Kill-and-restart loop | Not started |
+| Browser extensions communicate correctly | 7 | Capture tests per browser | Not started |
+| Queues and scheduling work | 6 | Queue and schedule tests | Not started |
+| Resource consumption is benchmarked | 3–10 | Measurements in every phase report; Phase 10 benchmark report | Not started |
+| Media management works for authorised sources | 8 | Media tests | Not started |
+| FFmpeg operates independently | 9 | Worker tests; S10 | Not started |
+| Files pass integrity checks | 4A–4C | Hash equality across all transfer tests | Not started |
+| Security tests pass | 11 | `security.md` §14 | Not started |
+| Installers are generated | 12 | CI artefacts | Not started |
+| Documentation is complete | 12 | All documents current, plus `installation.md` | Phases 1–2 approved |
+
+## 8. Coverage of the brief
+
+| Brief section | Document |
+|---|---|
+| §1 Vision, §2 Requirements | `architecture.md` §1, §15 |
+| §3 Technology stack | `architecture.md` §8.1, §14, §16 |
+| §4 Architecture and engine lifecycle | `architecture.md` §2–§4 |
+| §5 Download engine | `download-engine.md` |
+| §6 Low resource consumption | `download-engine.md` §8, §13, §16, §17; `performance.md` |
+| §7 Download management interface, §18 UI | `architecture.md` §8; `feature-spec.md` §4 |
+| §8 Browser integration | `architecture.md` §9; `api.md` §2; `security.md` §7 |
+| §9 Video, §10 Music and playlists, §11 FFmpeg | `architecture.md` §10 |
+| §12 Queue and scheduler, §13 Bandwidth | `architecture.md` §6; `download-engine.md` §14 |
+| §14 Database | `database.md` |
+| §15 Cross-platform | `architecture.md` §3.4, §11, §14 |
+| §16 File management | `feature-spec.md` §4.6; `security.md` §5 |
+| §17 Security | `security.md` |
+| §19 Resource monitoring | `architecture.md` §12 |
+| §20 Testing, §21 Acceptance criteria | `architecture.md` §13; `performance.md` |
+| §22 Repository structure | `architecture.md` §4 |
+| §23 Phases, §24 Workflow, §25 Definition of Done | This document; `phase-3-plan.md` |
+| Owner's privacy and resource requirements (2026-12-01) | `architecture.md` §18; `security.md` §12 |
+
+## 9. Revision history
+
+| Revision | Date | Change |
+|---|---|---|
+| 1 | 2026-12-01 | First draft, with Phases 1 and 2 |
+| 2 | 2026-12-01 | Owner's decisions on the design; implementation order; platform verification rule |
+| 3 | 2026-12-01 | Owner's conditions on the Phase 3 plan: scope approved, Step A performed by the owner, Step B approved, local-only repository, old drafts kept, privacy enforcement strengthened, reporting rule |

@@ -1,0 +1,472 @@
+# Download Engine Design
+
+| | |
+|---|---|
+| Phase | 2 — Architecture (built in Phases 4–6, tuned in Phase 10) |
+| Status | Approved by the project owner on 2026-12-01, on condition that the partial-file strategy is tested across filesystems and keeps a reliable fallback (sections 8.3 and 8.5). Nothing here has been built or measured |
+| Crates | `download-engine`, `network-manager`, `segment-manager`, `resource-manager` |
+| Brief sections | §5, §6, §13, §21 |
+
+> Every number in this document is an **initial default chosen by reasoning, not a measurement**.
+> Phase 10 replaces them with values tuned against benchmarks.
+
+## 1. Principles
+
+1. **Correct bytes first.** A download is complete only when every byte range was written exactly once, the size matches, and the strongest available integrity check passed.
+2. **Trust responses, not promises.** `Accept-Ranges`, `Content-Length` and HEAD results are hints. Only a `206` with a valid `Content-Range` proves range support.
+3. **Add work only when it pays.** A connection is added after a measured throughput gain. Spare CPU, memory or disk capacity can veto growth and never causes it.
+4. **Everything is bounded.** Memory, tasks, threads, connections, retries and timers have ceilings that do not depend on file size or list length.
+5. **Idle means idle.** With no active download the engine holds no periodic timer.
+6. **No UI knowledge.** The engine accepts commands and emits events. It links no UI or windowing code.
+
+## 2. Components
+
+```text
+                    commands / events (types from ipc-protocol)
+                                    |
+                       +------------v-------------+
+                       |      Engine service      |  admission, lifecycle, recovery
+                       +---+---------+---------+--+
+                           |         |         |
+          +----------------+   +-----v------+  +------------------+
+          |                    | Download   |                     |
+  +-------v--------+           | coordinator|  x N       +--------v---------+
+  | Queue manager  |           | (state     |            | Resource         |
+  | + scheduler    |           |  machine)  |            | controller       |
+  +----------------+           +--+------+--+            | modes, budgets,  |
+                                  |      |               | adaptive conns   |
+                        +---------v-+  +-v-------------+ +--------+---------+
+                        | Segment   |  | Segment       |          |
+                        | map       |  | workers       |<---------+ caps / vetoes
+                        | (ranges)  |  | (1 per conn)  |
+                        +-----+-----+  +--+---------+--+
+                              |           |         |
+                        +-----v-----+ +---v----+ +--v-------------+
+                        | Check-    | | Rate   | | Connection     |
+                        | pointer   | | limiter| | manager        |
+                        +-----+-----+ +--------+ +--+-------------+
+                              |                     |
+                        +-----v---------+     +-----v----------+
+                        | Writer pool   |<----| HTTP client    |
+                        | positional I/O| blk | reqwest+rustls |
+                        +---------------+     +----------------+
+```
+
+| Component | Crate | Responsibility |
+|---|---|---|
+| Engine service | `download-engine` | Command handling, admission of downloads, start-up recovery, event fan-out |
+| Download coordinator | `download-engine` | One task per active download: state machine, segment workers, finalisation |
+| Segment map, writer pool, checkpointer | `segment-manager` | Range bookkeeping, buffer pool, positional writes, durability ordering. No network code |
+| HTTP client, URL policy, connection manager, limiter, retry classifier | `network-manager` | Requests, redirects, TLS, per-host state, token buckets, header parsing |
+| Resource controller | `resource-manager` | Modes and budgets, system sampling, the adaptive concurrency state machine |
+
+## 3. Download state machine
+
+```text
+queued --admit--> connecting --valid first response--> downloading --all ranges durable--> verifying --ok--> completed
+                      |                                    |                                   |
+                      +-- transient error --> waiting_retry (timer) --> connecting             +-- media only --> processing --> completed
+                      +-- needs a decision -> needs_attention (user answer) --> queued         +-- mismatch --> failed
+                      +-- permanent error --> failed
+
+any non-terminal state --pause--> paused      (resumed by Resume, Resume all, or its queue starting)
+any non-terminal state --stop---> stopped     (started again only by an explicit Start)
+```
+
+| State | Meaning |
+|---|---|
+| `queued` | Waiting for a download slot |
+| `connecting` | First request sent, no valid response yet |
+| `downloading` | Bytes are arriving |
+| `waiting_retry` | Transient failure; an automatic retry is scheduled |
+| `needs_attention` | Blocked on a user decision (expired URL, credentials, file conflict, disk full, changed source, private-network target) |
+| `paused` / `stopped` | Halted by the user; partial data kept. `stopped` is excluded from automatic starts |
+| `verifying` | Final integrity check |
+| `processing` | Media merge or user-requested conversion |
+| `completed` / `failed` | Terminal until the user acts |
+
+Every transition is one SQLite transaction (status change plus an `events` row) followed by one event to subscribers.
+
+## 4. Learning what the server can do
+
+### 4.1 The first request is the probe
+
+The first request of a download is a real data request:
+
+```http
+GET /file HTTP/1.1
+Range: bytes=0-<span-1>
+Accept-Encoding: identity
+```
+
+No separate round trip is spent on discovery, which also protects single-use links. The response decides the transfer mode:
+
+| Response | Conclusion | Action |
+|---|---|---|
+| `206`, `Content-Range: bytes 0-e/T`, consistent length | Range-capable, total `T` | Body becomes the first bytes of segment 0. Segmented transfer allowed |
+| `206` with total `*` | Range-capable, total unknown | One connection, consecutive ranged requests; resumable |
+| `200` | Range ignored or unsupported | The same body is streamed as a sequential download. Marked not resumable |
+| `206` with missing, malformed or mismatching `Content-Range` | Unreliable server | Abort the body without writing; retry once without `Range`; treat as not range-capable |
+| `416` at offset 0 | Empty file, or broken range handling | `bytes */0` completes an empty file; otherwise retry once without `Range` |
+| `Content-Encoding` other than identity | Byte offsets do not describe the stored file | No segmentation. Sequential, decoded as a browser would save it, not resumable |
+| `3xx` | Redirect | Followed under the redirect policy in `security.md` |
+| `4xx` / `5xx` | Error | Section 15 |
+
+`Accept-Ranges: bytes` alone never enables segmentation, and its absence never disables it.
+
+### 4.2 Optional preflight for the Add dialog
+
+When the user types or pastes a URL, the dialog shows name, size, type and resumability before confirmation. That preflight uses `HEAD`; if the server rejects it (405, 403, 501) or returns no size, it falls back to `GET` with `Range: bytes=0-0`. Preflight is advisory and is skipped for browser-captured links, because an extra request can consume a single-use token.
+
+### 4.3 Metadata
+
+- **File name**, in order: user input; `Content-Disposition` `filename*` (RFC 8187); `Content-Disposition` `filename` (RFC 6266, with tolerant handling of common malformed forms); last path segment of the final URL; `download` plus an extension inferred from `Content-Type`. The result always passes through the sanitiser in `security.md`.
+- **Validators**: `ETag` (strong or weak, recorded as such), `Last-Modified`, total size.
+- **Identity strength**: `strong` (strong ETag), `weak` (weak ETag or Last-Modified only), `none` (size only or nothing). Shown in the UI and used by the resume logic.
+- **URLs**: the original URL is kept as the resume origin; the final URL after redirects is recorded separately because signed redirect targets expire.
+
+## 5. Segment map
+
+For a known total $T$ the download owns an ordered list of segments $s_k = [a_k, e_k]$, each with a write cursor $c_k$ where $a_k \le c_k \le e_k + 1$.
+
+Invariants, asserted on every mutation in debug builds and covered by property tests:
+
+1. **Exact cover**: $a_0 = 0$, $e_{last} = T - 1$ and $a_{k+1} = e_k + 1$. No gaps, no overlaps.
+2. **Single owner**: at most one worker owns a segment, and only the owner advances its cursor.
+3. **Monotonic**: a cursor never moves backwards within a generation.
+4. **Fencing**: every write carries the download's generation number. A restart from zero increments it, and the writer discards writes from older generations.
+
+Operations are `split(k, m)`, `coalesce()` and `reset()`. Completed neighbours are merged at checkpoints, so the persisted table holds at most about twice as many rows as there are connections.
+
+## 6. Request strategy
+
+### 6.1 Bounded request spans
+
+A worker never asks for its whole segment at once. Each request covers a span sized from that connection's own measurements:
+
+$$\text{span} = \operatorname{clamp}\bigl(r \cdot \max(10\,\text{s},\ 50 \cdot \text{TTFB}),\ 1\,\text{MiB},\ 256\,\text{MiB}\bigr)$$
+
+where $r$ is the connection's smoothed rate and TTFB its smoothed time to first byte. The span never extends past the segment end, and a media source may impose a lower cap.
+
+Reasons:
+
+- The response is always read to its end, so the keep-alive connection is reused for the next request with no new TCP or TLS handshake.
+- Work beyond the current span has not been requested yet, so it can be handed to another connection without aborting anything.
+- Each request returns its own status, giving a clean signal for throttling (`429`, `503`) and for changed sources.
+- Request overhead stays near 2 % of transfer time even when the server is slow to respond.
+
+### 6.2 Dynamic segmentation by work stealing
+
+A download begins as one segment $[0, T-1]$ on one connection. Whenever a connection needs work (it is new, or it finished its segment):
+
+1. Find the segment with the largest **unrequested tail** $U$ (bytes beyond the owner's current span).
+2. If $U \ge 2 S_{min}$ (default $S_{min}$ = 2 MiB), split that tail at its midpoint. The asking connection takes the upper half as a new segment.
+3. Otherwise the connection retires. Near the end of a file the connection count falls naturally; no range is ever fetched twice.
+
+Splitting the largest tail first produces balanced parts without a fixed up-front split, and nothing in flight is cancelled.
+
+### 6.3 Sequential mode
+
+Used when ranges are unsupported, the total is unknown, content encoding is applied, or the destination filesystem cannot take out-of-order writes efficiently (section 8.3). One connection, in-order writes. The UI states why.
+
+## 7. Response validation
+
+Applied to every range response before a single byte is written:
+
+| Check | On failure |
+|---|---|
+| Status is `206` | `200`: abort without reading the body, then run the changed-source logic in section 10. Others: section 15 |
+| `Content-Range` parses, and its first byte equals the requested first byte | `range_invalid`; nothing written |
+| Returned last byte is not beyond the requested one | Read only up to the requested end |
+| Returned range is shorter than requested | Accepted (RFC 9110 allows it); the next request continues from the new cursor |
+| Total in `Content-Range` equals the recorded total | `source_changed` |
+| `ETag` / `Last-Modified` equal the recorded values | `source_changed`, with the exception below |
+| `Content-Length` equals the range length | `range_invalid` |
+| Body length equals the declared length | Short: retry from the cursor. Long: stop at the expected length and close the connection |
+
+Resume and follow-up requests carry `If-Range` when a strong validator exists, so a changed file produces an immediate `200` instead of mismatched bytes. Weak validators cannot be used in `If-Range`; they are compared on every response instead.
+
+**Mirror exception.** Some load-balanced hosts return a different ETag from each backend for identical content. If connections disagree on ETag while size and `Last-Modified` agree, the ETag is ignored for that download, identity drops to `weak`, and the event is logged.
+
+## 8. Write path
+
+```text
+network chunk -> limiter -> pooled block -> bounded write queue -> writer thread (positional write) -> block returns to pool
+```
+
+### 8.1 Buffers and backpressure
+
+- Blocks come from a fixed pool: block count × block size equals the mode's buffer budget (section 16).
+- A worker that cannot obtain a block waits. While it waits it does not read its socket, so TCP flow control slows the sender. This single mechanism bounds memory regardless of file size, connection count or disk speed.
+- There is one user-space copy per byte (network chunk into block). TLS decryption is expected to dominate CPU cost, so removing this copy is not planned unless profiling shows it matters.
+- A partly filled block is flushed when its request ends, at a checkpoint, on pause, or after 1 s without data.
+
+### 8.2 Writers
+
+Positional writes (`pwrite`, or `WriteFile` with an offset) run on a small blocking pool. Each download has its own short write queue, so a slow destination does not stall other downloads. Ordinary buffered I/O is used; durability comes from checkpoints, not from unbuffered writes.
+
+Each segment tracks three cursors: `received` (taken from the network), `written` (handed to the OS) and `durable` (covered by the last successful sync and recorded in SQLite).
+
+### 8.3 One partial file, no merge step
+
+All segments write into a single partial file at their final offsets. Completion is a rename, so there is no rebuild pass, total disk writes equal the file size, and peak disk use equals the file size. The cost is that the filesystem must accept writes at high offsets cheaply, which is detected per volume rather than assumed:
+
+| Volume capability | Strategy |
+|---|---|
+| Windows volume reporting sparse-file support (NTFS and others) | Set the length and mark the file sparse. Without the sparse flag NTFS zero-fills everything between the valid data length and a high-offset write, which would stall segmented writes |
+| Linux filesystem supporting `fallocate` | `fallocate` (extents reserved, nothing written). If unsupported, `ftruncate` to a sparse file. An emulation that writes zeros is never used |
+| macOS APFS / HFS+ | `F_PREALLOCATE` (contiguous, then non-contiguous), then `ftruncate` |
+| No sparse support (FAT32, exFAT, some network shares), or a volume that fails the checks in section 8.5 | **Sequential mode**: one connection, in-order writes, no preallocation. It works on every filesystem. Per-segment part files with a final join is a Phase 10 option if benchmarks justify the extra disk writes |
+
+A file larger than the filesystem's limit (FAT32: 4 GiB − 1) fails before any transfer with `fs_too_large`. Free space is checked before allocation against the total size plus a reserve (default 200 MiB).
+
+### 8.4 Partial file placement
+
+- Default: `<destination>/<filename>.<id>.dlmpart`, created with exclusive-create and without following links.
+- If the destination is inside a cloud-synchronised folder (OneDrive, Dropbox, iCloud Drive and similar), the partial file lives in the app's partials directory on the same volume instead. Otherwise the sync client would keep uploading a file that changes continuously. The finished file is moved into place by rename.
+
+### 8.5 Fallback and filesystem tests
+
+Positional writing into a sparse or preallocated file is used only where it is known to be cheap. Everywhere else the engine uses sequential mode, which asks nothing of a filesystem beyond writing a file in order.
+
+The choice is made per volume, in this order:
+
+1. **Declared capability.** Windows: the volume's sparse-file flag. Linux and macOS: the result of the preallocation call and the filesystem type.
+2. **Observed behaviour.** Before a second connection is added, the first write beyond the current end of data is timed. If it takes far longer than a write of that size should, which is the signature of zero-filling, the download drops to sequential mode and the volume is treated as unsuitable for the rest of the session.
+3. **Errors.** Any failure of preallocation, of marking the file sparse, or of a positional write, other than a full disk or a permission problem, switches the download to sequential mode.
+
+Dropping to sequential mode keeps the contiguous data already written from the start of the file, collapses the segment map to one segment that continues from there, and discards the small amount written elsewhere. Sequential mode keeps every other guarantee of the engine: bounded memory, checkpoints, validation, integrity checks, and resume where the server supports ranges. What it gives up is multi-connection speed on that volume, and the interface says so.
+
+If a volume reports that it cannot sync file data, the download continues, is marked "durability not guaranteed on this volume", and every resume performs the overlap check in section 10 before continuing.
+
+Each cell of this matrix is tested for the strategy chosen, for correct segmented output or a correct fallback, and for a correct file after a kill and resume.
+
+| Platform | Filesystems | Where the test runs |
+|---|---|---|
+| Windows | NTFS | The development machine and CI |
+| Windows | ReFS, exFAT, FAT32, an SMB share | CI runner, using virtual disks and a loopback share |
+| Linux | ext4, XFS, Btrfs, tmpfs, exFAT, FAT32 | CI runner, using loop-mounted images |
+| macOS | APFS (case-insensitive and case-sensitive), HFS+, exFAT, FAT32 | CI runner, using disk images |
+| Any | NFS and other network filesystems | Not planned for automation; reported as untested until it has been run |
+
+A row that cannot be run on the available runners is reported as untested, never assumed.
+
+### 8.6 Where file bytes are allowed to go
+
+File content has exactly one path: from the network, through the buffer pool, into the destination file or its partial file on the user's disk. It is never written to SQLite, to logs, to events or to any other store, and no component is able to send it anywhere. The only things derived from content are digests, which are computed locally.
+
+Tests from Phase 4A hold this in place. The test server fails the suite if it receives anything other than a GET or a HEAD without a body. Every connection the engine makes is logged and must go to the test server. Byte sequences sampled from each downloaded file are searched for in the database and its journal and must not be found. During a large download the application's own data folder may grow only within the database and log bounds.
+
+## 9. Checkpoints and crash consistency
+
+Progress is recorded only after the data it describes is durable. Per download, every checkpoint interval, and always on pause, stop, completion and graceful shutdown:
+
+1. Snapshot the `written` cursor of every segment.
+2. `fdatasync` / `FlushFileBuffers` the partial file on the blocking pool.
+3. In one SQLite transaction store the snapshot as `completed_bytes`, merge completed neighbours, and update `downloads.downloaded_size`. All active downloads share one transaction per interval.
+
+Consequences:
+
+- The recorded cursor never exceeds durable data. After a crash or power loss the engine resumes from the recorded cursors; at most one interval of data per connection is fetched again.
+- A lost SQLite commit is harmless: the older record is still a valid, more conservative description of the file.
+- Segment splits are persisted only inside checkpoints. A crash in between falls back to the previous map, which still covers the file exactly.
+- Cost: one sync per active download and one small transaction per interval. Individual progress updates are never written to the database.
+
+## 10. Resume and source revalidation
+
+1. **Local check.** The partial file must exist, be a regular file, and have the expected length. After a clean stop its recorded length and modification time must still match. Missing file: `part_missing`.
+2. **Revalidate with the first resumed request**, using `If-Range` when a strong validator exists, and comparing validators and total size on the response in all cases.
+3. **Weak or absent validators.** Before continuing, the last 64 KiB before one or two cursors are fetched again and compared with the bytes on disk. A mismatch is treated as a changed source or a damaged partial file.
+4. **Outcomes.**
+   - Match: continue the incomplete ranges only.
+   - Changed source: the generation is incremented and the download restarts from zero into a fresh partial file. This is automatic by default and logged; a setting switches it to ask first.
+   - Server no longer honours ranges: retry a limited number of times, then ask before discarding partial data.
+
+Data is never appended to a file whose source may have changed.
+
+## 11. Integrity levels
+
+Every completed download reports the level it actually reached:
+
+| Level | Meaning |
+|---|---|
+| `hash_verified` | The whole-file digest equals a reference digest |
+| `size_verified` | Every range was written exactly once and the byte count equals the server-declared length |
+| `unverified` | The server never declared a length, so only a clean end of stream was observed |
+| `mismatch` | A check failed. The file stays a partial file and is never moved into place automatically |
+
+Reference digests come from the user (Add dialog), from a checksum file the user points to, or from response headers when present: `Repr-Digest` / `Digest` (RFC 9530), `Content-MD5`, and provider checksum headers such as `x-goog-hash` or `x-amz-checksum-*`.
+
+Hashing runs after the transfer on a blocking thread with a bounded buffer. It is never done inside the network path. Without a reference digest the engine does not read the file again by default; "Compute SHA-256" is available on demand and as an opt-in setting.
+
+A computed hash with nothing to compare against is shown as a computed value, not as verification.
+
+## 12. Connection manager
+
+- **Permits**: a global connection semaphore, a per-host cap (scheme + host + port) and a per-download cap. A worker holds one permit of each kind for as long as it owns a connection.
+- **Fair share**: with several active downloads the global budget is divided by priority weight, $cap_d = \max\bigl(1, \lfloor C_{global} \cdot w_d / \sum w \rfloor\bigr)$. A download above its share shrinks at request boundaries; nothing is aborted.
+- **Per-host memory** (in memory, expiring): a connection ceiling learned from `429`/`503` or refused connections, recent TTFB, and whether the host handled ranges correctly.
+- **Reuse**: keep-alive pooling. Idle connections are closed after 30 s, and the pool is emptied when the last download for a host ends.
+- **Timeouts**: connect 15 s; no overall timeout; a read stall of 30 s without bytes replaces the connection; an optional low-speed threshold does the same.
+- **HTTP version**: segmented transfers use HTTP/1.1, one TCP connection per segment. HTTP/2 streams share a single TCP connection, and with it one congestion window and any per-connection rate limit, so segmenting over them gains little. HTTP/2 is a fallback for servers that refuse HTTP/1.1. HTTP/3 is not in v1.
+- **TLS**: rustls with the operating system's trust store. TLS 1.2 and 1.3 only. Certificate errors are never bypassed.
+- **Proxies**: system proxy by default; manual HTTP(S) or SOCKS5 with credentials held in the OS keychain.
+
+## 13. Adaptive concurrency
+
+A pure state machine in `resource-manager` with an injected clock, so it is tested without a network.
+
+Inputs per download each epoch: aggregate smoothed rate $R$, active connections, per-connection rates, share of time spent waiting for the limiter and for the disk, errors in the epoch, TTFB, remaining bytes, and global vetoes (process CPU above the mode's ceiling, buffer pool starvation or low system memory).
+
+```text
+every epoch, per active download:
+
+  if errors this epoch (429/503, or >= 2 connect/reset failures):
+      target       = max(1, floor(active / 2))
+      host_ceiling = max(1, active - 1)            # expires after the cool-down
+      cool_down    = min(cool_down * 2, 10 min)    # starts at 30 s
+      return
+
+  if limiter_wait_ratio > 0.20:                    # the speed limit is the bottleneck
+      target = max(1, active - 1); return
+
+  if disk_wait_ratio > 0.50 for 2 epochs:          # the disk is the bottleneck
+      target = max(1, active - 1); return
+
+  if probing:                                      # an earlier increase is being judged
+      gain = ((R_now - R_base) / R_base) / ((n_probe - n_base) / n_base)
+      if gain >= g_min:  keep the increase
+      else:              target = n_base; hold_down = min(hold_down * 2, 5 min)   # starts at 30 s
+      probing = false; return
+
+  may_grow = no cool_down and no hold_down
+             and no cpu_veto and no memory_veto and disk_wait_ratio <= 0.20
+             and remaining_time > 15 s
+             and unrequested_bytes >= 2 * S_min
+             and active < min(per_download_cap, per_host_cap, host_ceiling, fair_share)
+  if may_grow:
+      n_base = active; R_base = R_now
+      target = min(cap, active * 2 if active < 4 else active + 2)
+      probing = true
+```
+
+Properties this is designed to have, each with a scenario test:
+
+| Scenario | Expected behaviour |
+|---|---|
+| Server limits speed per connection | Ramps 1 → 2 → 4 → 8 within a few epochs, up to the cap |
+| The user's link is the bottleneck | Stays at 1 or 2; the failed probe is reverted and retried rarely |
+| Server caps connection count (`429`/`503`) | Settles below the learned ceiling and does not hammer the host |
+| A speed limit is active | Sheds connections until the limiter is no longer the bottleneck |
+| Noisy throughput | At most one change per hold-down window; rate changes within ±10 % are ignored |
+| Small or nearly finished file | Never grows (remaining time under 15 s) |
+
+Hysteresis comes from four mechanisms: decisions only at epoch boundaries, exponential smoothing of rates, a dead band, and doubling hold-down and cool-down timers. Reductions for errors are immediate; increases always wait.
+
+The gain threshold $g_{min}$ is the efficiency dial: Economy requires an added connection to deliver most of its proportional share, Performance accepts small gains.
+
+## 14. Bandwidth limiter
+
+Three levels of token bucket: global, queue and download. A worker reserves from all applicable buckets before accepting bytes and sleeps for the longest delay returned.
+
+Each bucket uses virtual scheduling instead of a refill timer. With rate $r$ and burst $b$, taking $n$ bytes at time $t$ updates the bucket's theoretical arrival time as $tat \leftarrow \max(tat,\ t - b/r) + n/r$ and the caller sleeps until $tat$ if that is in the future.
+
+- No background task and no timer exist while limits are off; an atomic flag bypasses the limiter entirely.
+- Because all connections of a download share its bucket and all downloads share the global bucket, the total stays at the limit whatever the connection count.
+- With a limit active, bytes are taken in pieces no larger than 100 ms of the rate, so low limits stay smooth.
+- Limit changes, including those made by the scheduler, apply to the next reservation.
+- Media downloads delegated to an external tool receive their share as a start-up argument; see `architecture.md` §10 for that limitation.
+
+## 15. Errors and retries
+
+| Condition | Code | Automatic behaviour | Offered to the user |
+|---|---|---|---|
+| Connection lost, reset, body ended early | `net_reset` | Retry from the durable cursor with backoff; other segments continue | Retry now, pause |
+| Every host failing at once | `net_offline` | One engine-wide backoff probe; everything resumes on the first success | Retry now |
+| DNS failure | `net_dns` | Backoff retry | Retry now, edit URL |
+| Connect or read timeout | `net_timeout` | Backoff retry; the stalled connection is replaced | Retry now |
+| TLS failure | `tls_error` | No retry, no bypass | Details, edit URL |
+| `401` / `407` | `auth_required`, `proxy_auth_required` | `needs_attention` | Enter credentials |
+| `403` at start | `http_403` | One retry with the captured referrer, then fail | Retry through the browser, edit headers |
+| `403`/`410` after data arrived, or a signed URL past its expiry | `url_expired` | Re-walk redirects from the original URL once, then `needs_attention` | Refresh address, keeping partial data |
+| `404` / `410` at start | `http_404` | Fail, no retry | Refresh address, remove |
+| `416` | `range_invalid` or `source_changed` | Compare the reported length with the record | Restart |
+| `429`, `503` | `http_429`, `http_503` | Honour `Retry-After` (capped at 1 h), halve connections, remember a host ceiling | Retry now |
+| `500`, `502`, `504` | `http_5xx` | Backoff retry | Retry now |
+| `200` to a range request, bad `Content-Range`, wrong length | `range_invalid` | Abort without writing; retry; then sequential mode or restart | Restart from zero |
+| Validators or size changed | `source_changed` | Restart in a new generation, or ask (setting) | Restart, keep old partial |
+| Disk full | `disk_full` | Pause every download on that volume; no retry loop | Free space and resume, change folder |
+| Permission denied, read-only | `fs_permission` | Fail | Choose another folder |
+| Destination exists | `fs_exists` | Conflict policy; default ask | Rename, overwrite, skip |
+| Exceeds filesystem file-size limit | `fs_too_large` | Fail before transfer | Choose another folder |
+| Partial file missing | `part_missing` | `needs_attention` | Restart |
+| Partial file inconsistent with its record | `part_corrupt` | Restart the download | Restart |
+| Digest differs from the reference | `hash_mismatch` | Kept as a partial file | Download again, keep anyway |
+
+Backoff is $\min(60\,\text{s},\ 1\,\text{s} \cdot 2^k)$ with ±20 % jitter. Eight consecutive failures without progress on a segment move the download to `waiting_retry` with a longer delay (up to 10 min); any progress resets the counters. A configurable total attempt limit ends in `failed` with the last error preserved.
+
+## 16. Resource modes
+
+| Parameter | Economy | Balanced (default) | Performance |
+|---|---|---|---|
+| Active downloads | 1 | 3 | 5 |
+| Connections per download (ceiling) | 2 | 8 | 16 |
+| Connections per host (ceiling) | 2 | 8 | 16 |
+| Global connections (ceiling) | 4 | 16 | 32 |
+| Starting connections | 1 | 1 | 1 |
+| Required marginal gain $g_{min}$ | 0.60 | 0.35 | 0.15 |
+| Controller epoch | 5 s | 3 s | 3 s |
+| Buffer pool (hard cap) | 4 MiB | 16 MiB | 48 MiB |
+| Write block | 256 KiB | 1 MiB | 1 MiB |
+| Checkpoint interval | 30 s | 10 s | 10 s |
+| Progress events | 2 per second | 4 per second | 4 per second |
+| Engine process priority | Below normal | Normal | Normal |
+| Media jobs / threads per job | 1 / 1 | 1 / half the cores | 2 / cores − 1 |
+
+- Users may lower any ceiling in any mode and raise them in Performance up to 32 per download and 64 global.
+- Thread counts are fixed and small: async workers = min(4, logical cores), parked when idle; blocking pool of at most 8 threads with a 10 s keep-alive. Modes change permits, not threads, so switching mode needs no restart.
+- When the window is hidden or minimised the UI unsubscribes: progress events, statistics sampling and thumbnail work stop. Transfers are unaffected.
+
+## 17. Timers and wake-ups
+
+| Timer | Period | Exists only while |
+|---|---|---|
+| Rate sampler | 1 s | at least one download is active |
+| Controller epoch | 3–5 s | at least one download is active |
+| Checkpoint | 10–30 s | at least one download is active |
+| Progress coalescer | 250–500 ms | a download is active and a visible UI is subscribed |
+| Retry deadline | one-shot | a download is in `waiting_retry` |
+| Scheduler | one-shot, in slices of at most 60 s | at least one schedule is enabled |
+| Limiter | none | — |
+| Idle engine | **none** | — |
+
+The scheduler sleeps in slices because monotonic clocks may not advance during system sleep; after each slice it compares against wall-clock time.
+
+## 18. Finalisation
+
+1. Final checkpoint (sync).
+2. Verify size, then the digest if a reference exists.
+3. Record the intended final path in SQLite while the download is still `verifying`.
+4. Rename the partial file to the final name without replacing an existing file unless the conflict policy says overwrite.
+5. Tag the file with its origin: Mark of the Web through the Attachment Execution Services on Windows, the quarantine attribute on macOS, origin extended attributes on Linux.
+6. Mark `completed`, emit the event, and delete stored secrets for the download.
+
+On start-up, a download found in `verifying` is reconciled by checking which of the two files exists: a final file of the right size with no partial file means the rename happened, and the download is marked `completed`.
+
+Downloaded files are never opened or executed automatically.
+
+## 19. Known limits
+
+- Resume is impossible when a server does not support ranges. The UI says so before the user pauses.
+- More connections do not always mean more speed. The engine will often stay at one or two, by design.
+- HTTP/3, FTP, and NTLM/Kerberos authentication are not in v1.
+- Servers that only offer TLS 1.0/1.1 cannot be reached.
+- Close-delimited HTTP bodies without a length cannot be distinguished from truncated ones; such files are reported as `unverified`.
+- Single-use URLs can be consumed by the browser's own first request before hand-off. The fallback is to let the browser finish that download.
+- On filesystems without sparse-file support, transfers are sequential in v1.
+
+## 20. Test hooks
+
+- `Clock`, `FileSink`, `Resolver` and `UrlPolicy` are injected, allowing paused time, write faults (disk full, permission denied after N bytes) and loopback targets in tests.
+- A fault-injection HTTP server generates file content from the byte offset, so files of any size are verified by hash without being stored.
+- See `architecture.md` §13 for the full test plan.
