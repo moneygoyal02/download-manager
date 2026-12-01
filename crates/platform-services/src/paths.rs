@@ -124,14 +124,14 @@ mod tests {
     use super::*;
 
     fn identity() -> AppIdentity {
-        AppIdentity::new("dev.dlm.placeholder").unwrap()
+        AppIdentity::new("org.example.app").unwrap()
     }
 
     #[test]
     fn windows_layout_stays_under_local_application_data() {
         let paths = layout_windows(Path::new(r"C:\Users\someone\AppData\Local"), &identity());
 
-        let root = Path::new(r"C:\Users\someone\AppData\Local").join("dev.dlm.placeholder");
+        let root = Path::new(r"C:\Users\someone\AppData\Local").join("org.example.app");
         assert_eq!(paths.data_dir, root.join("data"));
         assert_eq!(paths.logs_dir, root.join("logs"));
         assert_eq!(paths.cache_dir, root.join("cache"));
@@ -145,15 +145,15 @@ mod tests {
 
         assert_eq!(
             paths.data_dir,
-            Path::new("/Users/someone/Library/Application Support/dev.dlm.placeholder")
+            Path::new("/Users/someone/Library/Application Support/org.example.app")
         );
         assert_eq!(
             paths.logs_dir,
-            Path::new("/Users/someone/Library/Logs/dev.dlm.placeholder")
+            Path::new("/Users/someone/Library/Logs/org.example.app")
         );
         assert_eq!(
             paths.cache_dir,
-            Path::new("/Users/someone/Library/Caches/dev.dlm.placeholder")
+            Path::new("/Users/someone/Library/Caches/org.example.app")
         );
     }
 
@@ -168,16 +168,13 @@ mod tests {
 
         assert_eq!(
             paths.data_dir,
-            Path::new("/home/someone/.local/share/dev.dlm.placeholder")
+            Path::new("/home/someone/.local/share/org.example.app")
         );
         assert_eq!(
             paths.logs_dir,
-            Path::new("/home/someone/.local/state/dev.dlm.placeholder/logs")
+            Path::new("/home/someone/.local/state/org.example.app/logs")
         );
-        assert_eq!(
-            paths.cache_dir,
-            Path::new("/home/someone/.cache/dev.dlm.placeholder")
-        );
+        assert_eq!(paths.cache_dir, Path::new("/home/someone/.cache/org.example.app"));
     }
 
     #[test]
@@ -189,7 +186,7 @@ mod tests {
             assert!(
                 folder
                     .components()
-                    .any(|part| part.as_os_str() == "dev.dlm.placeholder"),
+                    .any(|part| part.as_os_str() == "org.example.app"),
                 "{folder:?}"
             );
         }

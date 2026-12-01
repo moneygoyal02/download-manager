@@ -1,3 +1,7 @@
+[alias]
+# Project tasks written in Rust: `cargo xtask <task>`. See xtask/src/main.rs.
+xtask = "run --quiet --package xtask --"
+
 [env]
 # SQLite is compiled without its loader for extension libraries, so the storage layer contains no
 # code that can load a library into the process. A test in `storage` checks that the option took

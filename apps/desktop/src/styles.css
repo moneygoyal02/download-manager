@@ -1,0 +1,74 @@
+@import "tailwindcss";
+
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+:root {
+  color-scheme: light;
+  --surface: #ffffff;
+  --surface-muted: #f4f4f5;
+  --line: #d4d4d8;
+  --content: #18181b;
+  --content-muted: #52525b;
+  --accent: #1d4ed8;
+  --danger: #b91c1c;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+  --surface: #18181b;
+  --surface-muted: #27272a;
+  --line: #3f3f46;
+  --content: #f4f4f5;
+  --content-muted: #a1a1aa;
+  --accent: #93c5fd;
+  --danger: #fca5a5;
+}
+
+@theme inline {
+  --color-surface: var(--surface);
+  --color-surface-muted: var(--surface-muted);
+  --color-line: var(--line);
+  --color-content: var(--content);
+  --color-content-muted: var(--content-muted);
+  --color-accent: var(--accent);
+  --color-danger: var(--danger);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--surface);
+  color: var(--content);
+  font-family:
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    sans-serif;
+  font-size: 14px;
+}
+
+/* The interface never animates: nothing repaints unless something actually changed. */
+*,
+*::before,
+*::after {
+  animation: none !important;
+  transition: none !important;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+dialog::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+
+input[type="radio"] {
+  accent-color: var(--accent);
+}

@@ -1,0 +1,15 @@
+# Generated or produced by other tools
+target/
+dist/
+node_modules/
+pnpm-lock.yaml
+Cargo.lock
+packages/protocol/src/generated/
+packages/protocol/src/methods.ts
+packages/protocol/src/types.ts
+apps/desktop/src-tauri/gen/
+
+# Hand-formatted documents and data
+*.md
+docs/reports/data/
+xtask/baselines/

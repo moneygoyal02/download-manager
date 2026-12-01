@@ -1,0 +1,40 @@
+# Licence policy for third-party packages (docs/roadmap.md, section 2.3).
+#
+# The project's own licence is not decided yet. Until it is, only licences that suit both a
+# proprietary and an open-source outcome are accepted. `cargo xtask licenses` reads every package
+# from the resolved dependency graphs and fails for any package that cannot meet its terms from
+# these lists. Such a package is taken to the project owner as an explicit decision; nothing is
+# added here without one.
+#
+# A package is judged by the strongest role it plays:
+#   shipped      linked into a distributed program, or bundled into the interface
+#   build-time   build scripts and procedural macros; they run during the build only
+#   development  tests and tooling
+
+[accepted]
+# For every role, including shipped code. All of these are permissive: they ask that the licence
+# text and copyright notice be kept, which the generated notices file does.
+MIT
+MIT-0
+Apache-2.0
+Apache-2.0 WITH LLVM-exception
+BSD-2-Clause
+BSD-3-Clause
+ISC
+0BSD
+Zlib
+BSL-1.0
+BlueOak-1.0.0
+Python-2.0
+Unicode-3.0
+Unlicense
+CC0-1.0
+
+[accepted-for-tools]
+# Additionally accepted for build-time and development packages, which are never distributed.
+# Empty until the owner decides.
+
+[awaiting-decision]
+# Put to the owner on 2026-12-01. A package that needs one of these fails the check until answered.
+MPL-2.0    # weak copyleft, file by file: changes to the covered files must be published, and the source of those files must stay available
+CC-BY-4.0  # attribution licence on a data package that only development tools use

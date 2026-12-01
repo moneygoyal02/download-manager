@@ -77,7 +77,7 @@ mod tests {
     #[test]
     fn accepts_reverse_domain_identifiers() {
         for valid in [
-            "dev.dlm.placeholder",
+            "org.example.downloads",
             "com.example.app",
             "single",
             "a-b.c-d",

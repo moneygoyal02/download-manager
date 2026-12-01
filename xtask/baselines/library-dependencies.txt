@@ -1,0 +1,89 @@
+# Third-party crates that the library crates (everything under crates/ and media/) may be built from.
+#
+# The list is closed. `cargo xtask check-architecture` resolves the dependency graph of each library
+# crate built on its own, for every platform, with its ordinary and build dependencies, and fails
+# if a crate appears that is not listed here or if a listed crate is no longer used. Where a line
+# pins features (name = feature, feature) the crate may be built with those features and no others.
+#
+# Adding a line is a review. Say what the crate is for, and check that it cannot open a network
+# connection or start another program. A networking library is refused here whatever this file
+# says: only network-manager may use one, and that exemption is a separate list in
+# xtask/src/graph.rs (docs/architecture.md, section 4, rule 7).
+
+[crates]
+
+# Message encoding (ipc-protocol and every crate above it)
+serde          # message encoding
+serde_core     # part of serde
+serde_derive   # derive macros for serde; runs at build time
+serde_json     # JSON encoding
+itoa           # number formatting for serde_json
+zmij           # number formatting for serde_json
+memchr         # byte search for serde_json
+proc-macro2    # macro support; runs at build time
+quote          # macro support; runs at build time
+syn            # macro support; runs at build time
+unicode-ident  # macro support; runs at build time
+
+# Error types
+thiserror       # error type derive
+thiserror-impl  # macros for thiserror; runs at build time
+
+# Per-user folders (platform-services)
+directories   # the folder conventions of each operating system
+dirs-sys      # part of directories
+option-ext    # part of directories. MPL-2.0: see xtask/baselines/licences.txt
+windows-sys = Win32, Win32_Foundation, Win32_Globalization, Win32_Storage, Win32_Storage_FileSystem, Win32_System, Win32_System_Com, Win32_System_Console, Win32_System_SystemInformation, Win32_UI, Win32_UI_Shell, default  # known-folder lookup for dirs-sys, console support for the development-only `ts` feature; no networking API set is enabled
+windows-link  # linking support for windows-sys
+libc          # C library declarations for dirs-sys on Unix; calling them needs `unsafe`, which this workspace forbids
+redox_users   # dirs-sys on Redox only, a platform this project does not build for
+libredox      # part of redox_users
+
+# SQLite (storage)
+rusqlite                     # SQLite binding
+libsqlite3-sys               # SQLite itself, compiled from its bundled C source
+cc                           # compiles the bundled C source; runs at build time
+find-msvc-tools              # finds the C compiler on Windows; runs at build time
+shlex                        # argument quoting for cc; runs at build time
+pkg-config                   # build-time dependency of libsqlite3-sys; not used when SQLite is bundled
+vcpkg                        # build-time dependency of libsqlite3-sys; not used when SQLite is bundled
+bitflags                     # flag types for rusqlite
+fallible-iterator            # row iteration for rusqlite
+fallible-streaming-iterator  # row iteration for rusqlite
+hashlink                     # prepared-statement cache for rusqlite
+hashbrown                    # hash map for hashlink
+foldhash                     # hash function for hashbrown
+smallvec                     # small vectors for rusqlite
+sqlite-wasm-rs               # rusqlite on WebAssembly only, a platform this project does not build for
+rsqlite-vfs                  # rusqlite on WebAssembly only
+
+# Runtime and channels (storage, service-host)
+tokio = rt, rt-multi-thread, sync, time  # scheduler, channels and timers only: no `net`, `process`, `signal`, `fs` or `io-std`
+pin-project-lite  # part of tokio
+
+# Local logging (storage, service-host)
+tracing             # structured log events
+tracing-core        # part of tracing
+tracing-attributes  # macros for tracing; runs at build time
+tracing-subscriber  # formats log lines
+tracing-appender    # hands log lines to a background thread that writes the local log file
+once_cell           # part of tracing-core
+sharded-slab        # span storage for tracing-subscriber
+lazy_static         # part of sharded-slab
+thread_local        # per-thread buffers for tracing-subscriber
+cfg-if              # part of thread_local
+crossbeam-channel   # queue to the log-writer thread
+crossbeam-utils     # part of crossbeam-channel
+time                # dates for tracing-appender
+time-core           # part of time
+deranged            # part of time
+num-conv            # part of time
+powerfmt            # part of time
+symlink             # part of tracing-appender
+
+# Only with the `ts` feature of ipc-protocol. That feature writes the TypeScript declarations during
+# development (`cargo xtask gen-types`). No crate enables it and it is never part of a product build.
+ts-rs         # generates TypeScript declarations from the message types
+ts-rs-macros  # derive macro for ts-rs; runs at build time
+termcolor     # coloured warnings from ts-rs-macros
+winapi-util   # console support for termcolor on Windows

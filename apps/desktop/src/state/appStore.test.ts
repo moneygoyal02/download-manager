@@ -1,0 +1,90 @@
+import { describe, expect, it } from "vitest";
+
+import { EngineConnection } from "../bridge/engine";
+import { FakeEngine } from "../test/fakeEngine";
+import { createAppStore } from "./appStore";
+
+function setup() {
+  const engine = new FakeEngine();
+  const store = createAppStore(new EngineConnection(engine, { name: "test", version: "1" }));
+  return { engine, store };
+}
+
+describe("app store", () => {
+  it("starts as connecting, with no settings invented before the engine answers", () => {
+    const { store } = setup();
+
+    expect(store.getState().engine).toEqual({ phase: "connecting" });
+    expect(store.getState().settings).toBeNull();
+  });
+
+  it("loads the engine's information and settings on start", async () => {
+    const { engine, store } = setup();
+    engine.settings = { general: { theme: "dark", close_button: "quit" } };
+
+    await store.getState().start();
+
+    const state = store.getState();
+    expect(state.engine).toMatchObject({ phase: "connected", info: { schema_version: 1 } });
+    expect(state.settings).toEqual({ general: { theme: "dark", close_button: "quit" } });
+  });
+
+  it("starts only once even when asked twice", async () => {
+    const { engine, store } = setup();
+
+    await Promise.all([store.getState().start(), store.getState().start()]);
+
+    expect(engine.count("engine.hello")).toBe(1);
+    expect(engine.count("settings.get")).toBe(1);
+  });
+
+  it("reports the engine as unavailable when it cannot be reached, and can try again", async () => {
+    const { engine, store } = setup();
+    engine.unreachable = true;
+
+    await store.getState().start();
+    expect(store.getState().engine).toEqual({
+      phase: "unavailable",
+      message: "the shell did not answer",
+    });
+    expect(store.getState().settings).toBeNull();
+
+    engine.unreachable = false;
+    await store.getState().start();
+    expect(store.getState().engine.phase).toBe("connected");
+  });
+
+  it("shows a changed setting only after the engine has confirmed it", async () => {
+    const { engine, store } = setup();
+    await store.getState().start();
+
+    await store.getState().updateSettings({ general: { theme: "light" } });
+
+    expect(engine.requests.at(-1)).toEqual({
+      method: "settings.set",
+      params: { general: { theme: "light" } },
+    });
+    expect(store.getState().settings?.general).toEqual({ theme: "light", close_button: "tray" });
+    expect(store.getState().settingsError).toBeNull();
+  });
+
+  it("keeps the previous settings and records the reason when a change is refused", async () => {
+    const { engine, store } = setup();
+    await store.getState().start();
+    engine.failNext("settings.set", "internal", "internal error (reference 000001)");
+
+    await store.getState().updateSettings({ general: { theme: "dark" } });
+
+    expect(store.getState().settings?.general.theme).toBe("system");
+    expect(store.getState().settingsError).toBe("internal error (reference 000001)");
+  });
+
+  it("follows settings changed elsewhere", async () => {
+    const { engine, store } = setup();
+    await store.getState().start();
+
+    engine.announceSettings({ general: { theme: "dark", close_button: "quit" } });
+
+    expect(store.getState().settings).toEqual({ general: { theme: "dark", close_button: "quit" } });
+  });
+});
