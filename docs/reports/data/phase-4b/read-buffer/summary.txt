@@ -1,0 +1,391 @@
+The buffer a connection is read into: what a size of 64 KiB saves, and what it costs.
+
+Decision D30 (docs/roadmap.md), the owner on 2026-12-02: "cap the buffer at 64 KiB and measure the cost with three runs
+each before keeping it." What led to it is in memory-with-eight-connections.txt, beside this folder: the HTTP library
+keeps a buffer for each connection, outside the engine's buffer pool, and lets it grow with the speed of the connection.
+Eight connections took a download to the edge of its memory target and, on four threads, beyond it.
+
+In short, with the numbers below:
+
+  - The buffer has a size of 64 KiB now, set as the library's exact size (crates/network-manager/src/wire.rs).
+  - Memory with the buffer pool in full use: 2.3 MiB over the pool with one connection and 3.2 MiB with eight. It was
+    3.5 to 3.8 and 6.7 to 8.1 MiB. The target allows 8.
+  - With TLS, and with eight connections, no cost was measured.
+  - One plain connection above 1 GiB/s with nothing written is about 14 % slower, and takes 11 to 16 % more
+    processor time for each GiB. That is more than the 10 % that was set as the line before the runs. A buffer of
+    128 KiB showed no such cost in the one session it was measured in, and takes 0.5 MiB more with eight connections.
+  - The head of an answer has to fit into the buffer: 64 KiB now, 408 KiB before.
+  - The size is kept as it was decided. Whether it stays is a question for the owner (section 9).
+
+All of it was measured in the night from 2026-12-02 to 2026-12-03 on the development machine (Windows 11,
+i5-12500H, release builds, loopback interface, mains power), with the owner using the machine the whole time.
+
+1. Method
+
+   The programs. Each is the harness in its build for measurements, set aside in a folder of its own:
+     Phase 4A        the harness as Phase 4A was closed (commit d463357), built again from that commit
+     as built        Phase 4B with the HTTP library left to itself
+     largest 64 KiB  the library's largest size for the buffer set to 64 KiB: the first attempt (section 2)
+     exact 64 KiB    the library's exact size set to 64 KiB: what the engine has now
+     exact 128 KiB, exact 256 KiB   the same with another number, built for section 7 and not kept
+   The programs of Phase 4B differ in that one setting and in nothing else. All were given one addition for these
+   measurements: told `--writes none`, they take every write to the file and keep none of it. For Phase 4A the
+   addition was made in a copy of that commit's source outside the repository; the commit itself is as it was.
+
+   Why nothing is written. Two comparisons that wrote their files compared the state of the disk: on this machine a
+   download at full speed is as fast as the disk takes it, and the drive's fast cache runs out after some tens of
+   GiB, so that four runs of 2 GiB one after the other fell from 799 to 495, 345 and 133 MiB/s whatever version ran.
+   Both were stopped and their rows are not kept. The cost of a buffer in the network path is measured where it
+   arises: what arrives is checked, moved through the buffer pool, and let go.
+
+   Scenarios, each 4 GiB on the loopback interface: net (plain HTTP, one connection), net-tls (TLS, one connection),
+   net-8 (plain HTTP, a fixed eight connections), net-tls-8 (TLS, a fixed eight, one thread for the sockets). For the
+   memory: held and held-8, a 256 MiB file that is written, with every write held back by 5 ms so that the buffer
+   pool is in full use, on one connection and on a fixed eight.
+
+   Every scenario is run once with every version in a round, the versions one after the other, and their order
+   changes from round to round. The harness and the test server run on the eight logical processors of the
+   performance cores (0 to 7) at a priority above normal.
+
+   What the machine was doing matters more than anything else here. The system's processor load during each run is
+   in the last column. Runs at a load above 55 % were up to three times slower than the others and took up to
+   three times the processor time for the same bytes, whatever the version: the logical processors are
+   hyper-threads, and a busy neighbour takes from what one of them does. The load changed within seconds. Two
+   sessions of ten rounds each, for the same two programs, gave a ratio of 1.10 once and 0.87 once (sections 3
+   and 5). That is the measure of what ten runs can tell on this machine while it is in use, and three runs tell
+   less.
+
+   Every pair of programs was checked to be what its name says before it was measured, by its peak memory in one
+   run of held-8. (A first attempt had built the same program twice: a source file was swapped for a saved copy
+   that kept its old time, and cargo decides by the time. The two programs were byte for byte the same, which was
+   noticed before anything was measured.)
+
+   The rule, written down before the first run: keep the limit unless, in some scenario, the median throughput
+   falls by more than 10 % or the median processor time per GiB rises by more than 10 %, with ranges that do not
+   overlap. In that case the owner decides.
+
+2. What "64 KiB" turned out to mean
+
+   The limit was first set with the setting the library names for it, its largest size (`max_buf_size`). The test
+   that was then written to hold the limit failed with the limit in place. It reads 16 MB from a server that is far
+   ahead, into a buffer of 1 MiB, so that every read returns one piece as the library hands it over, and looks at
+   the largest piece (crates/network-manager/tests/session.rs). Three runs of each, always the same number:
+
+     as built                          516,096 bytes   (504 KiB)
+     largest size 64 KiB               122,880 bytes   (120 KiB)
+     exact size 64 KiB                  65,536 bytes   (64 KiB)
+
+   The library reads into all the room its buffer has, and the buffer grows by steps of 8, 16, 32, 64 KiB and so on,
+   each of which stays as room. The largest size bounds the step and not the buffer: 8 + 16 + 32 + 64 = 120 KiB,
+   and as built 8 + 16 + 32 + 64 + 128 + 256 = 504 KiB after 16 MB, with one more step of 408 KiB to come
+   (hyper 1.13.0, src/proto/h1/io.rs, `poll_read_from_io`). The exact size is one buffer of that size from the
+   first read on, which is what was decided, and what the engine has now.
+
+3. The first comparison: the library's largest size (folder first-comparison)
+
+   Three rounds, before the test of section 2 existed. The buffer measured here is the one of 120 KiB.
+
+  net        Phase 4A        run  1   1151.2 MiB/s  0.422 CPU s/GiB  harness 0.47 and server 0.94 of one processor  system load 40.4 %
+  net        Phase 4A        run  2   1436.2 MiB/s  0.312 CPU s/GiB  harness 0.44 and server 0.84 of one processor  system load 29.4 %
+  net        Phase 4A        run  3   1311.1 MiB/s  0.379 CPU s/GiB  harness 0.49 and server 0.83 of one processor  system load 34.9 %
+  net        as built        run  1   1158.7 MiB/s  0.426 CPU s/GiB  harness 0.48 and server 0.89 of one processor  system load 40.7 %
+  net        as built        run  2   1102.3 MiB/s  0.457 CPU s/GiB  harness 0.49 and server 0.90 of one processor  system load 43.4 %
+  net        as built        run  3   1468.6 MiB/s  0.344 CPU s/GiB  harness 0.49 and server 0.94 of one processor  system load 31.3 %
+  net        largest 64 KiB  run  1   1079.6 MiB/s  0.285 CPU s/GiB  harness 0.30 and server 0.51 of one processor  system load 19.2 %
+  net        largest 64 KiB  run  2   1097.8 MiB/s  0.266 CPU s/GiB  harness 0.28 and server 0.49 of one processor  system load 18.3 %
+  net        largest 64 KiB  run  3   1196.3 MiB/s  0.391 CPU s/GiB  harness 0.46 and server 0.70 of one processor  system load 32.1 %
+
+  net-tls    Phase 4A        run  1    614.3 MiB/s  1.203 CPU s/GiB  harness 0.72 and server 0.94 of one processor  system load 44.2 %
+  net-tls    Phase 4A        run  2    474.0 MiB/s  1.582 CPU s/GiB  harness 0.73 and server 0.91 of one processor  system load 53.4 %
+  net-tls    Phase 4A        run  3    841.2 MiB/s  0.875 CPU s/GiB  harness 0.72 and server 0.92 of one processor  system load 31.3 %
+  net-tls    as built        run  1    612.7 MiB/s  1.227 CPU s/GiB  harness 0.73 and server 0.95 of one processor  system load 43.9 %
+  net-tls    as built        run  2    655.6 MiB/s  1.242 CPU s/GiB  harness 0.80 and server 0.96 of one processor  system load 38.8 %
+  net-tls    as built        run  3    456.4 MiB/s  1.508 CPU s/GiB  harness 0.67 and server 0.89 of one processor  system load 57.6 %
+  net-tls    largest 64 KiB  run  1    737.1 MiB/s  1.035 CPU s/GiB  harness 0.75 and server 0.93 of one processor  system load 32.3 %
+  net-tls    largest 64 KiB  run  2    462.7 MiB/s  1.609 CPU s/GiB  harness 0.73 and server 0.94 of one processor  system load 55.2 %
+  net-tls    largest 64 KiB  run  3    949.2 MiB/s  0.770 CPU s/GiB  harness 0.71 and server 0.92 of one processor  system load 23.8 %
+
+  net-8      as built        run  1   1462.9 MiB/s  0.684 CPU s/GiB  harness 0.98 and server 0.71 of one processor  system load 31.9 %
+  net-8      as built        run  2   1476.6 MiB/s  0.711 CPU s/GiB  harness 1.03 and server 0.65 of one processor  system load 31.5 %
+  net-8      as built        run  3   1505.9 MiB/s  0.695 CPU s/GiB  harness 1.02 and server 0.66 of one processor  system load 35.5 %
+  net-8      largest 64 KiB  run  1   1545.7 MiB/s  0.668 CPU s/GiB  harness 1.01 and server 0.67 of one processor  system load 32.0 %
+  net-8      largest 64 KiB  run  2   1563.4 MiB/s  0.664 CPU s/GiB  harness 1.01 and server 0.70 of one processor  system load 30.6 %
+  net-8      largest 64 KiB  run  3   1697.5 MiB/s  0.617 CPU s/GiB  harness 1.02 and server 0.74 of one processor  system load 32.4 %
+
+  net-tls-8  as built        run  1    782.7 MiB/s  1.172 CPU s/GiB  harness 0.90 and server 0.94 of one processor  system load 37.7 %
+  net-tls-8  as built        run  2    993.2 MiB/s  1.039 CPU s/GiB  harness 1.01 and server 1.00 of one processor  system load 29.2 %
+  net-tls-8  as built        run  3    923.8 MiB/s  1.121 CPU s/GiB  harness 1.01 and server 1.02 of one processor  system load 37.3 %
+  net-tls-8  largest 64 KiB  run  1    953.2 MiB/s  0.988 CPU s/GiB  harness 0.92 and server 0.91 of one processor  system load 33.0 %
+  net-tls-8  largest 64 KiB  run  2   1055.4 MiB/s  0.965 CPU s/GiB  harness 0.99 and server 1.17 of one processor  system load 31.7 %
+  net-tls-8  largest 64 KiB  run  3    859.4 MiB/s  1.172 CPU s/GiB  harness 0.98 and server 1.04 of one processor  system load 39.2 %
+
+   Median of three (smallest to largest):
+
+  net        Phase 4A        1311.1 (1151.2-1436.2) MiB/s, 0.379 (0.312-0.422) CPU s/GiB
+  net        as built        1158.7 (1102.3-1468.6) MiB/s, 0.426 (0.344-0.457) CPU s/GiB
+  net        largest 64 KiB  1097.8 (1079.6-1196.3) MiB/s, 0.285 (0.266-0.391) CPU s/GiB
+  net-tls    Phase 4A        614.3 (474.0-841.2) MiB/s, 1.203 (0.875-1.582) CPU s/GiB
+  net-tls    as built        612.7 (456.4-655.6) MiB/s, 1.242 (1.227-1.508) CPU s/GiB
+  net-tls    largest 64 KiB  737.1 (462.7-949.2) MiB/s, 1.035 (0.770-1.609) CPU s/GiB
+  net-8      as built        1476.6 (1462.9-1505.9) MiB/s, 0.695 (0.684-0.711) CPU s/GiB
+  net-8      largest 64 KiB  1563.4 (1545.7-1697.5) MiB/s, 0.664 (0.617-0.668) CPU s/GiB
+  net-tls-8  as built        923.8 (782.7-993.2) MiB/s, 1.121 (1.039-1.172) CPU s/GiB
+  net-tls-8  largest 64 KiB  953.2 (859.4-1055.4) MiB/s, 0.988 (0.965-1.172) CPU s/GiB
+
+   largest 64 KiB against as built, by the medians:
+
+  net        throughput   -5.3 % (ranges overlap)   processor time per GiB  -33.1 % (ranges overlap)
+  net-tls    throughput  +20.3 % (ranges overlap)   processor time per GiB  -16.7 % (ranges overlap)
+  net-8      throughput   +5.9 % (ranges apart)   processor time per GiB   -4.5 % (ranges apart)
+  net-tls-8  throughput   +3.2 % (ranges overlap)   processor time per GiB  -11.9 % (ranges overlap)
+
+   Phase 4B against Phase 4A on one connection, by the same runs: as built and Phase 4A cannot be told apart
+   (plain 1159 against 1311 MiB/s and 0.426 against 0.379 s/GiB with ranges that overlap widely; TLS 613 against
+   614 MiB/s and 1.242 against 1.203 s/GiB). The numbers of Phase 4B that looked heavier than those of Phase 4A
+   in the first runs with the disk were the disk and the machine.
+
+   Two more sessions of net followed, because in two of the three runs with the limit neither program was busy.
+   Six more rounds of the three versions (first-comparison/more-runs-of-net); the machine became busy in the middle:
+
+  net  Phase 4A        run  1   1359.4 MiB/s  0.348 CPU s/GiB  harness 0.46 and server 0.79 of one processor  system load 31.8 %
+  net  Phase 4A        run  2   1272.4 MiB/s  0.352 CPU s/GiB  harness 0.44 and server 0.88 of one processor  system load 38.6 %
+  net  Phase 4A        run  3   1204.7 MiB/s  0.441 CPU s/GiB  harness 0.52 and server 0.81 of one processor  system load 38.0 %
+  net  Phase 4A        run  4   1316.6 MiB/s  0.352 CPU s/GiB  harness 0.45 and server 0.79 of one processor  system load 31.9 %
+  net  Phase 4A        run  5    467.9 MiB/s  0.984 CPU s/GiB  harness 0.45 and server 0.86 of one processor  system load 76.1 %
+  net  Phase 4A        run  6    509.0 MiB/s  0.887 CPU s/GiB  harness 0.44 and server 0.87 of one processor  system load 74.4 %
+
+  net  as built        run  1   1350.5 MiB/s  0.367 CPU s/GiB  harness 0.48 and server 0.85 of one processor  system load 34.0 %
+  net  as built        run  2   1334.2 MiB/s  0.363 CPU s/GiB  harness 0.47 and server 0.87 of one processor  system load 32.6 %
+  net  as built        run  3   1418.3 MiB/s  0.328 CPU s/GiB  harness 0.45 and server 0.82 of one processor  system load 27.2 %
+  net  as built        run  4   1054.3 MiB/s  0.406 CPU s/GiB  harness 0.42 and server 0.80 of one processor  system load 40.0 %
+  net  as built        run  5    883.9 MiB/s  0.449 CPU s/GiB  harness 0.39 and server 0.80 of one processor  system load 44.8 %
+  net  as built        run  6    828.3 MiB/s  0.508 CPU s/GiB  harness 0.41 and server 0.82 of one processor  system load 49.1 %
+
+  net  largest 64 KiB  run  1   1125.3 MiB/s  0.395 CPU s/GiB  harness 0.43 and server 0.72 of one processor  system load 31.0 %
+  net  largest 64 KiB  run  2    725.7 MiB/s  0.707 CPU s/GiB  harness 0.50 and server 0.75 of one processor  system load 66.2 %
+  net  largest 64 KiB  run  3    861.2 MiB/s  0.547 CPU s/GiB  harness 0.46 and server 0.84 of one processor  system load 55.0 %
+  net  largest 64 KiB  run  4   1285.6 MiB/s  0.422 CPU s/GiB  harness 0.53 and server 0.94 of one processor  system load 32.5 %
+  net  largest 64 KiB  run  5    570.7 MiB/s  0.895 CPU s/GiB  harness 0.50 and server 0.80 of one processor  system load 72.2 %
+  net  largest 64 KiB  run  6    611.8 MiB/s  0.859 CPU s/GiB  harness 0.51 and server 0.80 of one processor  system load 57.8 %
+
+   Ten rounds of as built and largest 64 KiB back to back (first-comparison/pairs-of-net):
+
+  round  1  as built  1032.5 MiB/s 0.496 s/GiB (server 0.87, load 40.7 %)   largest 64 KiB  1204.4 MiB/s 0.324 s/GiB (server 0.75, load 27.2 %)
+  round  2  as built  1000.0 MiB/s 0.441 s/GiB (server 0.85, load 44.4 %)   largest 64 KiB  1173.0 MiB/s 0.367 s/GiB (server 0.61, load 22.4 %)
+  round  3  as built  1081.0 MiB/s 0.461 s/GiB (server 0.83, load 34.9 %)   largest 64 KiB  1159.4 MiB/s 0.344 s/GiB (server 0.77, load 27.8 %)
+  round  4  as built   576.2 MiB/s 0.812 s/GiB (server 0.85, load 61.3 %)   largest 64 KiB  1287.6 MiB/s 0.309 s/GiB (server 0.75, load 23.5 %)
+  round  5  as built  1446.3 MiB/s 0.328 s/GiB (server 0.91, load 27.7 %)   largest 64 KiB  1433.2 MiB/s 0.305 s/GiB (server 0.75, load 23.1 %)
+  round  6  as built  1355.8 MiB/s 0.332 s/GiB (server 0.75, load 24.0 %)   largest 64 KiB  1258.8 MiB/s 0.348 s/GiB (server 0.76, load 26.3 %)
+  round  7  as built  1342.1 MiB/s 0.363 s/GiB (server 0.76, load 24.3 %)   largest 64 KiB  1171.6 MiB/s 0.387 s/GiB (server 0.82, load 32.2 %)
+  round  8  as built   970.8 MiB/s 0.445 s/GiB (server 0.89, load 43.1 %)   largest 64 KiB  1094.0 MiB/s 0.383 s/GiB (server 0.85, load 33.6 %)
+  round  9  as built  1120.7 MiB/s 0.418 s/GiB (server 0.85, load 40.7 %)   largest 64 KiB  1465.5 MiB/s 0.387 s/GiB (server 0.90, load 29.0 %)
+  round 10  as built  1387.1 MiB/s 0.387 s/GiB (server 0.95, load 30.8 %)   largest 64 KiB  1199.1 MiB/s 0.465 s/GiB (server 0.84, load 35.5 %)
+
+   Largest 64 KiB over as built, within the rounds: throughput x 1.10 (from 0.86 to 2.23; the faster one in 6 of 10), processor time per GiB x 0.89 (from 0.38 to 1.20; less in 7 of 10).
+
+4. The second comparison: the exact size (folder second-comparison). The rule was applied to these runs.
+
+   Three rounds of the three forms. The machine was busier than during the first comparison.
+
+  net        as built        run  1   1225.2 MiB/s  0.379 CPU s/GiB  harness 0.45 and server 0.88 of one processor  system load 37.4 %
+  net        as built        run  2    724.3 MiB/s  0.641 CPU s/GiB  harness 0.45 and server 0.96 of one processor  system load 65.0 %
+  net        as built        run  3   1430.7 MiB/s  0.328 CPU s/GiB  harness 0.46 and server 0.81 of one processor  system load 29.1 %
+  net        largest 64 KiB  run  1    683.9 MiB/s  0.730 CPU s/GiB  harness 0.49 and server 0.82 of one processor  system load 62.6 %
+  net        largest 64 KiB  run  2    800.9 MiB/s  0.695 CPU s/GiB  harness 0.54 and server 0.89 of one processor  system load 59.5 %
+  net        largest 64 KiB  run  3   1091.7 MiB/s  0.473 CPU s/GiB  harness 0.50 and server 0.82 of one processor  system load 44.0 %
+  net        exact 64 KiB    run  1    673.0 MiB/s  0.730 CPU s/GiB  harness 0.48 and server 0.81 of one processor  system load 63.9 %
+  net        exact 64 KiB    run  2    876.5 MiB/s  0.719 CPU s/GiB  harness 0.62 and server 0.89 of one processor  system load 57.5 %
+  net        exact 64 KiB    run  3   1065.8 MiB/s  0.500 CPU s/GiB  harness 0.52 and server 0.80 of one processor  system load 44.3 %
+
+  net-tls    as built        run  1    391.4 MiB/s  1.867 CPU s/GiB  harness 0.71 and server 0.92 of one processor  system load 65.2 %
+  net-tls    as built        run  2    464.6 MiB/s  1.781 CPU s/GiB  harness 0.81 and server 0.96 of one processor  system load 61.9 %
+  net-tls    as built        run  3    568.4 MiB/s  1.246 CPU s/GiB  harness 0.69 and server 0.94 of one processor  system load 51.6 %
+  net-tls    largest 64 KiB  run  1    390.1 MiB/s  1.691 CPU s/GiB  harness 0.64 and server 0.91 of one processor  system load 64.5 %
+  net-tls    largest 64 KiB  run  2    431.6 MiB/s  1.684 CPU s/GiB  harness 0.71 and server 0.90 of one processor  system load 61.9 %
+  net-tls    largest 64 KiB  run  3    740.6 MiB/s  1.008 CPU s/GiB  harness 0.73 and server 0.96 of one processor  system load 38.8 %
+  net-tls    exact 64 KiB    run  1    465.0 MiB/s  1.570 CPU s/GiB  harness 0.71 and server 0.96 of one processor  system load 59.7 %
+  net-tls    exact 64 KiB    run  2    522.6 MiB/s  1.340 CPU s/GiB  harness 0.68 and server 0.89 of one processor  system load 50.1 %
+  net-tls    exact 64 KiB    run  3    558.9 MiB/s  1.238 CPU s/GiB  harness 0.68 and server 0.93 of one processor  system load 52.6 %
+
+  net-8      as built        run  1    899.8 MiB/s  1.121 CPU s/GiB  harness 0.99 and server 0.67 of one processor  system load 59.3 %
+  net-8      as built        run  2   1383.8 MiB/s  0.734 CPU s/GiB  harness 0.99 and server 0.67 of one processor  system load 37.7 %
+  net-8      as built        run  3   1163.6 MiB/s  0.898 CPU s/GiB  harness 1.02 and server 0.67 of one processor  system load 49.1 %
+  net-8      largest 64 KiB  run  1    892.0 MiB/s  1.180 CPU s/GiB  harness 1.03 and server 0.64 of one processor  system load 64.2 %
+  net-8      largest 64 KiB  run  2   1183.1 MiB/s  0.875 CPU s/GiB  harness 1.01 and server 0.66 of one processor  system load 48.2 %
+  net-8      largest 64 KiB  run  3   1182.4 MiB/s  0.879 CPU s/GiB  harness 1.02 and server 0.66 of one processor  system load 49.0 %
+  net-8      exact 64 KiB    run  1   1318.7 MiB/s  0.797 CPU s/GiB  harness 1.03 and server 0.66 of one processor  system load 39.5 %
+  net-8      exact 64 KiB    run  2   1080.2 MiB/s  0.914 CPU s/GiB  harness 0.96 and server 0.59 of one processor  system load 49.4 %
+  net-8      exact 64 KiB    run  3   1411.0 MiB/s  0.699 CPU s/GiB  harness 0.96 and server 0.76 of one processor  system load 41.9 %
+
+  net-tls-8  as built        run  1    854.2 MiB/s  1.211 CPU s/GiB  harness 1.01 and server 1.01 of one processor  system load 37.0 %
+  net-tls-8  as built        run  2    637.8 MiB/s  1.605 CPU s/GiB  harness 1.00 and server 0.98 of one processor  system load 54.1 %
+  net-tls-8  as built        run  3    798.6 MiB/s  1.266 CPU s/GiB  harness 0.99 and server 1.04 of one processor  system load 45.6 %
+  net-tls-8  largest 64 KiB  run  1    846.3 MiB/s  1.195 CPU s/GiB  harness 0.99 and server 1.07 of one processor  system load 38.3 %
+  net-tls-8  largest 64 KiB  run  2    776.9 MiB/s  1.277 CPU s/GiB  harness 0.97 and server 1.04 of one processor  system load 48.0 %
+  net-tls-8  largest 64 KiB  run  3    842.8 MiB/s  1.176 CPU s/GiB  harness 0.97 and server 1.04 of one processor  system load 44.9 %
+  net-tls-8  exact 64 KiB    run  1    787.1 MiB/s  1.324 CPU s/GiB  harness 1.02 and server 1.04 of one processor  system load 41.1 %
+  net-tls-8  exact 64 KiB    run  2    633.1 MiB/s  1.609 CPU s/GiB  harness 0.99 and server 1.07 of one processor  system load 55.4 %
+  net-tls-8  exact 64 KiB    run  3    875.0 MiB/s  1.191 CPU s/GiB  harness 1.02 and server 1.11 of one processor  system load 40.7 %
+
+   Median of three (smallest to largest):
+
+  net        as built        1225.2 (724.3-1430.7) MiB/s, 0.379 (0.328-0.641) CPU s/GiB
+  net        largest 64 KiB  800.9 (683.9-1091.7) MiB/s, 0.695 (0.473-0.730) CPU s/GiB
+  net        exact 64 KiB    876.5 (673.0-1065.8) MiB/s, 0.719 (0.500-0.730) CPU s/GiB
+  net-tls    as built        464.6 (391.4-568.4) MiB/s, 1.781 (1.246-1.867) CPU s/GiB
+  net-tls    largest 64 KiB  431.6 (390.1-740.6) MiB/s, 1.684 (1.008-1.691) CPU s/GiB
+  net-tls    exact 64 KiB    522.6 (465.0-558.9) MiB/s, 1.340 (1.238-1.570) CPU s/GiB
+  net-8      as built        1163.6 (899.8-1383.8) MiB/s, 0.898 (0.734-1.121) CPU s/GiB
+  net-8      largest 64 KiB  1182.4 (892.0-1183.1) MiB/s, 0.879 (0.875-1.180) CPU s/GiB
+  net-8      exact 64 KiB    1318.7 (1080.2-1411.0) MiB/s, 0.797 (0.699-0.914) CPU s/GiB
+  net-tls-8  as built        798.6 (637.8-854.2) MiB/s, 1.266 (1.211-1.605) CPU s/GiB
+  net-tls-8  largest 64 KiB  842.8 (776.9-846.3) MiB/s, 1.195 (1.176-1.277) CPU s/GiB
+  net-tls-8  exact 64 KiB    787.1 (633.1-875.0) MiB/s, 1.324 (1.191-1.609) CPU s/GiB
+
+   exact 64 KiB against as built, by the medians:
+
+  net        throughput  -28.5 % (ranges overlap)   processor time per GiB  +89.7 % (ranges overlap)
+  net-tls    throughput  +12.5 % (ranges overlap)   processor time per GiB  -24.8 % (ranges overlap)
+  net-8      throughput  +13.3 % (ranges overlap)   processor time per GiB  -11.2 % (ranges overlap)
+  net-tls-8  throughput   -1.4 % (ranges overlap)   processor time per GiB   +4.6 % (ranges overlap)
+
+   largest 64 KiB against as built, by the medians:
+
+  net        throughput  -34.6 % (ranges overlap)   processor time per GiB  +83.4 % (ranges overlap)
+  net-tls    throughput   -7.1 % (ranges overlap)   processor time per GiB   -5.4 % (ranges overlap)
+  net-8      throughput   +1.6 % (ranges overlap)   processor time per GiB   -2.1 % (ranges overlap)
+  net-tls-8  throughput   +5.5 % (ranges overlap)   processor time per GiB   -5.6 % (ranges overlap)
+
+   By the rule as it was written, nothing stops the limit: in no scenario do the ranges lie apart. Three of the
+   four scenarios show no cost. The fourth, net, shows a large one by its medians, and its runs cannot carry it:
+   as built ran at a system load of 37, 65 and 29 %, and exact 64 KiB at 64, 58 and 44 %. So net was measured again,
+   in rounds.
+
+5. One plain connection, in rounds (folder second-comparison/rounds-of-net)
+
+   Ten rounds of the three forms back to back. In brackets: the server's share of one processor, and the load.
+
+  round  1  as built  1227.8 MiB/s 0.383 s/GiB (server 0.84, load 39.9 %)   largest 64 KiB   798.9 MiB/s 0.668 s/GiB (server 0.69, load 58.1 %)   exact 64 KiB  1028.6 MiB/s 0.383 s/GiB (server 0.67, load 36.2 %)
+  round  2  as built  1239.0 MiB/s 0.387 s/GiB (server 0.85, load 36.6 %)   largest 64 KiB  1137.8 MiB/s 0.457 s/GiB (server 0.72, load 33.8 %)   exact 64 KiB  1030.2 MiB/s 0.477 s/GiB (server 0.72, load 42.6 %)
+  round  3  as built  1485.7 MiB/s 0.336 s/GiB (server 0.88, load 29.3 %)   largest 64 KiB  1049.4 MiB/s 0.441 s/GiB (server 0.73, load 41.5 %)   exact 64 KiB  1095.8 MiB/s 0.465 s/GiB (server 0.81, load 42.2 %)
+  round  4  as built  1051.6 MiB/s 0.496 s/GiB (server 0.89, load 48.0 %)   largest 64 KiB  1043.8 MiB/s 0.465 s/GiB (server 0.75, load 43.4 %)   exact 64 KiB  1017.4 MiB/s 0.449 s/GiB (server 0.74, load 42.9 %)
+  round  5  as built  1205.4 MiB/s 0.434 s/GiB (server 0.87, load 40.0 %)   largest 64 KiB  1169.6 MiB/s 0.293 s/GiB (server 0.66, load 25.2 %)   exact 64 KiB  1258.0 MiB/s 0.363 s/GiB (server 0.71, load 27.7 %)
+  round  6  as built  1403.7 MiB/s 0.273 s/GiB (server 0.82, load 27.4 %)   largest 64 KiB  1164.0 MiB/s 0.391 s/GiB (server 0.73, load 31.0 %)   exact 64 KiB   983.4 MiB/s 0.438 s/GiB (server 0.65, load 31.9 %)
+  round  7  as built  1448.9 MiB/s 0.312 s/GiB (server 0.79, load 24.6 %)   largest 64 KiB  1154.8 MiB/s 0.441 s/GiB (server 0.74, load 34.2 %)   exact 64 KiB  1026.6 MiB/s 0.379 s/GiB (server 0.52, load 23.6 %)
+  round  8  as built  1018.1 MiB/s 0.492 s/GiB (server 0.90, load 49.5 %)   largest 64 KiB  1098.7 MiB/s 0.410 s/GiB (server 0.72, load 35.8 %)   exact 64 KiB   979.7 MiB/s 0.465 s/GiB (server 0.67, load 36.9 %)
+  round  9  as built  1191.7 MiB/s 0.406 s/GiB (server 0.87, load 39.7 %)   largest 64 KiB  1015.4 MiB/s 0.496 s/GiB (server 0.82, load 45.2 %)   exact 64 KiB  1114.3 MiB/s 0.445 s/GiB (server 0.71, load 34.0 %)
+  round 10  as built  1238.6 MiB/s 0.371 s/GiB (server 0.86, load 36.2 %)   largest 64 KiB  1110.0 MiB/s 0.477 s/GiB (server 0.79, load 42.6 %)   exact 64 KiB  1119.1 MiB/s 0.414 s/GiB (server 0.71, load 36.6 %)
+
+  net  as built        10 runs  1233.2 (1018.1-1485.7) MiB/s, 0.385 (0.273-0.496) CPU s/GiB
+  net  largest 64 KiB  10 runs  1104.3 (798.9-1169.6) MiB/s, 0.449 (0.293-0.668) CPU s/GiB
+  net  exact 64 KiB    10 runs  1029.4 (979.7-1258.0) MiB/s, 0.442 (0.363-0.477) CPU s/GiB
+
+   Exact 64 KiB over as built, within the rounds: throughput x 0.87 (from 0.70 to 1.04; the faster one in 1 of 10), processor time per GiB x 1.11 (from 0.84 to 1.60; less in 3 of 10).
+   Largest 64 KiB over as built: throughput x 0.87 (from 0.65 to 1.08; the faster one in 1 of 10), processor time per GiB x 1.25 (from 0.68 to 1.74; less in 3 of 10).
+   Exact 64 KiB over largest 64 KiB: throughput x 0.99 (from 0.84 to 1.29; the faster one in 5 of 10), processor time per GiB x 1.00 (from 0.57 to 1.24; less in 5 of 10).
+
+   Here the limit costs about 13 % of the throughput, and both forms of it do. For the largest size this is the
+   opposite of what the ten rounds of section 3 said (x 1.10), with the same two programs: see section 1 on what ten
+   runs can tell. What points the same way in every session is the server's share of a processor. Its median as
+   built is 0.82 to 0.90 from session to session: the server is nearly the limit, and the engine takes what it
+   sends. With a limit of 64 KiB, in either form, it is 0.51 to 0.82, lower in each of the six sessions, and the
+   harness is hardly busier for it: the two wait for each other more often, because less is taken from the
+   socket at a time.
+
+6. Every run of net together
+
+  net  Phase 4A         9 runs  1272.4 (467.9-1436.2) MiB/s, 0.379 (0.312-0.984) CPU s/GiB  server's share 0.84  system load 38 (29-76) %
+  net  as built        32 runs  1215.3 (576.2-1485.7) MiB/s, 0.397 (0.273-0.812) CPU s/GiB  server's share 0.86  system load 39 (24-65) %
+  net  largest 64 KiB  32 runs  1117.7 (570.7-1465.5) MiB/s, 0.416 (0.266-0.895) CPU s/GiB  server's share 0.75  system load 34 (18-72) %
+  net  exact 64 KiB    13 runs  1028.6 (673.0-1258.0) MiB/s, 0.449 (0.363-0.730) CPU s/GiB  server's share 0.71  system load 37 (24-64) %
+
+   (The eight runs each of section 7 are not in these numbers.)
+
+7. Other sizes (folder other-sizes): eight rounds of net, and one run of held-8 for the memory
+
+  round 1  as built  1199.1 MiB/s 0.418 s/GiB (server 0.82, load 36.9 %)   exact 64 KiB   793.8 MiB/s 0.617 s/GiB (server 0.82, load 62.6 %)   exact 128 KiB  1311.6 MiB/s 0.414 s/GiB (server 0.79, load 34.3 %)   exact 256 KiB  1297.4 MiB/s 0.379 s/GiB (server 0.85, load 32.4 %)
+  round 2  as built  1196.3 MiB/s 0.398 s/GiB (server 0.89, load 39.8 %)   exact 64 KiB   951.5 MiB/s 0.547 s/GiB (server 0.73, load 40.6 %)   exact 128 KiB  1224.1 MiB/s 0.426 s/GiB (server 0.89, load 37.6 %)   exact 256 KiB  1274.8 MiB/s 0.406 s/GiB (server 0.86, load 36.8 %)
+  round 3  as built  1150.6 MiB/s 0.430 s/GiB (server 0.86, load 42.0 %)   exact 64 KiB   842.6 MiB/s 0.688 s/GiB (server 0.78, load 56.7 %)   exact 128 KiB  1127.4 MiB/s 0.441 s/GiB (server 0.83, load 40.2 %)   exact 256 KiB  1250.3 MiB/s 0.379 s/GiB (server 0.89, load 37.8 %)
+  round 4  as built  1281.6 MiB/s 0.391 s/GiB (server 0.89, load 36.0 %)   exact 64 KiB  1191.7 MiB/s 0.359 s/GiB (server 0.68, load 27.4 %)   exact 128 KiB  1299.5 MiB/s 0.387 s/GiB (server 0.85, load 32.4 %)   exact 256 KiB  1214.3 MiB/s 0.371 s/GiB (server 0.88, load 37.6 %)
+  round 5  as built  1088.5 MiB/s 0.426 s/GiB (server 0.86, load 44.6 %)   exact 64 KiB  1219.4 MiB/s 0.434 s/GiB (server 0.82, load 37.1 %)   exact 128 KiB  1022.5 MiB/s 0.469 s/GiB (server 0.78, load 41.5 %)   exact 256 KiB  1305.3 MiB/s 0.410 s/GiB (server 0.90, load 35.9 %)
+  round 6  as built  1251.8 MiB/s 0.398 s/GiB (server 0.93, load 36.6 %)   exact 64 KiB  1149.9 MiB/s 0.434 s/GiB (server 0.67, load 23.6 %)   exact 128 KiB  1111.5 MiB/s 0.438 s/GiB (server 0.78, load 42.7 %)   exact 256 KiB  1235.2 MiB/s 0.379 s/GiB (server 0.83, load 36.5 %)
+  round 7  as built  1445.3 MiB/s 0.367 s/GiB (server 0.88, load 27.9 %)   exact 64 KiB  1030.7 MiB/s 0.453 s/GiB (server 0.87, load 47.7 %)   exact 128 KiB  1312.8 MiB/s 0.340 s/GiB (server 0.81, load 32.6 %)   exact 256 KiB  1349.1 MiB/s 0.340 s/GiB (server 0.84, load 32.4 %)
+  round 8  as built  1255.3 MiB/s 0.316 s/GiB (server 0.88, load 34.5 %)   exact 64 KiB  1191.0 MiB/s 0.332 s/GiB (server 0.69, load 24.8 %)   exact 128 KiB  1387.5 MiB/s 0.273 s/GiB (server 0.78, load 23.3 %)   exact 256 KiB  1256.1 MiB/s 0.395 s/GiB (server 0.85, load 36.3 %)
+
+  net  as built        8 runs  1225.4 (1088.5-1445.3) MiB/s, 0.398 (0.316-0.430) CPU s/GiB  server's share 0.88   held-8: 22.88 MiB, 6.88 over the pool
+  net  exact 64 KiB    8 runs  1090.3 (793.8-1219.4) MiB/s, 0.444 (0.332-0.688) CPU s/GiB  server's share 0.76   held-8: 19.18 MiB, 3.18 over the pool
+  net  exact 128 KiB   8 runs  1261.8 (1022.5-1387.5) MiB/s, 0.420 (0.273-0.469) CPU s/GiB  server's share 0.80   held-8: 19.71 MiB, 3.71 over the pool
+  net  exact 256 KiB   8 runs  1265.4 (1214.3-1349.1) MiB/s, 0.379 (0.340-0.410) CPU s/GiB  server's share 0.86   held-8: 20.82 MiB, 4.82 over the pool
+
+   exact 64 KiB over as built, within the rounds: throughput x 0.86 (from 0.66 to 1.12; the faster one in 1 of 8), processor time per GiB x 1.16 (from 0.92 to 1.60; less in 1 of 8).
+   exact 128 KiB over as built, within the rounds: throughput x 1.00 (from 0.89 to 1.11; the faster one in 4 of 8), processor time per GiB x 1.01 (from 0.86 to 1.10; less in 4 of 8).
+   exact 256 KiB over as built, within the rounds: throughput x 1.03 (from 0.93 to 1.20; the faster one in 5 of 8), processor time per GiB x 0.95 (from 0.88 to 1.25; less in 6 of 8).
+
+   A buffer of 64 KiB costs here what it cost in section 5: about 14 % of the throughput of one plain connection,
+   and 16 % more processor time for each GiB (11 % in section 5). With 128 KiB and with 256 KiB no cost shows. This
+   is one session of eight rounds for each, and section 1 says what that is worth: it shows that a larger buffer
+   does better, and it does not show that 128 KiB costs nothing at all. The three other scenarios were not run
+   with these two sizes; with 64 KiB they showed no cost, and a larger buffer is nearer to the engine as built.
+
+8. Memory, with the buffer pool in full use (16 MiB in the Balanced mode; the target allows 8 MiB over it)
+
+   Peak private memory of the harness in MiB, three runs each. From the first comparison:
+
+  held     Phase 4A        20.21  20.24  20.27   over the pool 4.21 to 4.27
+  held     as built        19.53  19.54  19.77   over the pool 3.53 to 3.77
+  held     largest 64 KiB  18.57  18.57  18.61   over the pool 2.57 to 2.61
+  held-8   as built        23.05  23.11  24.07   over the pool 7.05 to 8.07
+  held-8   largest 64 KiB  19.27  19.29  19.49   over the pool 3.27 to 3.49
+
+   From the second comparison:
+
+  held     as built        19.51  19.75  19.77   over the pool 3.51 to 3.77
+  held     largest 64 KiB  18.57  18.59  18.61   over the pool 2.57 to 2.61
+  held     exact 64 KiB    18.32  18.35  18.37   over the pool 2.32 to 2.37
+  held-8   as built        22.66  23.09  23.11   over the pool 6.66 to 7.11
+  held-8   largest 64 KiB  19.43  19.48  19.49   over the pool 3.43 to 3.49
+  held-8   exact 64 KiB    19.16  19.17  19.19   over the pool 3.16 to 3.19
+
+   As built, eight connections are 6.7 to 8.1 MiB over the pool: one run of the six is beyond the target, on one
+   thread. With the exact size of 64 KiB they are 3.2 MiB over it, and one connection 2.3 MiB: each further
+   connection takes 0.12 MiB where it took 0.48. The largest size of 64 KiB, with its 120 KiB, takes 0.3 MiB more
+   with eight connections than the exact size does. With 128 KiB eight connections were 3.7 MiB over the pool and
+   with 256 KiB 4.8 MiB (one run each, section 7).
+
+   The scenario that went furthest beyond the target as built, eight connections over TLS on four threads (9.6 MiB
+   over the pool), is measured with the engine as it is kept in the measurements of the phase
+   (docs/reports/phase-4b.md).
+
+9. What is kept, and what is open
+
+   Kept: the exact size of 64 KiB, as it was decided. It puts the memory of a download with eight connections
+   where the memory of one connection was, and costs nothing that was measured over TLS, with eight connections,
+   or at any speed a disk of this machine takes.
+
+   Open, for the owner: whether the size stays at 64 KiB. The line that was set for asking was 10 %, and one
+   scenario is beyond it by its medians (its ranges overlap, so by the letter of the rule it is not).
+
+     size      eight connections,    one plain connection above 1 GiB/s,      largest head
+               over the pool         nothing written                          of an answer
+     64 KiB    3.2 MiB               about 14 % slower, 11 to 16 % more       64 KiB
+                                     processor time for each GiB
+     128 KiB   3.7 MiB               no cost seen (one session)               128 KiB
+     256 KiB   4.8 MiB               no cost seen (one session)               256 KiB
+     as built  6.7 to 8.1 MiB        the reference                            408 KiB
+
+   The head of an answer is read into the same buffer and has to fit into it. An answer with a larger head is
+   refused with `http_error` and is not tried again. For comparison, as the vendors state it: Chromium takes heads
+   of up to 256 KB, curl of up to 300 KB, and Cloudflare passes up to 128 KB of headers. A head of that size is
+   far from anything a file server usually sends.
+
+   Reckoned and not measured, for the Performance mode with its sixteen connections and its pool of 48 MiB: about
+   2.3 + 15 x 0.12 = 4.1 MiB over the pool with 64 KiB, 5.1 MiB with 128 KiB, 7.1 MiB with 256 KiB, and 10.7 MiB
+   as built. No run of this phase fills that pool with sixteen connections.
+
+10. What is not known
+
+   - Whether 128 KiB is free of cost in every scenario: it was measured in one.
+   - Anything about a real network, another system, or a machine that is left alone. All of this is the loopback
+     interface of one Windows machine in use, where the two ends of a connection share the processors.
+   - Why exactly the two programs wait for each other more with a small buffer. The hand-over between them is
+     the likely place; it was not looked into further.

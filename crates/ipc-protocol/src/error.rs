@@ -60,7 +60,8 @@ pub enum ErrorCode {
     /// The server failed (`500`, `502`, `504` and similar).
     #[serde(rename = "http_5xx")]
     Http5xx,
-    /// Any other status that is not a success. The details carry the number.
+    /// Any other status that is not a success; the details carry the number. Also an answer
+    /// whose head the engine does not take because of its size; the details say so.
     HttpError,
     /// The address stopped working after data had arrived: an expired link.
     UrlExpired,

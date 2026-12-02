@@ -160,6 +160,22 @@ impl AsyncWrite for Stream {
     }
 }
 
+/// The size of the buffer into which the HTTP library reads from one connection, in bytes. It is
+/// also the most a body hands over in one piece, which is then copied into a buffer of the pool,
+/// and the most the head of an answer may have: a larger head is refused (`error.rs`).
+///
+/// Left to itself the library lets this buffer grow with the speed of the connection, to several
+/// hundred KiB. That is memory for file content outside the engine's buffer pool, and a download
+/// has it once for each of its connections: with eight connections it took a download to the
+/// edge of its memory target and beyond (docs/roadmap.md, decision D30;
+/// docs/reports/data/phase-4b/read-buffer/summary.txt).
+///
+/// The library has two settings for it, and only one of them is a limit. Its *largest* size bounds
+/// the steps by which the buffer grows, 8, 16, 32 and 64 KiB, and the buffer ends up as large as
+/// the steps together: 120 KiB for a largest size of 64 KiB. Its *exact* size is what is set
+/// here: one buffer of this size from the first read on, which never grows.
+pub(crate) const READ_BUFFER: usize = 64 * 1024;
+
 /// Hands a connection to the HTTP library. Nothing is sent by this: HTTP/1.1 has no greeting.
 ///
 /// This is the only call of its kind in the product, and the lint that forbids it is relaxed for
@@ -168,6 +184,7 @@ impl AsyncWrite for Stream {
 #[allow(clippy::disallowed_methods)]
 pub(crate) async fn handshake(stream: Stream) -> hyper::Result<(Sender, Driver)> {
     http1::Builder::new()
+        .read_buf_exact_size(Some(READ_BUFFER))
         .handshake::<_, NoBody>(TokioIo::new(stream))
         .await
 }

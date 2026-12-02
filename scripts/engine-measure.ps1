@@ -16,7 +16,9 @@
       - the bytes the harness wrote, against the size of the file;
       - the connections the download opened and the most it had at once, by its own count and
         by the server's, against the ceiling in force;
-      - whether the SHA-256 of the file equals that of the content the server generated.
+      - whether the SHA-256 of the file equals that of the content the server generated. A run
+        that writes nothing has no file to hash: there the engine's count of the bytes and the
+        server's record that every part of the file was asked for exactly once stand in for it.
 
     The scenarios (docs/performance.md, section 4; docs/phase-4b-plan.md, section 9):
 
@@ -41,9 +43,17 @@
       held-8, held-large-8
                     the same two with a fixed eight connections: the memory target with the pool
                     in full use and every connection the Balanced mode allows a download
+      net, net-tls, net-8, net-tls-8
+                    4 GiB at full speed with nothing written: on one connection and on a fixed
+                    eight, plain and over TLS. What arrives is checked, moved through the buffer
+                    pool and let go, so the numbers are those of the engine before the disk. On
+                    this machine a download at full speed is as fast as the disk is at that
+                    moment, and two versions of the engine cannot be told apart by it. These
+                    four are not part of a run of all scenarios: they are run when they are named
 
-    A fixed number of connections, a number of threads, a certificate authority to trust and held
-    writes are options of the build for measurements; a plain build refuses them. The scenarios
+    A fixed number of connections, a number of threads, a certificate authority to trust, held
+    writes and a download that writes nothing are options of the build for measurements; a plain
+    build refuses them. The scenarios
     that need none of them run with the plain build. For s3, s4 and large the harness prints its
     events, and the script writes down the connections of the download second by second and
     every decision of the controller with the numbers it was made from.
@@ -69,6 +79,14 @@
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\engine-measure.ps1 -Scenarios s3,s4 -Runs 1 -Scale 0.05 -OutputFolder target\tmp\measure-trial
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File scripts\engine-measure.ps1 -Scenarios plain -Runs 1 -Append -HarnessFolder target\tmp\one-version -OutputFolder target\tmp\one-version\results
+
+    One run of one scenario with the two builds of the harness that were set aside in a folder,
+    added to the runs that folder's results already hold. Two versions of the engine are compared
+    by running this in turns, once for each, so that a change in what else the machine is doing
+    meets both.
 #>
 [CmdletBinding()]
 param(
@@ -83,6 +101,21 @@ param(
     # Free space that must remain on the drive after the largest file has been written.
     [long]$ReserveGibibytes = 30,
     [string]$OutputFolder,
+    # Take the two builds of the harness from this folder, where they were set aside as
+    # `dlm-engine.exe` and `dlm-engine-measurement.exe`, and build nothing.
+    [string]$HarnessFolder,
+    # Keep the rows of earlier runs of the same scenarios, and number the new runs after them.
+    [switch]$Append,
+    # The logical processors the harness and the test server may run on, as a list of numbers and
+    # ranges such as `0-7`. Without this, the system decides. For comparing two versions on a
+    # machine that is busy with other things: both then run on the same processors.
+    [string]$Processors,
+    # The priority of the harness and of the test server among the programs of the machine.
+    [ValidateSet("Normal", "AboveNormal", "High")][string]$Priority = "Normal",
+    # The harness in -HarnessFolder is the one of Phase 4A: it has one connection and knows
+    # neither modes nor a ceiling on connections. For measuring it again beside the present one,
+    # in the scenarios that are held to one connection.
+    [switch]$Phase4AHarness,
     [switch]$SkipBuild
 )
 
@@ -108,11 +141,16 @@ $catalogue = [ordered]@{
     "held-large"   = @{ Mebibytes = 8192; Runs = 1; Ceiling = 1; MaxConnections = 1; Hold = $true }
     "held-8"       = @{ Mebibytes = 256; Runs = 3; Ceiling = 8; Fixed = 8; Hold = $true; ServerThreads = 8 }
     "held-large-8" = @{ Mebibytes = 8192; Runs = 1; Ceiling = 8; Fixed = 8; Hold = $true; ServerThreads = 8 }
+    # The four below write nothing, and run only when they are named.
+    "net"          = @{ Mebibytes = 4096; Runs = 3; Ceiling = 1; MaxConnections = 1; NoDisk = $true }
+    "net-tls"      = @{ Mebibytes = 4096; Runs = 3; Ceiling = 1; MaxConnections = 1; Tls = $true; NoDisk = $true }
+    "net-8"        = @{ Mebibytes = 4096; Runs = 3; Ceiling = 8; Fixed = 8; ServerThreads = 8; NoDisk = $true }
+    "net-tls-8"    = @{ Mebibytes = 4096; Runs = 3; Ceiling = 8; Fixed = 8; Tls = $true; Threads = 1; ServerThreads = 8; NoDisk = $true }
 }
 $known = @("ceiling") + @($catalogue.Keys)
 
 if (-not $Scenarios) {
-    $Scenarios = $known
+    $Scenarios = @($known | Where-Object { $_ -notlike "net*" })
 }
 # Started with -File, a list arrives as one word with commas in it.
 $Scenarios = @($Scenarios | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -123,6 +161,42 @@ foreach ($scenario in $Scenarios) {
 }
 if ($Scale -le 0) {
     throw "-Scale must be above zero."
+}
+
+# The processors of -Processors as the mask Windows takes, or nothing.
+$affinity = $null
+if ($Processors) {
+    $mask = [long]0
+    foreach ($part in ($Processors -split ",")) {
+        $ends = @($part.Trim() -split "-")
+        $first = [int]$ends[0]
+        $last = [int]$ends[-1]
+        foreach ($number in $first..$last) {
+            $mask = $mask -bor ([long]1 -shl $number)
+        }
+    }
+    $affinity = [IntPtr]$mask
+}
+
+# Puts a program that was just started on the processors and at the priority that were asked for.
+function Set-Place {
+    param([Parameter(Mandatory)][System.Diagnostics.Process]$Process)
+    if ($null -ne $affinity) {
+        $Process.ProcessorAffinity = $affinity
+    }
+    if ($Priority -ne "Normal") {
+        $Process.PriorityClass = $Priority
+    }
+}
+
+# One field of the object the harness prints at the end, or nothing where an older harness does
+# not print it.
+function Get-Reported {
+    param($Object, [Parameter(Mandatory)][string]$Name)
+    if ($null -eq $Object -or $null -eq $Object.PSObject.Properties[$Name]) {
+        return $null
+    }
+    return $Object.$Name
 }
 
 # The value of one setting of a scenario, or a default where the scenario does not have it.
@@ -214,12 +288,26 @@ function Get-Spread {
 
 # --- The programs ----------------------------------------------------------------------------------
 
+if ($HarnessFolder) {
+    $SkipBuild = $true
+}
 $programs = Build-EnginePrograms -Profile release -SkipBuild:$SkipBuild
-# The same program with four more options: `--trust-root`, `--hold-writes`, `--connections` and
-# `--threads`. It is built into the usual place, copied aside, and the plain build is put back, so
-# that `target\release\dlm-engine.exe` is always the program without those options.
+# The same program with five more options: `--trust-root`, `--hold-writes`, `--writes none`,
+# `--connections` and `--threads`. It is built into the usual place, copied aside, and the plain
+# build is put back, so that `target\release\dlm-engine.exe` is always the program without those
+# options.
 $measurementHarness = Join-Path (Get-ProfileFolder -Profile release) "dlm-engine-measurement.exe"
-if (-not $SkipBuild) {
+if ($HarnessFolder) {
+    # Two builds that were set aside: the test server is the one of this build either way.
+    $HarnessFolder = (Resolve-Path -LiteralPath $HarnessFolder).Path
+    $programs.Harness = Join-Path $HarnessFolder "dlm-engine.exe"
+    $measurementHarness = Join-Path $HarnessFolder "dlm-engine-measurement.exe"
+    foreach ($path in @($programs.Harness, $measurementHarness)) {
+        if (-not (Test-Path -LiteralPath $path)) {
+            throw "$path is not there."
+        }
+    }
+} elseif (-not $SkipBuild) {
     Invoke-Cargo @("build", "--locked", "--release", "--package", "dlm-engine", "--features", "measurement")
     Copy-Item -LiteralPath $programs.Harness -Destination $measurementHarness -Force
     Invoke-Cargo @("build", "--locked", "--release", "--package", "dlm-engine")
@@ -252,6 +340,7 @@ function Invoke-MeasuredDownload {
     $tls = [bool](Get-Setting $settings "Tls" $false)
     $hold = [bool](Get-Setting $settings "Hold" $false)
     $told = [bool](Get-Setting $settings "Told" $false)
+    $noDisk = [bool](Get-Setting $settings "NoDisk" $false)
     $fixed = Get-Setting $settings "Fixed"
     $threads = Get-Setting $settings "Threads"
     $maxConnections = Get-Setting $settings "MaxConnections"
@@ -275,7 +364,7 @@ function Invoke-MeasuredDownload {
         $serverArguments += @("--rate-total", "$rateTotal")
     }
     # The options that only the build for measurements has decide which program runs.
-    $needsMeasurementBuild = $tls -or $hold -or $told -or ($null -ne $fixed) -or ($null -ne $threads)
+    $needsMeasurementBuild = $tls -or $hold -or $told -or $noDisk -or ($null -ne $fixed) -or ($null -ne $threads)
     $harnessPath = $programs.Harness
     $harnessKind = "plain"
     if ($needsMeasurementBuild) {
@@ -284,6 +373,7 @@ function Invoke-MeasuredDownload {
     }
 
     $server = Start-FaultServer -Path $programs.Server -Arguments $serverArguments
+    Set-Place $server.Process
     $folder = Join-Path $scratch "$Scenario-$Run"
     $null = New-Item -ItemType Directory -Force -Path $folder
     try {
@@ -291,9 +381,17 @@ function Invoke-MeasuredDownload {
         if ($told) {
             $events = "json"
         }
-        $arguments = @("download", $server.Info.url, "--dir", $folder, "--events", $events, "--mode", $mode)
-        if ($null -ne $maxConnections) {
-            $arguments += @("--max-connections", "$maxConnections")
+        $arguments = @("download", $server.Info.url, "--dir", $folder, "--events", $events)
+        if ($Phase4AHarness) {
+            # That harness has one connection, whatever it is told, and is told nothing.
+            if ($ceilingInForce -ne 1 -or $mode -ne "balanced" -or $told) {
+                throw "The harness of Phase 4A can only run the scenarios that are held to one connection in the Balanced mode; $Scenario is not one."
+            }
+        } else {
+            $arguments += @("--mode", $mode)
+            if ($null -ne $maxConnections) {
+                $arguments += @("--max-connections", "$maxConnections")
+            }
         }
         if ($null -ne $fixed) {
             $arguments += @("--connections", "$fixed")
@@ -307,9 +405,13 @@ function Invoke-MeasuredDownload {
         if ($hold) {
             $arguments += @("--hold-writes", "$HoldMilliseconds")
         }
+        if ($noDisk) {
+            $arguments += @("--writes", "none")
+        }
         $serverBefore = $server.Process.TotalProcessorTime.TotalSeconds
         $loadBefore = Get-ProcessorReading
         $harness = Start-CapturedProgram -Path $harnessPath -Arguments $arguments -CaptureErrors
+        Set-Place $harness
         $output = $harness.StandardOutput.ReadToEndAsync()
         $errors = $harness.StandardError.ReadToEndAsync()
         $threadsMost = 0
@@ -340,7 +442,14 @@ function Invoke-MeasuredDownload {
         }
 
         $file = $last.path
-        $hashOk = (Get-Item -LiteralPath $file).Length -eq $bytes -and (Get-Sha256 $file) -eq $server.Info.sha256
+        if ($noDisk) {
+            # Nothing was written, so there is no file to compare. What stands in for it: the
+            # engine counted every byte, and the server's record shows that each part of the
+            # file was asked for once.
+            $hashOk = $last.bytes -eq $bytes -and [bool]$summary.served_exactly_once
+        } else {
+            $hashOk = (Get-Item -LiteralPath $file).Length -eq $bytes -and (Get-Sha256 $file) -eq $server.Info.sha256
+        }
         Remove-Item -LiteralPath $file -Force
 
         if ($told) {
@@ -389,11 +498,12 @@ function Invoke-MeasuredDownload {
             scenario             = $Scenario
             run                  = $Run
             bytes                = $bytes
+            written              = -not $noDisk
             harness              = $harnessKind
-            mode                 = $last.resource_mode
-            max_connections      = $last.max_connections
-            fixed_connections    = $last.fixed_connections
-            async_threads        = $last.async_threads
+            mode                 = Get-Reported $last "resource_mode"
+            max_connections      = Get-Reported $last "max_connections"
+            fixed_connections    = Get-Reported $last "fixed_connections"
+            async_threads        = Get-Reported $last "async_threads"
             server_threads       = $serverThreads
             ceiling              = $ceilingInForce
             seconds              = [Math]::Round($seconds, 3)
@@ -410,9 +520,9 @@ function Invoke-MeasuredDownload {
             write_operations     = $counters.WriteOperations
             requests             = $last.requests
             retries              = $last.retries
-            most_connections     = $last.most_connections
-            connections_opened   = $last.connections_opened
-            one_connection       = $last.one_connection
+            most_connections     = Get-Reported $last "most_connections"
+            connections_opened   = Get-Reported $last "connections_opened"
+            one_connection       = Get-Reported $last "one_connection"
             server_connections   = $summary.connections
             server_most_at_once  = $summary.peak_connections
             server_turned_away   = $summary.turned_away
@@ -478,6 +588,20 @@ function Invoke-CeilingRun {
 
 # --- The runs --------------------------------------------------------------------------------------
 
+# With -Append the runs of a scenario are numbered after those the output folder already holds.
+function Get-RunsBefore {
+    param([Parameter(Mandatory)][string]$File, [Parameter(Mandatory)][scriptblock]$Same)
+    $path = Join-Path $OutputFolder $File
+    if (-not $Append -or -not (Test-Path -LiteralPath $path)) {
+        return 0
+    }
+    $numbers = @(Import-Csv -LiteralPath $path | Where-Object { & $Same $_ } | ForEach-Object { [int]$_.run })
+    if ($numbers.Count -eq 0) {
+        return 0
+    }
+    return [int]($numbers | Measure-Object -Maximum).Maximum
+}
+
 $started = Get-Date
 try {
     foreach ($scenario in $known) {
@@ -486,17 +610,19 @@ try {
         }
         if ($scenario -eq "ceiling") {
             $count = Get-ScenarioRuns 3
-            foreach ($run in 1..$count) {
-                Invoke-CeilingRun -Run $run -Bytes (Get-ScenarioBytes $ceilingMebibytes)
+            $before = Get-RunsBefore -File "engine-server-ceiling.csv" -Same { param($row) $true }
+            foreach ($index in 1..$count) {
+                Invoke-CeilingRun -Run ($before + $index) -Bytes (Get-ScenarioBytes $ceilingMebibytes)
             }
-            foreach ($run in 1..$count) {
-                Invoke-CeilingRun -Run $run -Bytes (Get-ScenarioBytes $ceilingMebibytes) -Tls
+            foreach ($index in 1..$count) {
+                Invoke-CeilingRun -Run ($before + $index) -Bytes (Get-ScenarioBytes $ceilingMebibytes) -Tls
             }
             continue
         }
         $count = Get-ScenarioRuns $catalogue[$scenario].Runs
-        foreach ($run in 1..$count) {
-            Invoke-MeasuredDownload -Scenario $scenario -Run $run
+        $before = Get-RunsBefore -File "engine-runs.csv" -Same { param($row) $row.scenario -eq $scenario }
+        foreach ($index in 1..$count) {
+            Invoke-MeasuredDownload -Scenario $scenario -Run ($before + $index)
         }
     }
 } finally {
@@ -525,9 +651,12 @@ $conditions = [pscustomobject]@{
     drive              = "$($drive.Name):"
     free_gib_before    = [Math]::Round($drive.Free / $gibibyte, 1)
     harness            = $plainKind
+    harness_folder     = (Split-Path -Parent $programs.Harness)
     harness_bytes      = (Get-Item -LiteralPath $programs.Harness).Length
     measurement_harness_bytes = $measurementBytes
     interface          = "loopback"
+    processors         = $(if ($Processors) { $Processors } else { "as the system decides" })
+    priority           = $Priority
     size_factor        = $Scale
     hold_milliseconds  = $HoldMilliseconds
     note               = "Other programs were running. No antivirus exclusion was added."
@@ -557,9 +686,9 @@ function Merge-Rows {
     return @()
 }
 
-$measuredAgain = { param($row) $Scenarios -contains $row.scenario }
+$measuredAgain = { param($row) (-not $Append) -and ($Scenarios -contains $row.scenario) }
 $allRuns = @(Merge-Rows -Path $runsFile -New $measured.ToArray() -Replaced $measuredAgain)
-$allCeiling = @(Merge-Rows -Path $ceilingFile -New $drained.ToArray() -Replaced { param($row) $Scenarios -contains "ceiling" })
+$allCeiling = @(Merge-Rows -Path $ceilingFile -New $drained.ToArray() -Replaced { param($row) (-not $Append) -and ($Scenarios -contains "ceiling") })
 $null = Merge-Rows -Path $progressFile -New $progressRows.ToArray() -Replaced $measuredAgain
 $allDecisions = @(Merge-Rows -Path $decisionsFile -New $decisionRows.ToArray() -Replaced $measuredAgain)
 
@@ -570,7 +699,7 @@ if (Test-Path -LiteralPath $summaryFile) {
         # Conditions of earlier sessions stay, except for scenarios that were measured again now.
         $earlier = @($previous.conditions | Where-Object {
                 $covered = @($_.scenarios -split ",\s*")
-                @($covered | Where-Object { $Scenarios -notcontains $_ }).Count -gt 0
+                $Append -or @($covered | Where-Object { $Scenarios -notcontains $_ }).Count -gt 0
             })
     }
 }
@@ -690,7 +819,13 @@ if ($wrong.Count -gt 0) {
     Write-Host "FAIL  $($wrong.Count) runs had a wrong hash or a request that was not a download"
     $missed = $true
 } elseif ($measured.Count -gt 0) {
-    Write-Host "ok    every file had the SHA-256 the server generated, and every request was a download"
+    $unwritten = @($measured | Where-Object { -not $_.written }).Count
+    if ($unwritten -lt $measured.Count) {
+        Write-Host "ok    every file had the SHA-256 the server generated, and every request was a download"
+    }
+    if ($unwritten -gt 0) {
+        Write-Host "ok    in the $unwritten runs that wrote nothing, every byte was counted and every part of the file was asked for exactly once"
+    }
 }
 # A server with several threads may count one connection too many at a moment (see above).
 $above = @($measured | Where-Object {

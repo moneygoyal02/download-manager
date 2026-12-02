@@ -43,7 +43,7 @@ fn main() -> ExitCode {
     }
     #[cfg(feature = "measurement")]
     eprintln!(
-        "dlm-engine: this is a build for measurements; it accepts `--trust-root`, `--hold-writes`, `--connections` and `--threads`"
+        "dlm-engine: this is a build for measurements; it accepts `--trust-root`, `--hold-writes`, `--writes none`, `--connections` and `--threads`"
     );
 
     let threads = match &command {

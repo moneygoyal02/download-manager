@@ -9,8 +9,9 @@
 //! dlm-engine inspect <url> [--events text|json]
 //! ```
 //!
-//! A build for measurements reads four more options of `download`, which a plain build refuses:
-//! `--trust-root <hex>`, `--hold-writes <ms>`, `--connections <n>` and `--threads <n>`.
+//! A build for measurements reads five more options of `download`, which a plain build refuses:
+//! `--trust-root <hex>`, `--hold-writes <ms>`, `--writes none`, `--connections <n>` and
+//! `--threads <n>`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -96,6 +97,10 @@ pub struct DownloadArguments {
     /// keep up with the network. Always `None` in a plain build, which has no option that
     /// could set it.
     pub hold_writes: Option<Duration>,
+    /// Nothing is written to the file: what arrives is checked, moved through the buffer pool
+    /// and let go, to measure what a download costs before the disk. Always `false` in a plain
+    /// build, which has no option that could set it.
+    pub keep_nothing: bool,
 }
 
 /// What the harness was asked to do.
@@ -309,6 +314,7 @@ fn parse_download(words: impl Iterator<Item = String>) -> Result<Command, UsageE
         threads: measured_count(&mut found, "threads")?,
         trust_roots: trust_roots(&mut found)?,
         hold_writes: hold_writes(&mut found)?,
+        keep_nothing: keep_nothing(&mut found)?,
     };
     found.nothing_left()?;
     Ok(Command::Download(Box::new(arguments)))
@@ -364,6 +370,29 @@ fn hold_writes(found: &mut Found) -> Result<Option<Duration>, UsageError> {
         Ok(None)
     } else {
         usage("`--hold-writes` exists only in a build for measurements; this is not one")
+    }
+}
+
+/// Whether `--writes none` was given: the download writes nothing. Only a measurement build
+/// has this option: it measures what a download costs before the disk.
+#[cfg(feature = "measurement")]
+fn keep_nothing(found: &mut Found) -> Result<bool, UsageError> {
+    match found.take("writes")?.as_deref() {
+        None => Ok(false),
+        Some("none") => Ok(true),
+        Some(other) => usage(format!(
+            "`--writes {other}`: the one word is none, for a download that writes nothing"
+        )),
+    }
+}
+
+/// A plain build writes what it downloads. The option does not exist.
+#[cfg(not(feature = "measurement"))]
+fn keep_nothing(found: &mut Found) -> Result<bool, UsageError> {
+    if found.take_all("writes").is_empty() {
+        Ok(false)
+    } else {
+        usage("`--writes` exists only in a build for measurements; this is not one")
     }
 }
 
@@ -442,6 +471,7 @@ mod tests {
                 threads: None,
                 trust_roots: Vec::new(),
                 hold_writes: None,
+                keep_nothing: false,
             }
         );
     }
@@ -597,6 +627,22 @@ mod tests {
     fn a_plain_build_cannot_be_told_to_hold_its_writes_back() {
         let message = mistake("download https://a.test/f --dir d --hold-writes 5");
         assert!(message.contains("only in a build for measurements"), "{message}");
+    }
+
+    #[cfg(not(feature = "measurement"))]
+    #[test]
+    fn a_plain_build_always_writes_what_it_downloads() {
+        let message = mistake("download https://a.test/f --dir d --writes none");
+        assert!(message.contains("only in a build for measurements"), "{message}");
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn a_measurement_build_can_be_told_to_write_nothing() {
+        assert!(download("download https://a.test/f --dir d --writes none").keep_nothing);
+        assert!(!download("download https://a.test/f --dir d").keep_nothing);
+        let message = mistake("download https://a.test/f --dir d --writes some");
+        assert!(message.contains("the one word is none"), "{message}");
     }
 
     #[cfg(not(feature = "measurement"))]

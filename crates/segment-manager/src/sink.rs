@@ -265,6 +265,8 @@ pub mod testing {
         /// How long a write beyond the end of the data takes, and where the data ends.
         filling: Option<Duration>,
         data_end: u64,
+        /// Every write is taken and none is kept.
+        keeps_nothing: bool,
     }
 
     impl Faulty {
@@ -279,7 +281,20 @@ pub mod testing {
                 fail_allocation: None,
                 filling: None,
                 data_end: 0,
+                keeps_nothing: false,
             }
+        }
+
+        /// Makes the sink take every write and keep none of it: nothing of the content reaches
+        /// the file. The file is still created and named as any other, and it is given its
+        /// length where the download asks for that before it writes, as one with several
+        /// connections does. For measuring what a download costs before the disk. Where the
+        /// disk is the slow side, a measurement of the whole is a measurement of the disk at
+        /// that moment.
+        #[must_use]
+        pub fn keeping_nothing(mut self) -> Self {
+            self.keeps_nothing = true;
+            self
         }
 
         /// Makes the sink say that it lies on a volume of this filesystem, which cannot hold a
@@ -351,6 +366,9 @@ pub mod testing {
                 std::thread::sleep(filling);
             }
             self.data_end = self.data_end.max(offset + data.len() as u64);
+            if self.keeps_nothing {
+                return Ok(());
+            }
             self.inner.write_at(offset, data)
         }
 

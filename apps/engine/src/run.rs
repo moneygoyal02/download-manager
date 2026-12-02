@@ -68,7 +68,11 @@ fn environment(arguments: &DownloadArguments) -> Environment {
     let environment = {
         let mut environment = environment;
         environment.hooks.roots.clone_from(&arguments.trust_roots);
-        environment.hooks.sink = arguments.hold_writes.map(download_engine::testing::held_back_by);
+        environment.hooks.sink = if arguments.keep_nothing {
+            Some(download_engine::testing::keeping_nothing())
+        } else {
+            arguments.hold_writes.map(download_engine::testing::held_back_by)
+        };
         // A measurement that reads the events wants every decision about connections, also
         // those that changed nothing.
         environment.hooks.narrate_decisions = arguments.events == EventFormat::Json;
@@ -734,6 +738,42 @@ mod tests {
         let (code, printed) = harness(&["download", &url, "--dir", directory, "--name", "untold.bin"]).await;
         assert_eq!(code, EXIT_COMPLETED, "{printed}");
         assert!(!printed.contains("controller"), "{printed}");
+        server.assert_downloads_only();
+    }
+
+    /// A build for measurements can leave the disk out: everything arrives and is counted, and
+    /// nothing of it is written.
+    #[cfg(feature = "measurement")]
+    #[tokio::test]
+    async fn a_measurement_build_can_download_without_writing() {
+        const MIB: u64 = 1024 * 1024;
+        let content = Content::new(315, 6 * MIB + 3);
+        let server = file_server(content);
+        let folder = scratch_dir();
+
+        let (code, printed) = harness(&[
+            "download",
+            &server.url("/unwritten.bin"),
+            "--dir",
+            folder.path().to_str().unwrap(),
+            "--writes",
+            "none",
+            "--events",
+            "none",
+        ])
+        .await;
+
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        let finished = last_object(&printed);
+        assert_eq!(finished["outcome"], "completed");
+        // Every byte arrived, was asked for once, and was counted.
+        assert_eq!(finished["bytes"], content.len());
+        assert_eq!(finished["integrity"], "size_verified");
+        assert!(server.content_coverage(content.len()).is_exact());
+        // The file has its name, and none of the content.
+        let path = folder.path().join("unwritten.bin");
+        assert_eq!(names_in(folder.path()), ["unwritten.bin"]);
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
         server.assert_downloads_only();
     }
 

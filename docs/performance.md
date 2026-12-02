@@ -32,7 +32,7 @@ These are budgets the design is built to stay within, in Balanced mode. They are
 |---|---|---|
 | Buffer pool | 16 MiB, hard cap | Fixed pool; see `download-engine.md` §8.1 |
 | SQLite page caches | 6 MiB | One writer and two readers at 2 MiB |
-| Connection state (TLS and HTTP) | To be measured | Up to 16 connections |
+| Connection state (TLS and HTTP) | About 0.12 MiB for each connection | Measured on Windows in Phase 4B with eight connections and the pool in full use: 0.82 MiB more than with one. It was 0.48 MiB for each before the buffer a connection is read into was given a size of 64 KiB (`roadmap.md`, D30). Up to 16 connections; sixteen were not measured |
 | In-memory download records | Active and queued downloads only | History stays in SQLite |
 | Media processing | None in the engine process | Child processes with their own limits |
 | Thumbnail generation | None in the engine process; one job at a time | Disk cache capped at 200 MiB |

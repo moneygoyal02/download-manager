@@ -215,6 +215,87 @@ async fn a_body_is_read_in_pieces_and_its_connection_is_used_again() {
     assert_eq!(server.requests().len(), 3);
 }
 
+/// What the HTTP library keeps of the bytes of a connection is limited to 64 KiB (docs/roadmap.md,
+/// D30), and that is also the most a body hands over in one piece. Left to itself the library
+/// lets its buffer grow to several times that on a fast connection, for every connection of a
+/// download, outside the engine's buffer pool.
+#[tokio::test]
+async fn a_body_hands_over_no_more_than_the_read_buffer_at_a_time() {
+    const LIMIT: usize = 64 * 1024;
+    const SIZE: u64 = 16_000_000;
+    let server = file_server(Content::new(4, SIZE));
+    let session = session();
+    let response = session
+        .send(&Request::get(url(&server.url("/file"))), Hop::First)
+        .await
+        .unwrap();
+    let mut body = response.into_body();
+
+    // The buffer has room for far more than the limit, so every read returns one piece as the
+    // library handed it over.
+    let mut buffer = vec![0_u8; 1024 * 1024];
+    let mut largest = 0;
+    let mut pieces = 0_u32;
+    let mut received = 0_u64;
+    loop {
+        // The first reads are slow ones: the server is far ahead, and more waits on the socket
+        // than any piece may hold.
+        if pieces < 12 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let count = body.read(&mut buffer).await.unwrap();
+        if count == 0 {
+            break;
+        }
+        largest = largest.max(count);
+        pieces += 1;
+        received += count as u64;
+    }
+
+    assert_eq!(received, SIZE);
+    assert!(largest <= LIMIT, "a piece of {largest} bytes");
+    // The pieces grew as far as they may: it is the limit that holds them, and not a server or
+    // a socket that had no more to give.
+    assert!(largest > LIMIT / 2, "the largest piece had {largest} bytes");
+}
+
+/// The head of an answer is read into the same buffer, so it has to fit into it, and the HTTP
+/// library takes a hundred header lines at most. A head beyond either is refused for good: it
+/// would be as large the next time.
+#[tokio::test]
+async fn an_answer_whose_head_does_not_fit_the_read_buffer_is_refused_for_good() {
+    let server = TestServer::start(|request| {
+        let reply = Reply::bytes(200, b"content".to_vec());
+        match request.path() {
+            "/large" => reply.with_header("X-Padding", &"p".repeat(70_000)),
+            // With `Content-Length`, a hundred and one lines.
+            "/many" => (0..100).fold(reply, |reply, number| {
+                reply.with_header(&format!("X-Line-{number}"), "p")
+            }),
+            _ => reply.with_header("X-Padding", &"p".repeat(60_000)),
+        }
+    });
+    let session = session();
+
+    let response = session
+        .send(&Request::get(url(&server.url("/small"))), Hop::First)
+        .await
+        .unwrap();
+    assert_eq!(response.head().status, 200);
+    let mut body = response.into_body();
+    assert_eq!(read_all(&mut body).await.unwrap(), b"content");
+
+    for path in ["/large", "/many"] {
+        let error = session
+            .send(&Request::get(url(&server.url(path))), Hop::First)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::HttpError, "{path}: {error}");
+        assert!(!error.transient, "{path}: {error}");
+        assert!(error.detail.contains("more than 64 KiB"), "{path}: {error}");
+    }
+}
+
 #[tokio::test]
 async fn a_body_that_is_given_up_takes_its_connection_with_it() {
     let server = file_server(Content::new(3, 8_000_000));

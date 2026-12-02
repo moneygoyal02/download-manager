@@ -109,6 +109,23 @@ pub(crate) fn transport_error(error: &(dyn Error + 'static), phase: Phase) -> Ne
             other => NetworkError::transient(ErrorCode::NetReset, format!("the connection failed ({other})")),
         };
     }
+    // The head of an answer has to fit into the buffer a connection is read into, and the HTTP
+    // library takes a hundred header lines at most. A head beyond either would be as large the
+    // next time, so nothing is tried again. The library says which of its parse errors this
+    // is only to a server, so its wording is what tells it apart here; should the wording
+    // change, such an answer is retried like any error that fits no class, and a test fails.
+    if let Some(http) = find::<hyper::Error>(error)
+        && http.is_parse()
+        && http.to_string().contains("too large")
+    {
+        return NetworkError::permanent(
+            ErrorCode::HttpError,
+            format!(
+                "the head of the server's answer is too large: more than {} KiB, or more than a hundred lines",
+                crate::wire::READ_BUFFER / 1024
+            ),
+        );
+    }
     let detail = match phase {
         Phase::BeforeHeaders => "the request failed before an answer arrived",
         Phase::Body => "the body ended before its declared length",

@@ -181,6 +181,14 @@ pub mod testing {
         Arc::new(move |sink| Box::new(segment_manager::testing::Faulty::around(sink).slowed_by(delay)))
     }
 
+    /// A wrapper that takes every write to the partial file and keeps none of it. The download
+    /// ends as any other does, with a file of its name that holds nothing of the content. The
+    /// harness uses it in its build for measurements, to measure what a download costs before
+    /// the disk: on a disk that is the slow side, the whole would measure the disk.
+    pub fn keeping_nothing() -> SinkWrapper {
+        Arc::new(|sink| Box::new(segment_manager::testing::Faulty::around(sink).keeping_nothing()))
+    }
+
     #[derive(Clone, Default)]
     pub struct Hooks {
         /// Certificate authorities to trust besides the system's and the built-in list.

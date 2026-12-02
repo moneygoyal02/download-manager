@@ -1,0 +1,567 @@
+{
+    "conditions":  [
+                       {
+                           "scenarios":  "net",
+                           "measured_at":  "2026-12-02T23:36:10",
+                           "minutes":  0.2,
+                           "system":  "Microsoft Windows 11 Pro Insider Preview 10.0.26340",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  136.7,
+                           "harness":  "dlm-engine 0.1.0",
+                           "harness_folder":  "C:\\download-manager\\target\\tmp\\compare\\phase-4a",
+                           "harness_bytes":  4229120,
+                           "measurement_harness_bytes":  4235776,
+                           "interface":  "loopback",
+                           "processors":  "0-7",
+                           "priority":  "AboveNormal",
+                           "size_factor":  1,
+                           "hold_milliseconds":  5,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
+                       },
+                       {
+                           "scenarios":  "net-tls",
+                           "measured_at":  "2026-12-02T23:36:45",
+                           "minutes":  0.2,
+                           "system":  "Microsoft Windows 11 Pro Insider Preview 10.0.26340",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  137.1,
+                           "harness":  "dlm-engine 0.1.0",
+                           "harness_folder":  "C:\\download-manager\\target\\tmp\\compare\\phase-4a",
+                           "harness_bytes":  4229120,
+                           "measurement_harness_bytes":  4235776,
+                           "interface":  "loopback",
+                           "processors":  "0-7",
+                           "priority":  "AboveNormal",
+                           "size_factor":  1,
+                           "hold_milliseconds":  5,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
+                       },
+                       {
+                           "scenarios":  "held",
+                           "measured_at":  "2026-12-02T23:38:14",
+                           "minutes":  0.1,
+                           "system":  "Microsoft Windows 11 Pro Insider Preview 10.0.26340",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  137.5,
+                           "harness":  "dlm-engine 0.1.0",
+                           "harness_folder":  "C:\\download-manager\\target\\tmp\\compare\\phase-4a",
+                           "harness_bytes":  4229120,
+                           "measurement_harness_bytes":  4235776,
+                           "interface":  "loopback",
+                           "processors":  "0-7",
+                           "priority":  "AboveNormal",
+                           "size_factor":  1,
+                           "hold_milliseconds":  5,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
+                       },
+                       {
+                           "scenarios":  "net",
+                           "measured_at":  "2026-12-02T23:38:58",
+                           "minutes":  0.1,
+                           "system":  "Microsoft Windows 11 Pro Insider Preview 10.0.26340",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  137.5,
+                           "harness":  "dlm-engine 0.1.0",
+                           "harness_folder":  "C:\\download-manager\\target\\tmp\\compare\\phase-4a",
+                           "harness_bytes":  4229120,
+                           "measurement_harness_bytes":  4235776,
+                           "interface":  "loopback",
+                           "processors":  "0-7",
+                           "priority":  "AboveNormal",
+                           "size_factor":  1,
+                           "hold_milliseconds":  5,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
+                       },
+                       {
+                           "scenarios":  "net-tls",
+                           "measured_at":  "2026-12-02T23:39:42",
+                           "minutes":  0.3,
+                           "system":  "Microsoft Windows 11 Pro Insider Preview 10.0.26340",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  137.5,
+                           "harness":  "dlm-engine 0.1.0",
+                           "harness_folder":  "C:\\download-manager\\target\\tmp\\compare\\phase-4a",
+                           "harness_bytes":  4229120,
+                           "measurement_harness_bytes":  4235776,
+                           "interface":  "loopback",
+                           "processors":  "0-7",
+                           "priority":  "AboveNormal",
+                           "size_factor":  1,
+                           "hold_milliseconds":  5,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
+                       },
+                       {
+                           "scenarios":  "held",
+                           "measured_at":  "2026-12-02T23:41:09",
+                           "minutes":  0.1,
+                           "system":  "Microsoft Windows 11 Pro Insider Preview 10.0.26340",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  137.5,
+                           "harness":  "dlm-engine 0.1.0",
+                           "harness_folder":  "C:\\download-manager\\target\\tmp\\compare\\phase-4a",
+                           "harness_bytes":  4229120,
+                           "measurement_harness_bytes":  4235776,
+                           "interface":  "loopback",
+                           "processors":  "0-7",
+                           "priority":  "AboveNormal",
+                           "size_factor":  1,
+                           "hold_milliseconds":  5,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
+                       },
+                       {
+                           "scenarios":  "net",
+                           "measured_at":  "2026-12-02T23:42:01",
+                           "minutes":  0.2,
+                           "system":  "Microsoft Windows 11 Pro Insider Preview 10.0.26340",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  137.5,
+                           "harness":  "dlm-engine 0.1.0",
+                           "harness_folder":  "C:\\download-manager\\target\\tmp\\compare\\phase-4a",
+                           "harness_bytes":  4229120,
+                           "measurement_harness_bytes":  4235776,
+                           "interface":  "loopback",
+                           "processors":  "0-7",
+                           "priority":  "AboveNormal",
+                           "size_factor":  1,
+                           "hold_milliseconds":  5,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
+                       },
+                       {
+                           "scenarios":  "net-tls",
+                           "measured_at":  "2026-12-02T23:42:44",
+                           "minutes":  0.2,
+                           "system":  "Microsoft Windows 11 Pro Insider Preview 10.0.26340",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  137.5,
+                           "harness":  "dlm-engine 0.1.0",
+                           "harness_folder":  "C:\\download-manager\\target\\tmp\\compare\\phase-4a",
+                           "harness_bytes":  4229120,
+                           "measurement_harness_bytes":  4235776,
+                           "interface":  "loopback",
+                           "processors":  "0-7",
+                           "priority":  "AboveNormal",
+                           "size_factor":  1,
+                           "hold_milliseconds":  5,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
+                       },
+                       {
+                           "scenarios":  "held",
+                           "measured_at":  "2026-12-02T23:43:57",
+                           "minutes":  0.1,
+                           "system":  "Microsoft Windows 11 Pro Insider Preview 10.0.26340",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  137.5,
+                           "harness":  "dlm-engine 0.1.0",
+                           "harness_folder":  "C:\\download-manager\\target\\tmp\\compare\\phase-4a",
+                           "harness_bytes":  4229120,
+                           "measurement_harness_bytes":  4235776,
+                           "interface":  "loopback",
+                           "processors":  "0-7",
+                           "priority":  "AboveNormal",
+                           "size_factor":  1,
+                           "hold_milliseconds":  5,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
+                       }
+                   ],
+    "summary":  {
+                    "held":  {
+                                 "bytes":  268435456,
+                                 "mode":  "",
+                                 "ceiling":  1,
+                                 "fixed_connections":  "",
+                                 "async_threads":  0,
+                                 "server_threads":  1,
+                                 "mebibytes_per_second":  {
+                                                              "runs":  3,
+                                                              "min":  152.7,
+                                                              "median":  155.3,
+                                                              "max":  158.3
+                                                          },
+                                 "seconds":  {
+                                                 "runs":  3,
+                                                 "min":  1.62,
+                                                 "median":  1.65,
+                                                 "max":  1.68
+                                             },
+                                 "cpu_seconds_per_gib":  {
+                                                             "runs":  3,
+                                                             "min":  1.688,
+                                                             "median":  1.688,
+                                                             "max":  1.812
+                                                         },
+                                 "cpu_user_seconds":  {
+                                                          "runs":  3,
+                                                          "min":  0.125,
+                                                          "median":  0.156,
+                                                          "max":  0.188
+                                                      },
+                                 "cpu_kernel_seconds":  {
+                                                            "runs":  3,
+                                                            "min":  0.234,
+                                                            "median":  0.266,
+                                                            "max":  0.328
+                                                        },
+                                 "server_cpu_seconds":  {
+                                                            "runs":  3,
+                                                            "min":  0.11,
+                                                            "median":  0.14,
+                                                            "max":  0.19
+                                                        },
+                                 "peak_private_mib":  {
+                                                          "runs":  3,
+                                                          "min":  20.21,
+                                                          "median":  20.24,
+                                                          "max":  20.27
+                                                      },
+                                 "peak_working_set_mib":  {
+                                                              "runs":  3,
+                                                              "min":  29,
+                                                              "median":  29.13,
+                                                              "max":  29.27
+                                                          },
+                                 "over_the_pool_mib":  {
+                                                           "runs":  3,
+                                                           "min":  4.21,
+                                                           "median":  4.24,
+                                                           "max":  4.27
+                                                       },
+                                 "threads_most":  8,
+                                 "written_over_size":  {
+                                                           "runs":  3,
+                                                           "min":  1,
+                                                           "median":  1,
+                                                           "max":  1
+                                                       },
+                                 "pool_mib":  16,
+                                 "pool_most_in_use":  {
+                                                          "runs":  3,
+                                                          "min":  16,
+                                                          "median":  16,
+                                                          "max":  16
+                                                      },
+                                 "requests":  {
+                                                  "runs":  3,
+                                                  "min":  54,
+                                                  "median":  57,
+                                                  "max":  58
+                                              },
+                                 "retries":  {
+                                                 "runs":  3,
+                                                 "min":  0,
+                                                 "median":  0,
+                                                 "max":  0
+                                             },
+                                 "most_connections":  {
+                                                          "runs":  3,
+                                                          "min":  0,
+                                                          "median":  0,
+                                                          "max":  0
+                                                      },
+                                 "connections_opened":  {
+                                                            "runs":  3,
+                                                            "min":  0,
+                                                            "median":  0,
+                                                            "max":  0
+                                                        },
+                                 "server_most_at_once":  {
+                                                             "runs":  3,
+                                                             "min":  1,
+                                                             "median":  1,
+                                                             "max":  1
+                                                         },
+                                 "server_connections":  {
+                                                            "runs":  3,
+                                                            "min":  1,
+                                                            "median":  1,
+                                                            "max":  1
+                                                        },
+                                 "every_hash_matches":  true,
+                                 "system_load_percent":  {
+                                                             "runs":  3,
+                                                             "min":  17.3,
+                                                             "median":  24.3,
+                                                             "max":  31.4
+                                                         }
+                             },
+                    "net":  {
+                                "bytes":  4294967296,
+                                "mode":  "",
+                                "ceiling":  1,
+                                "fixed_connections":  "",
+                                "async_threads":  0,
+                                "server_threads":  1,
+                                "mebibytes_per_second":  {
+                                                             "runs":  3,
+                                                             "min":  1151.2,
+                                                             "median":  1311.1,
+                                                             "max":  1436.2
+                                                         },
+                                "seconds":  {
+                                                "runs":  3,
+                                                "min":  2.85,
+                                                "median":  3.12,
+                                                "max":  3.56
+                                            },
+                                "cpu_seconds_per_gib":  {
+                                                            "runs":  3,
+                                                            "min":  0.312,
+                                                            "median":  0.379,
+                                                            "max":  0.422
+                                                        },
+                                "cpu_user_seconds":  {
+                                                         "runs":  3,
+                                                         "min":  0.359,
+                                                         "median":  0.484,
+                                                         "max":  0.625
+                                                     },
+                                "cpu_kernel_seconds":  {
+                                                           "runs":  3,
+                                                           "min":  0.891,
+                                                           "median":  0.891,
+                                                           "max":  1.203
+                                                       },
+                                "server_cpu_seconds":  {
+                                                           "runs":  3,
+                                                           "min":  2.39,
+                                                           "median":  2.58,
+                                                           "max":  3.33
+                                                       },
+                                "peak_private_mib":  {
+                                                         "runs":  3,
+                                                         "min":  6.14,
+                                                         "median":  6.18,
+                                                         "max":  6.27
+                                                     },
+                                "peak_working_set_mib":  {
+                                                             "runs":  3,
+                                                             "min":  15.31,
+                                                             "median":  15.31,
+                                                             "max":  15.45
+                                                         },
+                                "over_the_pool_mib":  {
+                                                          "runs":  3,
+                                                          "min":  -9.86,
+                                                          "median":  -9.82,
+                                                          "max":  -9.73
+                                                      },
+                                "threads_most":  7,
+                                "written_over_size":  {
+                                                          "runs":  3,
+                                                          "min":  0,
+                                                          "median":  0,
+                                                          "max":  0
+                                                      },
+                                "pool_mib":  16,
+                                "pool_most_in_use":  {
+                                                         "runs":  3,
+                                                         "min":  2,
+                                                         "median":  2,
+                                                         "max":  2
+                                                     },
+                                "requests":  {
+                                                 "runs":  3,
+                                                 "min":  165,
+                                                 "median":  174,
+                                                 "max":  179
+                                             },
+                                "retries":  {
+                                                "runs":  3,
+                                                "min":  0,
+                                                "median":  0,
+                                                "max":  0
+                                            },
+                                "most_connections":  {
+                                                         "runs":  3,
+                                                         "min":  0,
+                                                         "median":  0,
+                                                         "max":  0
+                                                     },
+                                "connections_opened":  {
+                                                           "runs":  3,
+                                                           "min":  0,
+                                                           "median":  0,
+                                                           "max":  0
+                                                       },
+                                "server_most_at_once":  {
+                                                            "runs":  3,
+                                                            "min":  1,
+                                                            "median":  1,
+                                                            "max":  1
+                                                        },
+                                "server_connections":  {
+                                                           "runs":  3,
+                                                           "min":  1,
+                                                           "median":  1,
+                                                           "max":  1
+                                                       },
+                                "every_hash_matches":  true,
+                                "system_load_percent":  {
+                                                            "runs":  3,
+                                                            "min":  29.4,
+                                                            "median":  34.9,
+                                                            "max":  40.4
+                                                        }
+                            },
+                    "net-tls":  {
+                                    "bytes":  4294967296,
+                                    "mode":  "",
+                                    "ceiling":  1,
+                                    "fixed_connections":  "",
+                                    "async_threads":  0,
+                                    "server_threads":  1,
+                                    "mebibytes_per_second":  {
+                                                                 "runs":  3,
+                                                                 "min":  474,
+                                                                 "median":  614.3,
+                                                                 "max":  841.2
+                                                             },
+                                    "seconds":  {
+                                                    "runs":  3,
+                                                    "min":  4.87,
+                                                    "median":  6.67,
+                                                    "max":  8.64
+                                                },
+                                    "cpu_seconds_per_gib":  {
+                                                                "runs":  3,
+                                                                "min":  0.875,
+                                                                "median":  1.203,
+                                                                "max":  1.582
+                                                            },
+                                    "cpu_user_seconds":  {
+                                                             "runs":  3,
+                                                             "min":  2.062,
+                                                             "median":  2.875,
+                                                             "max":  3.797
+                                                         },
+                                    "cpu_kernel_seconds":  {
+                                                               "runs":  3,
+                                                               "min":  1.438,
+                                                               "median":  1.938,
+                                                               "max":  2.531
+                                                           },
+                                    "server_cpu_seconds":  {
+                                                               "runs":  3,
+                                                               "min":  4.48,
+                                                               "median":  6.27,
+                                                               "max":  7.83
+                                                           },
+                                    "peak_private_mib":  {
+                                                             "runs":  3,
+                                                             "min":  7.03,
+                                                             "median":  7.3,
+                                                             "max":  7.45
+                                                         },
+                                    "peak_working_set_mib":  {
+                                                                 "runs":  3,
+                                                                 "min":  16.62,
+                                                                 "median":  17.13,
+                                                                 "max":  17.38
+                                                             },
+                                    "over_the_pool_mib":  {
+                                                              "runs":  3,
+                                                              "min":  -8.97,
+                                                              "median":  -8.7,
+                                                              "max":  -8.55
+                                                          },
+                                    "threads_most":  8,
+                                    "written_over_size":  {
+                                                              "runs":  3,
+                                                              "min":  0,
+                                                              "median":  0,
+                                                              "max":  0
+                                                          },
+                                    "pool_mib":  16,
+                                    "pool_most_in_use":  {
+                                                             "runs":  3,
+                                                             "min":  2,
+                                                             "median":  2,
+                                                             "max":  2
+                                                         },
+                                    "requests":  {
+                                                     "runs":  3,
+                                                     "min":  87,
+                                                     "median":  117,
+                                                     "max":  151
+                                                 },
+                                    "retries":  {
+                                                    "runs":  3,
+                                                    "min":  0,
+                                                    "median":  0,
+                                                    "max":  0
+                                                },
+                                    "most_connections":  {
+                                                             "runs":  3,
+                                                             "min":  0,
+                                                             "median":  0,
+                                                             "max":  0
+                                                         },
+                                    "connections_opened":  {
+                                                               "runs":  3,
+                                                               "min":  0,
+                                                               "median":  0,
+                                                               "max":  0
+                                                           },
+                                    "server_most_at_once":  {
+                                                                "runs":  3,
+                                                                "min":  1,
+                                                                "median":  1,
+                                                                "max":  1
+                                                            },
+                                    "server_connections":  {
+                                                               "runs":  3,
+                                                               "min":  1,
+                                                               "median":  1,
+                                                               "max":  1
+                                                           },
+                                    "every_hash_matches":  true,
+                                    "system_load_percent":  {
+                                                                "runs":  3,
+                                                                "min":  31.3,
+                                                                "median":  44.2,
+                                                                "max":  53.4
+                                                            }
+                                },
+                    "memory_target":  {
+                                          "limit_mib":  8,
+                                          "most_over_the_pool_mib":  4.27,
+                                          "most_over_the_pool_in":  "held, run 1",
+                                          "ceiling_met":  true
+                                      }
+                }
+}
