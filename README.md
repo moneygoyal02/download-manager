@@ -23,7 +23,7 @@ One thing on screen is not the application's own code. The window is drawn by th
 
 ## Status
 
-**Phase 4A, the first part of the download engine, is complete on Windows; the owner closed it on 2026-12-02 ([docs/reports/phase-4a.md](docs/reports/phase-4a.md)). Next is the plan of Phase 4B, more than one connection per download, which is written for the owner's approval before any of it is built.** Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phases 1 and 2 were approved on 2026-12-01.
+**Phase 4A, the first part of the download engine, is complete on Windows; the owner closed it on 2026-12-02 ([docs/reports/phase-4a.md](docs/reports/phase-4a.md)). The plan of Phase 4B, more than one connection per download, is written and waits for the owner's approval ([docs/phase-4b-plan.md](docs/phase-4b-plan.md)); none of it is built.** Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phases 1 and 2 were approved on 2026-12-01.
 
 What exists:
 
@@ -93,8 +93,9 @@ On Windows, seven scripts work on the built programs. None needs elevation. The 
 | Document | Contents |
 |---|---|
 | [docs/roadmap.md](docs/roadmap.md) | Environment inspection, decision record, implementation order, phases with exit criteria, Definition of Done tracker |
+| [docs/phase-4b-plan.md](docs/phase-4b-plan.md) | The next phase, for the owner's approval: several connections per download, the five decisions it needs, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
 | [docs/reports/phase-4a.md](docs/reports/phase-4a.md) | The Phase 4A report: what the engine does, where the build differs from the plan, tests and results, privacy checks, measurements, the two questions for the owner |
-| [docs/phase-4a-plan.md](docs/phase-4a-plan.md) | Phase 4A as approved, and its outcome: scope, the owner's decisions, dependencies and licences, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
+| [docs/phase-4a-plan.md](docs/phase-4a-plan.md) | Phase 4A as approved, its outcome and the owner's review: scope, the owner's decisions, dependencies and licences, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
 | [docs/phase-3-plan.md](docs/phase-3-plan.md) | Phase 3 as planned: owner conditions, installations, work breakdown, dependencies, tests, exit criteria, measurements, privacy checks, commitments, and what happened along the way |
 | [docs/reports/phase-3.md](docs/reports/phase-3.md) | The Phase 3 report: what was built, tests and results, measurements, known issues, remaining tasks |
 | [docs/feature-spec.md](docs/feature-spec.md) | Feature inventory, expected behaviour, challenges, platform differences, stated limits |
