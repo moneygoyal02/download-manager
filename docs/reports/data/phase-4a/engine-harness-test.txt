@@ -1,0 +1,29 @@
+ok    a download completes with exit code 0  (exit code 0)
+ok    the file has the SHA-256 of what the server generated
+ok    the final object names the outcome, the size and the integrity level
+ok    the harness connected to the test server and to nothing else  (127.0.0.1:61807)
+ok    the folder holds the finished file and nothing else
+ok    a matching checksum completes as hash_verified
+ok    redirects are followed
+ok    a checksum that does not match exits with 4  (exit code 4)
+ok    the file that failed its checksum is kept as a partial file, not under its name
+ok    a missing file exits with 1  (exit code 1)
+ok    a failed download leaves nothing behind
+ok    eleven redirects exit with 1 (redirect_limit)
+ok    a reset with no retries allowed exits with 1 (net_reset)
+ok    a file larger than --max-bytes exits with 1 (size_limit)
+ok    a destination that does not exist exits with 1 (path_invalid)
+ok    a request for credentials exits with 3  (exit code 3)
+ok    an existing file exits with 3 and is left as it was
+ok    with --on-conflict skip the same case exits with 0 and downloads nothing
+ok    with --on-conflict rename the file gets a numbered name
+ok    a wrong command line exits with 2 and prints the usage: no command  (exit code 2)
+ok    a wrong command line exits with 2 and prints the usage: no --dir  (exit code 2)
+ok    a wrong command line exits with 2 and prints the usage: an unknown option  (exit code 2)
+ok    a wrong command line exits with 2 and prints the usage: --trust-root in a plain build  (exit code 2)
+ok    --help prints the usage and exits with 0
+ok    --version names the program and no measurement build  (dlm-engine 0.1.0)
+ok    inspect reports the name and the size, and exits with 0
+ok    inspect of a missing file exits with 1
+ok    the server received nothing but GET and HEAD requests without a body  (requests: 43, connections: 14)
+harness test: passed (28 checks)

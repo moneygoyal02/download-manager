@@ -8,7 +8,7 @@
 //! ```text
 //! fault-server serve  [--size <bytes>] [--seed <n>] [--ranges honoured|without-total|ignored] [--tls]
 //! fault-server sha256 [--size <bytes>] [--seed <n>]
-//! fault-server drain  --address <ip:port> [--path <path>]
+//! fault-server drain  --address <ip:port> [--path <path>] [--authority-der-hex <hex>]
 //! ```
 //!
 //! `serve` prints one line of JSON that says where it listens, waits for a line on its standard
@@ -27,7 +27,7 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use test_support::sockets::RawClient;
+use test_support::sockets::{RawClient, RawTlsClient};
 use test_support::{
     Content, FileResource, Leaf, Ranges, Reply, Request, TestAuthority, TestServer, Then, TlsVersions, hex,
 };
@@ -162,39 +162,70 @@ fn sha256(words: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Reads a file from a running server through a plain socket and throws it away: how fast the
-/// server can send when its client does nothing with the bytes.
+/// Reads a file from a running server through a socket and throws it away: how fast the server
+/// can send when its client does nothing with the bytes. With `--authority-der-hex` the connection
+/// is made over TLS, trusting exactly the authority that was given.
 fn drain(words: &[String]) -> Result<(), String> {
     let address: SocketAddr = option(words, "--address")
         .ok_or("`--address <ip:port>` is required")?
         .parse()
         .map_err(|_| "`--address`: an address like 127.0.0.1:8080 is expected".to_owned())?;
     let path = option(words, "--path").unwrap_or("/file.bin");
+    let authority = match option(words, "--authority-der-hex") {
+        None => None,
+        Some(text) => {
+            Some(bytes_of_hex(text).ok_or("`--authority-der-hex`: hexadecimal digits are expected")?)
+        }
+    };
     let failed = |error: std::io::Error| format!("the server could not be read: {error}");
+    let request = format!("GET {path} HTTP/1.1\r\nHost: {address}\r\n\r\n");
 
     let started = Instant::now();
-    let mut client = RawClient::connect(address).map_err(failed)?;
-    client
-        .send(format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n").as_bytes())
-        .map_err(failed)?;
-    let head = client.read_head().map_err(failed)?;
-    // The server keeps the connection open after the body, so the body is read to the length
-    // its head declares and no further.
-    let length = head
-        .lines()
-        .find_map(|line| {
-            let (name, value) = line.split_once(':')?;
-            name.eq_ignore_ascii_case("content-length")
-                .then(|| value.trim().parse::<u64>().ok())?
-        })
-        .ok_or("the server did not say how long the file is")?;
-    let bytes = client.discard(length).map_err(failed)?;
+    let (head, bytes) = match authority {
+        None => {
+            let mut client = RawClient::connect(address).map_err(failed)?;
+            client.send(request.as_bytes()).map_err(failed)?;
+            let head = client.read_head().map_err(failed)?;
+            let length = declared_length(&head)?;
+            (head, client.discard(length).map_err(failed)?)
+        }
+        Some(authority) => {
+            let mut client = RawTlsClient::connect(address, "127.0.0.1", &[authority]).map_err(failed)?;
+            client.send(request.as_bytes()).map_err(failed)?;
+            let head = client.read_head().map_err(failed)?;
+            let length = declared_length(&head)?;
+            (head, client.discard(length).map_err(failed)?)
+        }
+    };
     let seconds = started.elapsed().as_secs_f64();
     say(&format!(
         "{{\"status\":\"{}\",\"bytes\":{bytes},\"seconds\":{seconds:.6}}}",
         head.lines().next().unwrap_or_default()
     ));
     Ok(())
+}
+
+/// The length a response head declares. The server keeps the connection open after the body, so the
+/// body is read to that length and no further.
+fn declared_length(head: &str) -> Result<u64, String> {
+    head.lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<u64>().ok())?
+        })
+        .ok_or_else(|| "the server did not say how long the file is".to_owned())
+}
+
+fn bytes_of_hex(text: &str) -> Option<Vec<u8>> {
+    let text = text.trim();
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|start| u8::from_str_radix(&text[start..start + 2], 16).ok())
+        .collect()
 }
 
 fn say(line: &str) {

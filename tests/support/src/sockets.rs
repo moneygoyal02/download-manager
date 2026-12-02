@@ -365,4 +365,24 @@ impl RawTlsClient {
         self.stream.read_exact(&mut bytes)?;
         Ok(bytes)
     }
+
+    /// Reads and discards until the peer closes or `limit` bytes have arrived, and returns how many
+    /// bytes that was.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails.
+    pub fn discard(&mut self, limit: u64) -> io::Result<u64> {
+        let mut buffer = vec![0_u8; 1024 * 1024];
+        let mut total = 0_u64;
+        while total < limit {
+            let wanted = (limit - total).min(buffer.len() as u64) as usize;
+            let count = self.stream.read(&mut buffer[..wanted])?;
+            if count == 0 {
+                break;
+            }
+            total += count as u64;
+        }
+        Ok(total)
+    }
 }

@@ -19,7 +19,8 @@
 
     The scenarios (docs/performance.md, section 4; docs/phase-4a-plan.md, section 9):
 
-      ceiling  the server read by a client that throws everything away: how fast the server can send
+      ceiling  the server read by a client that throws everything away, over plain HTTP and over
+               TLS: how fast the server can send
       plain    S2 with one connection: plain HTTP
       tls      S2 with one connection: HTTPS, with a build of the harness for measurements, which can
                be told to trust the certificate authority of the test server for one run
@@ -251,25 +252,39 @@ function Invoke-MeasuredDownload {
 $ceiling = New-Object System.Collections.Generic.List[object]
 
 function Invoke-CeilingRun {
-    param([Parameter(Mandatory)][int]$Run, [Parameter(Mandatory)][long]$Bytes)
-    $server = Start-FaultServer -Path $programs.Server -Arguments @("--size", "$Bytes", "--seed", "$(2000 + $Run)")
+    param([Parameter(Mandatory)][int]$Run, [Parameter(Mandatory)][long]$Bytes, [switch]$Tls)
+    $serverArguments = @("--size", "$Bytes", "--seed", "$(2000 + $Run)")
+    if ($Tls) {
+        $serverArguments += "--tls"
+    }
+    $server = Start-FaultServer -Path $programs.Server -Arguments $serverArguments
     try {
+        $drainArguments = @("drain", "--address", $server.Info.address)
+        if ($Tls) {
+            $drainArguments += @("--authority-der-hex", $server.Info.authority_der_hex)
+        }
         $serverBefore = $server.Process.TotalProcessorTime.TotalSeconds
-        $drain = Invoke-Harness -Path $programs.Server -Arguments @("drain", "--address", $server.Info.address)
+        $drain = Invoke-Harness -Path $programs.Server -Arguments $drainArguments
         $server.Process.Refresh()
         $serverSeconds = $server.Process.TotalProcessorTime.TotalSeconds - $serverBefore
         if ($drain.ExitCode -ne 0 -or $null -eq $drain.Last -or $drain.Last.bytes -ne $Bytes) {
             throw "The server could not be read to its end: $($drain.Output) $($drain.Errors)"
         }
+        $kind = "plain"
+        if ($Tls) {
+            $kind = "tls"
+        }
         $row = [pscustomobject]@{
+            connection           = $kind
             run                  = $Run
             bytes                = $Bytes
             seconds              = $drain.Last.seconds
+            client_cpu_seconds   = [Math]::Round($drain.Process.TotalProcessorTime.TotalSeconds, 3)
             mebibytes_per_second = [Math]::Round(($Bytes / $mebibyte) / $drain.Last.seconds, 1)
             server_cpu_seconds   = [Math]::Round($serverSeconds, 3)
         }
         $ceiling.Add($row)
-        Write-Host ("ceiling  run {0}: {1,8:N1} MiB/s" -f $Run, $row.mebibytes_per_second)
+        Write-Host ("ceiling  {0,-5} run {1}: {2,8:N1} MiB/s" -f $kind, $Run, $row.mebibytes_per_second)
     } finally {
         $null = Stop-FaultServer $server
     }
@@ -282,6 +297,9 @@ try {
     if ($Scenarios -contains "ceiling") {
         foreach ($run in 1..$CeilingRuns) {
             Invoke-CeilingRun -Run $run -Bytes ($PlainMebibytes * $mebibyte)
+        }
+        foreach ($run in 1..$CeilingRuns) {
+            Invoke-CeilingRun -Run $run -Bytes ($PlainMebibytes * $mebibyte) -Tls
         }
     }
     if ($Scenarios -contains "small") {
@@ -315,10 +333,11 @@ $processor = Get-CimInstance -ClassName Win32_Processor | Select-Object -First 1
 $battery = Get-CimInstance -ClassName Win32_Battery -ErrorAction SilentlyContinue | Select-Object -First 1
 $onMains = $null
 if ($null -ne $battery) {
-    # 2 means that the battery is being charged from the mains or is full on them.
+    # These states mean that the machine runs from the mains, charging or full.
     $onMains = @(2, 3, 6, 7, 8, 9) -contains [int]$battery.BatteryStatus
 }
 $conditions = [pscustomobject]@{
+    scenarios          = ($Scenarios -join ", ")
     measured_at        = $started.ToString("s")
     minutes            = [Math]::Round(((Get-Date) - $started).TotalMinutes, 1)
     system             = "$($system.Caption) $($system.Version)"
@@ -334,51 +353,94 @@ $conditions = [pscustomobject]@{
     note               = "Other programs were running. No antivirus exclusion was added."
 }
 
+# A scenario that was measured again replaces its earlier rows. The rows of the others stay, so
+# that one scenario can be repeated without writing the files of all of them once more.
+$runsFile = Join-Path $OutputFolder "engine-runs.csv"
+$ceilingFile = Join-Path $OutputFolder "engine-server-ceiling.csv"
+$summaryFile = Join-Path $OutputFolder "engine-summary.json"
+
+function Merge-Rows {
+    param([Parameter(Mandatory)][string]$Path, [object[]]$New, [Parameter(Mandatory)][scriptblock]$Replaced)
+    $kept = @()
+    if (Test-Path -LiteralPath $Path) {
+        $kept = @(Import-Csv -LiteralPath $Path | Where-Object { -not (& $Replaced $_) })
+    }
+    $all = @($kept) + @($New)
+    if ($all.Count -gt 0) {
+        $all | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding ASCII
+    }
+    if (Test-Path -LiteralPath $Path) {
+        return @(Import-Csv -LiteralPath $Path)
+    }
+    return @()
+}
+
+$allRuns = @(Merge-Rows -Path $runsFile -New $runs.ToArray() -Replaced { param($row) $Scenarios -contains $row.scenario })
+$allCeiling = @(Merge-Rows -Path $ceilingFile -New $ceiling.ToArray() -Replaced { param($row) $Scenarios -contains "ceiling" })
+
+$earlier = @()
+if (Test-Path -LiteralPath $summaryFile) {
+    $previous = Get-Content -LiteralPath $summaryFile -Raw | ConvertFrom-Json
+    if ($null -ne $previous.PSObject.Properties["conditions"]) {
+        # Conditions of earlier sessions stay, except for scenarios that were measured again now.
+        $earlier = @($previous.conditions | Where-Object {
+                $covered = @($_.scenarios -split ",\s*")
+                @($covered | Where-Object { $Scenarios -notcontains $_ }).Count -gt 0
+            })
+    }
+}
+
 $summary = [ordered]@{}
 foreach ($scenario in @("small", "plain", "tls", "large")) {
-    $rows = @($runs | Where-Object { $_.scenario -eq $scenario })
+    $rows = @($allRuns | Where-Object { $_.scenario -eq $scenario })
     if ($rows.Count -eq 0) {
         continue
     }
     $summary[$scenario] = [pscustomobject]@{
-        bytes                 = $rows[0].bytes
+        bytes                 = [long]$rows[0].bytes
         mebibytes_per_second  = Get-Spread @($rows | ForEach-Object { [double]$_.mebibytes_per_second })
         cpu_seconds_per_gib   = Get-Spread @($rows | ForEach-Object { [double]$_.cpu_seconds_per_gib }) 3
+        cpu_user_seconds      = Get-Spread @($rows | ForEach-Object { [double]$_.cpu_user_seconds }) 3
+        cpu_kernel_seconds    = Get-Spread @($rows | ForEach-Object { [double]$_.cpu_kernel_seconds }) 3
         server_cpu_seconds    = Get-Spread @($rows | ForEach-Object { [double]$_.server_cpu_seconds }) 2
         peak_private_mib      = Get-Spread @($rows | ForEach-Object { [double]$_.peak_private_mib }) 2
         peak_working_set_mib  = Get-Spread @($rows | ForEach-Object { [double]$_.peak_working_set_mib }) 2
-        threads_most          = ($rows | Measure-Object -Property threads_most -Maximum).Maximum
+        threads_most          = [int](($rows | ForEach-Object { [int]$_.threads_most } | Measure-Object -Maximum).Maximum)
         written_over_size     = Get-Spread @($rows | ForEach-Object { [double]$_.written_over_size }) 5
-        connections           = @($rows | ForEach-Object { $_.connections } | Sort-Object -Unique)
-        every_hash_matches    = @($rows | Where-Object { -not $_.sha256_matches }).Count -eq 0
+        pool_most_in_use      = Get-Spread @($rows | ForEach-Object { [double]$_.pool_most_in_use }) 0
+        requests              = Get-Spread @($rows | ForEach-Object { [double]$_.requests }) 0
+        connections           = @($rows | ForEach-Object { [int]$_.connections } | Sort-Object -Unique)
+        every_hash_matches    = @($rows | Where-Object { "$($_.sha256_matches)" -ne "True" }).Count -eq 0
         system_load_percent   = Get-Spread @($rows | ForEach-Object { [double]$_.system_load_percent })
     }
 }
-if ($ceiling.Count -gt 0) {
-    $summary["ceiling"] = [pscustomobject]@{
-        bytes                = $ceiling[0].bytes
-        mebibytes_per_second = Get-Spread @($ceiling | ForEach-Object { [double]$_.mebibytes_per_second })
-        server_cpu_seconds   = Get-Spread @($ceiling | ForEach-Object { [double]$_.server_cpu_seconds }) 2
+foreach ($kind in @("plain", "tls")) {
+    $rows = @($allCeiling | Where-Object { $_.connection -eq $kind })
+    if ($rows.Count -eq 0) {
+        continue
+    }
+    $summary["ceiling_$kind"] = [pscustomobject]@{
+        bytes                = [long]$rows[0].bytes
+        mebibytes_per_second = Get-Spread @($rows | ForEach-Object { [double]$_.mebibytes_per_second })
+        server_cpu_seconds   = Get-Spread @($rows | ForEach-Object { [double]$_.server_cpu_seconds }) 2
+        client_cpu_seconds   = Get-Spread @($rows | ForEach-Object { [double]$_.client_cpu_seconds }) 2
     }
 }
-# The memory target: the peak private memory does not depend on the size of the file.
+# The memory target of docs/performance.md, exactly as it is written there: the peak private memory
+# of a small and of a large transfer differ by less than 8 MiB.
 if ($summary.Contains("small") -and $summary.Contains("large")) {
     $difference = [Math]::Abs($summary["large"].peak_private_mib.median - $summary["small"].peak_private_mib.median)
     $summary["memory_target"] = [pscustomobject]@{
-        small_file_mib     = $summary["small"].bytes / $mebibyte
-        large_file_mib     = $summary["large"].bytes / $mebibyte
-        difference_mib     = [Math]::Round($difference, 2)
-        limit_mib          = 8
-        met                = $difference -lt 8
+        small_file_mib = $summary["small"].bytes / $mebibyte
+        large_file_mib = $summary["large"].bytes / $mebibyte
+        difference_mib = [Math]::Round($difference, 2)
+        limit_mib      = 8
+        met            = $difference -lt 8
     }
 }
 
-$runs | Export-Csv -LiteralPath (Join-Path $OutputFolder "engine-runs.csv") -NoTypeInformation -Encoding ASCII
-if ($ceiling.Count -gt 0) {
-    $ceiling | Export-Csv -LiteralPath (Join-Path $OutputFolder "engine-server-ceiling.csv") -NoTypeInformation -Encoding ASCII
-}
-[pscustomobject]@{ conditions = $conditions; summary = [pscustomobject]$summary } |
-    ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $OutputFolder "engine-summary.json") -Encoding ASCII
+[pscustomobject]@{ conditions = @($earlier) + @($conditions); summary = [pscustomobject]$summary } |
+    ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $summaryFile -Encoding ASCII
 
 Write-Host ""
 Write-Host "Results: $OutputFolder"
@@ -387,9 +449,16 @@ if ($failed.Count -gt 0) {
     Write-Host "FAIL  $($failed.Count) runs had a wrong hash, more than one connection, or a request that was not a download"
     exit 1
 }
-if ($summary.Contains("memory_target") -and -not $summary["memory_target"].met) {
-    Write-Host "FAIL  the peak private memory differs by $($summary['memory_target'].difference_mib) MiB between the small and the large file"
-    exit 1
+if ($runs.Count -gt 0) {
+    Write-Host "ok    every file had the SHA-256 the server generated, over one connection each"
 }
-Write-Host "ok    every file had the SHA-256 the server generated, over one connection each"
+if ($summary.Contains("memory_target")) {
+    $target = $summary["memory_target"]
+    if ($target.met) {
+        Write-Host "ok    the peak private memory of the small and the large file differs by $($target.difference_mib) MiB"
+    } else {
+        Write-Host "FAIL  the peak private memory of the small and the large file differs by $($target.difference_mib) MiB; the target is less than $($target.limit_mib) MiB"
+        exit 1
+    }
+}
 exit 0
