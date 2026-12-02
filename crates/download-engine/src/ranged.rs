@@ -1,0 +1,1254 @@
+//! A ranged transfer: one file over one connection or over several
+//! (docs/download-engine.md, sections 5 to 7, 10 and 15).
+//!
+//! The first answer of a download has shown that the server honours ranges. From here on the
+//! file is fetched in spans. Every connection is a worker with a task of its own: it asks for a
+//! span, checks the answer as section 7 demands before a byte of it is written, moves the body
+//! into the file, and asks for the next. What the workers of one download share is in
+//! [`Transfer`]: which part of the file each of them fetches, the address the file comes from,
+//! and what is known of the file.
+//!
+//! With one connection this is the transfer of Phase 4A. With several, three things are new:
+//!
+//! - A worker that needs work takes a segment nobody is fetching, or the upper half of the
+//!   largest part nobody has asked for (section 6.2). What a worker has asked for stays its own.
+//! - A worker whose connection fails gives its segment up before it waits, so that a connection
+//!   that keeps failing never stands in the way of the file.
+//! - What concerns the whole download ends every worker: a file that changed, a disk that is
+//!   full, the user's stop. A worker is never cut off: it is told, and it hands the bytes it
+//!   holds to the writer before it goes.
+
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use ipc_protocol::{AttentionKind, ErrorCode, IdentityStrength, IntegrityLevel};
+use network_manager::headers::{ContentCoding, ContentRange, EntityTag, Validators};
+use network_manager::{
+    Accepted, ByteRange, CheckedUrl, Expectation, Hop, Line, NetworkError, Origin, Request, Response,
+    ResponseHead, Violation, check_partial, compare_validators, fetch_on, status_error,
+};
+use segment_manager::{PoolShare, SegmentId, SegmentMap, Span, WorkerId, Writer, next_span};
+use tokio::sync::watch;
+
+use crate::board::Board;
+use crate::clock::Clock;
+use crate::config::EngineConfig;
+use crate::coordinator::{Halt, Net, Stop, StopSignal};
+use crate::pump::{BodyEnd, Pump};
+use crate::rate::RateMeter;
+use crate::types::Failure;
+
+/// How often in a row a server may answer a range request in a way that cannot be used before
+/// the connection stops asking the same thing.
+const RANGE_RETRIES: u32 = 2;
+
+/// The worker on the connection the download began with.
+pub(crate) const FIRST_WORKER: WorkerId = WorkerId(0);
+
+/// The first answer of a ranged transfer: the answer to the probe, of which nothing has been
+/// read yet.
+pub(crate) struct First {
+    pub(crate) response: Response,
+    pub(crate) accepted: Accepted,
+    /// The request as it was answered: the address the redirects ended at, with the credentials
+    /// that were still attached there and, if a server asked for it, the referrer.
+    pub(crate) request: Request,
+    /// How that address was reached. Every request to it is judged by the same rule.
+    pub(crate) hop: Hop,
+}
+
+/// What has arrived of the file, and who fetches what.
+pub(crate) enum Ledger {
+    /// A file of known size: its segments.
+    Map(SegmentMap),
+    /// A file whose size no answer has stated yet: one connection fetches it from a cursor
+    /// until the server says that it has ended.
+    Open {
+        cursor: u64,
+        total: Option<u64>,
+        complete: bool,
+    },
+}
+
+impl Ledger {
+    /// Bytes handed to the writer in this generation.
+    pub(crate) const fn received(&self) -> u64 {
+        match self {
+            Self::Map(map) => map.received(),
+            Self::Open { cursor, .. } => *cursor,
+        }
+    }
+
+    pub(crate) const fn total(&self) -> Option<u64> {
+        match self {
+            Self::Map(map) => Some(map.total()),
+            Self::Open { total, .. } => *total,
+        }
+    }
+
+    pub(crate) const fn is_complete(&self) -> bool {
+        match self {
+            Self::Map(map) => map.is_complete(),
+            Self::Open { complete, .. } => *complete,
+        }
+    }
+}
+
+/// Where the file is fetched from and what is known of it: the same for every connection.
+struct Address {
+    target: Request,
+    hop: Hop,
+    /// How often the address has been renewed. A connection that finds the address refused
+    /// compares this with what it was when it asked.
+    version: u64,
+    validators: Validators,
+    /// The mirror exception of section 7: the entity tag differs from answer to answer while
+    /// size and date agree, and is not compared any more.
+    tag_ignored: bool,
+    /// The content coding the first answer was labelled with. Every later answer must carry the
+    /// same label.
+    coding: ContentCoding,
+    /// The redirects have been walked again since the last byte arrived from the address they
+    /// led to.
+    rewalked: bool,
+    final_url: String,
+    identity: IdentityStrength,
+    /// What the end of the transfer showed, where it was a connection that learned it.
+    integrity: IntegrityLevel,
+}
+
+impl Address {
+    /// The entity tag to send in `If-Range`: a strong one, unless it has been set aside.
+    fn conditional_tag(&self) -> Option<EntityTag> {
+        if self.tag_ignored {
+            return None;
+        }
+        self.validators.conditional_tag().cloned()
+    }
+
+    /// The validators later answers are compared with.
+    fn recorded_validators(&self) -> Validators {
+        if self.tag_ignored {
+            Validators {
+                entity_tag: None,
+                last_modified: self.validators.last_modified.clone(),
+            }
+        } else {
+            self.validators.clone()
+        }
+    }
+}
+
+/// What the ranged transfer left behind for the coordinator.
+pub(crate) struct Settled {
+    pub(crate) received: u64,
+    pub(crate) total: Option<u64>,
+    pub(crate) complete: bool,
+    pub(crate) identity: IdentityStrength,
+    pub(crate) integrity: IntegrityLevel,
+    pub(crate) final_url: String,
+    pub(crate) retries: u32,
+}
+
+/// What the workers of one download share.
+pub(crate) struct Transfer {
+    config: EngineConfig,
+    clock: Arc<dyn Clock>,
+    net: Arc<Net>,
+    board: Arc<Board>,
+    pool: PoolShare,
+    writer: Arc<Writer>,
+    /// The writer's generation: every block carries it. It moves on when the download falls back
+    /// to one connection, and no worker runs while it does.
+    fence: AtomicU64,
+    size_cap: Option<u64>,
+    /// A server refused a request without the referrer: it goes with every request.
+    referrer_wanted: bool,
+    ledger: Mutex<Ledger>,
+    address: Mutex<Address>,
+    /// Held by the connection that walks the redirects again, so that one walk serves all.
+    walk: tokio::sync::Mutex<()>,
+    retries: AtomicU32,
+    /// The workers that have not ended.
+    live: AtomicUsize,
+    /// How many connections the download should have.
+    target: AtomicUsize,
+    user_stop: watch::Receiver<bool>,
+    /// Raised by the coordinator when every worker has to end.
+    wind_down: watch::Sender<bool>,
+}
+
+/// Everything a transfer is made of.
+pub(crate) struct Parts {
+    pub(crate) config: EngineConfig,
+    pub(crate) clock: Arc<dyn Clock>,
+    pub(crate) net: Arc<Net>,
+    pub(crate) board: Arc<Board>,
+    pub(crate) pool: PoolShare,
+    pub(crate) writer: Arc<Writer>,
+    pub(crate) fence: u64,
+    pub(crate) size_cap: Option<u64>,
+    pub(crate) referrer_wanted: bool,
+    pub(crate) user_stop: watch::Receiver<bool>,
+    pub(crate) identity: IdentityStrength,
+    pub(crate) target: usize,
+}
+
+impl Transfer {
+    /// The transfer that begins with `first`: a file of `total` bytes, if the answer stated its
+    /// size, of which nothing has arrived.
+    pub(crate) fn new(parts: Parts, first: &First, head: &ResponseHead) -> Self {
+        let ledger = match first.accepted.total {
+            Some(total) => Ledger::Map(SegmentMap::new(total, parts.fence)),
+            None => Ledger::Open {
+                cursor: 0,
+                total: None,
+                complete: false,
+            },
+        };
+        let (wind_down, _) = watch::channel(false);
+        Self {
+            config: parts.config,
+            clock: parts.clock,
+            net: parts.net,
+            board: parts.board,
+            pool: parts.pool,
+            writer: parts.writer,
+            fence: AtomicU64::new(parts.fence),
+            size_cap: parts.size_cap,
+            referrer_wanted: parts.referrer_wanted,
+            ledger: Mutex::new(ledger),
+            address: Mutex::new(Address {
+                target: first.request.clone(),
+                hop: first.hop,
+                version: 0,
+                validators: head.validators.clone(),
+                tag_ignored: false,
+                coding: head.coding.clone(),
+                rewalked: false,
+                final_url: head.url.redacted(),
+                identity: parts.identity,
+                integrity: IntegrityLevel::Pending,
+            }),
+            walk: tokio::sync::Mutex::new(()),
+            retries: AtomicU32::new(0),
+            live: AtomicUsize::new(0),
+            target: AtomicUsize::new(parts.target.max(1)),
+            user_stop: parts.user_stop,
+            wind_down,
+        }
+    }
+
+    fn ledger(&self) -> MutexGuard<'_, Ledger> {
+        self.ledger.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn address(&self) -> MutexGuard<'_, Address> {
+        self.address.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The host the file comes from at this moment.
+    pub(crate) fn origin(&self) -> Origin {
+        self.address().target.url().origin()
+    }
+
+    /// How many workers have not ended.
+    pub(crate) fn live(&self) -> usize {
+        self.live.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn target(&self) -> usize {
+        self.target.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn set_target(&self, target: usize) {
+        self.target.store(target.max(1), Ordering::Release);
+    }
+
+    /// Tells every worker to end. Each hands the bytes it holds to the writer first.
+    pub(crate) fn wind_down(&self) {
+        self.wind_down.send_replace(true);
+    }
+
+    pub(crate) fn is_winding_down(&self) -> bool {
+        *self.wind_down.borrow()
+    }
+
+    /// Whether a write far into the file has taken as long as filling the file up to there.
+    pub(crate) fn wrote_slowly_beyond_the_end(&self) -> bool {
+        self.writer.wrote_slowly_beyond_the_end()
+    }
+
+    /// Whether the file has a size and a part of it that a further connection could fetch.
+    pub(crate) fn has_work_for_another(&self) -> bool {
+        match &*self.ledger() {
+            Ledger::Map(map) => map.has_work_for_another(self.config.smallest_segment),
+            Ledger::Open { .. } => false,
+        }
+    }
+
+    /// The size of the file, where an answer has stated it.
+    pub(crate) fn total(&self) -> Option<u64> {
+        self.ledger().total()
+    }
+
+    /// Gives a new worker its work: a segment nobody is fetching, or the upper half of the
+    /// largest part nobody has asked for. `None` if there is nothing for one more connection.
+    pub(crate) fn work_for(&self, worker: WorkerId) -> Option<SegmentId> {
+        match &mut *self.ledger() {
+            Ledger::Map(map) => map.next_work(worker, self.config.smallest_segment).ok().flatten(),
+            Ledger::Open { .. } => None,
+        }
+    }
+
+    /// Goes on over one connection, in order: everything but what has arrived without a gap
+    /// from the start of the file is given up. Returns how many bytes are kept. To be called
+    /// when no worker runs.
+    pub(crate) fn collapse(&self, fence: u64) -> Result<u64, Failure> {
+        let kept = match &mut *self.ledger() {
+            Ledger::Map(map) => map.collapse(fence).map_err(|error| internal(&error))?,
+            Ledger::Open { cursor, .. } => *cursor,
+        };
+        self.fence.store(fence, Ordering::Release);
+        self.wind_down.send_replace(false);
+        Ok(kept)
+    }
+
+    /// Whether the map, if the file has one, is as its rules say and covers the file once.
+    pub(crate) fn covers_the_file(&self) -> Result<(), String> {
+        match &mut *self.ledger() {
+            Ledger::Map(map) => {
+                map.check()?;
+                map.coalesce();
+                let whole = match map.segments() {
+                    [] => map.total() == 0,
+                    [only] => only.first == 0 && only.last + 1 == map.total() && only.is_complete(),
+                    _ => false,
+                };
+                if whole {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "{} segments are left of a file of {} bytes",
+                        map.segments().len(),
+                        map.total()
+                    ))
+                }
+            }
+            Ledger::Open { .. } => Ok(()),
+        }
+    }
+
+    /// What the transfer has come to.
+    pub(crate) fn settled(&self) -> Settled {
+        let (received, total, complete) = {
+            let ledger = self.ledger();
+            (ledger.received(), ledger.total(), ledger.is_complete())
+        };
+        let address = self.address();
+        Settled {
+            received,
+            total,
+            complete,
+            identity: address.identity,
+            integrity: if complete && address.integrity == IntegrityLevel::Pending {
+                // Every byte up to the size the server declared has arrived.
+                IntegrityLevel::SizeVerified
+            } else {
+                address.integrity
+            },
+            final_url: address.final_url.clone(),
+            retries: self.retries.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Starts a worker. The first one takes the answer to the probe; every other one gets a line
+    /// of its own and the segment that [`Transfer::work_for`] gave it.
+    pub(crate) fn worker(
+        self: &Arc<Self>,
+        id: WorkerId,
+        segment: Option<SegmentId>,
+        failures_in_a_row: u32,
+    ) -> Worker {
+        self.live.fetch_add(1, Ordering::AcqRel);
+        let wire = if id == FIRST_WORKER {
+            Wire::Own(Arc::clone(&self.net))
+        } else {
+            Wire::Further(self.net.session.line())
+        };
+        Worker {
+            id,
+            wire,
+            stop: StopSignal::for_worker(self.user_stop.clone(), self.wind_down.subscribe()),
+            meter: RateMeter::new(Instant::now()),
+            segment,
+            failures_in_a_row,
+            progressed: false,
+            range_faults: 0,
+            proven: false,
+            counted: true,
+            transfer: Arc::clone(self),
+        }
+    }
+
+    /// The referrer to attach to a request that starts at the original address.
+    fn referrer(&self) -> Option<CheckedUrl> {
+        if self.referrer_wanted {
+            self.net.referrer.clone()
+        } else {
+            None
+        }
+    }
+
+    /// Applies the mirror exception of section 7, unless it has been applied before.
+    fn set_tag_aside(&self) {
+        {
+            let mut address = self.address();
+            if address.tag_ignored {
+                return;
+            }
+            address.tag_ignored = true;
+            address.identity = IdentityStrength::Weak;
+        }
+        self.board.note(
+            "the entity tag differs between answers while size and date agree; it is no longer compared",
+        );
+    }
+
+    /// How many connections this download may have at this moment: what it aims at, within what
+    /// the engine and the host allow it.
+    fn allowed(&self) -> usize {
+        let entitled = self
+            .net
+            .session
+            .slot()
+            .entitlement(&self.origin(), Instant::now());
+        self.target().min(entitled).max(1)
+    }
+
+    /// Whether a worker that has finished a span should end because the download has more
+    /// connections than it may have. Of several that ask at once, only as many are told to go
+    /// as are too many; whoever is told is no longer counted.
+    fn gives_one_up(&self) -> bool {
+        let allowed = self.allowed();
+        let mut live = self.live.load(Ordering::Acquire);
+        while live > allowed {
+            match self
+                .live
+                .compare_exchange(live, live - 1, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => return true,
+                Err(now) => live = now,
+            }
+        }
+        false
+    }
+}
+
+fn internal(error: &dyn std::fmt::Display) -> Failure {
+    Failure::new(
+        ErrorCode::Internal,
+        format!("the segment map refused a step of the engine: {error}"),
+    )
+}
+
+/// How a worker ended.
+#[derive(Debug)]
+pub(crate) enum WorkerEnd {
+    /// Nothing is left for this connection to do, or the download has more than it may have.
+    Retired,
+    /// The download cannot go on.
+    Halt(Halt),
+    /// What was fetched cannot be continued: the file starts over. `plain` says that ranges are
+    /// not to be asked for again.
+    Restart { reason: Failure, plain: bool },
+    /// This connection failed more often in a row than a download tries.
+    Exhausted(Failure),
+    /// The answers on this connection cannot be used, and it has stopped asking.
+    Untrusted(Failure),
+}
+
+/// Why a worker cannot simply go on.
+enum Trouble {
+    /// Try again after a wait. `turned_away` says that the server refused the connection or
+    /// answered it with `429` or `503`.
+    Retry {
+        failure: Failure,
+        wait: Option<Duration>,
+        turned_away: bool,
+    },
+    End(WorkerEnd),
+}
+
+impl From<Halt> for Trouble {
+    fn from(halt: Halt) -> Self {
+        Self::End(WorkerEnd::Halt(halt))
+    }
+}
+
+impl From<Failure> for Trouble {
+    fn from(failure: Failure) -> Self {
+        Self::End(WorkerEnd::Halt(Halt::Failed(failure)))
+    }
+}
+
+impl From<NetworkError> for Trouble {
+    fn from(error: NetworkError) -> Self {
+        let turned_away = error.turned_away;
+        match Stop::from(error) {
+            Stop::Retry { failure, wait } => Self::Retry {
+                failure,
+                wait,
+                turned_away,
+            },
+            other => Self::from(other),
+        }
+    }
+}
+
+impl From<Stop> for Trouble {
+    fn from(stop: Stop) -> Self {
+        match stop {
+            Stop::Halt(halt) => Self::End(WorkerEnd::Halt(halt)),
+            Stop::Retry { failure, wait } => Self::Retry {
+                failure,
+                wait,
+                turned_away: false,
+            },
+            Stop::Restart { reason } => Self::End(WorkerEnd::Restart { reason, plain: false }),
+        }
+    }
+}
+
+/// The connection a worker asks on.
+enum Wire {
+    /// The session's own line: the connection the download began with.
+    Own(Arc<Net>),
+    /// A further line of the same session.
+    Further(Line),
+}
+
+impl Wire {
+    fn line(&self) -> &Line {
+        match self {
+            Self::Own(net) => net.session.own_line(),
+            Self::Further(line) => line,
+        }
+    }
+}
+
+/// An answer, and what was true of the address when it was asked for.
+struct Asked {
+    response: Response,
+    version: u64,
+    /// The entity tag the request carried in `If-Range`.
+    tag_sent: Option<EntityTag>,
+}
+
+/// An answer that passed the checks: the part of the file it is taken as.
+struct Part {
+    response: Response,
+    accepted: Accepted,
+    /// What was asked for. The answer may be shorter.
+    span: Span,
+    version: u64,
+}
+
+/// What an answer to a request for a span means.
+enum Verdict {
+    /// The answer is the part that was asked for.
+    Take(Accepted),
+    /// The file has no more bytes.
+    Complete,
+    /// Ask once more, now that something about the request has changed.
+    AskAgain,
+    /// The address stopped working: walk the redirects again from the original address.
+    WalkAgain,
+    Trouble(Trouble),
+}
+
+/// One connection of a ranged transfer.
+pub(crate) struct Worker {
+    id: WorkerId,
+    transfer: Arc<Transfer>,
+    wire: Wire,
+    stop: StopSignal,
+    /// The speed of this connection: the size of its next span comes from here.
+    meter: RateMeter,
+    /// The segment this worker fetches. A worker that waits has none.
+    segment: Option<SegmentId>,
+    /// Failures in a row without a byte between them.
+    failures_in_a_row: u32,
+    /// Bytes have been handed to the writer since the last failure.
+    progressed: bool,
+    /// Answers in a row on this connection that could not be used.
+    range_faults: u32,
+    /// An answer on this connection has passed the checks.
+    proven: bool,
+    /// The worker is among those the transfer counts as live.
+    counted: bool,
+}
+
+impl Worker {
+    /// Fetches until nothing is left for this connection, or until it cannot go on. `first` is
+    /// the answer to the probe, for the worker that continues it.
+    pub(crate) async fn run(mut self, first: Option<First>) -> (WorkerId, WorkerEnd) {
+        let end = self.work(first).await;
+        self.let_go();
+        // Nothing stays open that nobody uses.
+        self.wire.line().close();
+        if self.counted {
+            self.transfer.live.fetch_sub(1, Ordering::AcqRel);
+        }
+        (self.id, end)
+    }
+
+    async fn work(&mut self, first: Option<First>) -> WorkerEnd {
+        let mut step = match first {
+            Some(first) => self.take_first(first).await,
+            None => self.span().await,
+        };
+        loop {
+            match step {
+                Ok(true) => {}
+                Ok(false) => return WorkerEnd::Retired,
+                Err(Trouble::End(end)) => return end,
+                Err(Trouble::Retry {
+                    failure,
+                    wait,
+                    turned_away,
+                }) => {
+                    // A connection that waits owns nothing: what it was fetching is free for
+                    // the others, and for itself when it comes back.
+                    self.let_go();
+                    if let Err(end) = self.wait_before_retry(failure, wait, turned_away).await {
+                        return end;
+                    }
+                }
+            }
+            step = self.span().await;
+        }
+    }
+
+    /// Takes the answer to the probe as the first span of the first segment.
+    async fn take_first(&mut self, first: First) -> Result<bool, Trouble> {
+        let First {
+            response, accepted, ..
+        } = first;
+        let length = accepted.length();
+        let span = {
+            let mut ledger = self.transfer.ledger();
+            match &mut *ledger {
+                Ledger::Map(map) => {
+                    let Some(segment) = self.segment else {
+                        return Err(Failure::new(
+                            ErrorCode::Internal,
+                            "the first connection was given no part of the file",
+                        )
+                        .into());
+                    };
+                    map.request(segment, self.id, length)
+                        .map_err(|error| internal(&error))?
+                }
+                Ledger::Open { .. } => Span {
+                    first: accepted.first,
+                    last: accepted.last,
+                },
+            }
+        };
+        self.take_part(Part {
+            response,
+            accepted,
+            span,
+            version: 0,
+        })
+        .await?;
+        Ok(true)
+    }
+
+    /// Asks for the next span and takes it. Returns false when nothing is left for this
+    /// connection to do.
+    async fn span(&mut self) -> Result<bool, Trouble> {
+        // A download above its share gives a connection up at the end of a span.
+        if self.transfer.gives_one_up() {
+            self.counted = false;
+            return Ok(false);
+        }
+        let length = self
+            .transfer
+            .config
+            .spans
+            .span_length(self.meter.bytes_per_second(), self.meter.response_time());
+        let Some(span) = self.next_span(length)? else {
+            return Ok(false);
+        };
+        let range = ByteRange::Span {
+            first: span.first,
+            last: span.last,
+        };
+
+        let mut asked = self.ask(range).await?;
+        // The way round this loop is closed after one turn each: the entity tag is set aside
+        // once, and the redirects are walked again once.
+        loop {
+            let head = asked.response.head().clone();
+            match self.judge(&head, span, &asked) {
+                Verdict::Take(accepted) => {
+                    self.meter.answered_after(head.time_to_headers);
+                    self.take_part(Part {
+                        response: asked.response,
+                        accepted,
+                        span,
+                        version: asked.version,
+                    })
+                    .await?;
+                    return Ok(true);
+                }
+                Verdict::Complete => return Ok(false),
+                Verdict::AskAgain => {
+                    // The body of an answer that is not used is never read.
+                    drop(asked);
+                    asked = self.ask(range).await?;
+                }
+                Verdict::WalkAgain => {
+                    let version = asked.version;
+                    drop(asked);
+                    asked = self.walk_again(range, head.status, version).await?;
+                }
+                Verdict::Trouble(trouble) => return Err(trouble),
+            }
+        }
+    }
+
+    /// The span to ask for next: of the worker's segment, or of a new one if it has none.
+    /// `None` when nothing is left for this connection.
+    fn next_span(&mut self, length: u64) -> Result<Option<Span>, Trouble> {
+        let transfer = &self.transfer;
+        let mut ledger = transfer.ledger();
+        match &mut *ledger {
+            Ledger::Map(map) => {
+                if self.segment.is_none() {
+                    map.coalesce();
+                    self.segment = map
+                        .next_work(self.id, transfer.config.smallest_segment)
+                        .map_err(|error| internal(&error))?;
+                }
+                let Some(segment) = self.segment else {
+                    return Ok(None);
+                };
+                let span = map
+                    .request(segment, self.id, length)
+                    .map_err(|error| internal(&error))?;
+                Ok(Some(span))
+            }
+            Ledger::Open {
+                cursor,
+                total,
+                complete,
+            } => {
+                if *complete {
+                    return Ok(None);
+                }
+                let span = next_span(*cursor, length, *total);
+                if span.is_none() {
+                    // Every byte up to the size the server declared has arrived. The transfer
+                    // reports that as a verified size when it is settled.
+                    *complete = true;
+                }
+                Ok(span)
+            }
+        }
+    }
+
+    /// Gives up what this worker asked for and did not receive, and its segment with it.
+    fn let_go(&mut self) {
+        if let Some(segment) = self.segment.take()
+            && let Ledger::Map(map) = &mut *self.transfer.ledger()
+        {
+            // A segment that became complete, or a map that began anew, knows the worker no more.
+            let _ = map.release(segment, self.id);
+        }
+    }
+
+    /// Sends the request for `range` to the address the file is fetched from.
+    async fn ask(&mut self, range: ByteRange) -> Result<Asked, Trouble> {
+        let (request, hop, version, tag_sent) = {
+            let address = self.transfer.address();
+            let tag = address.conditional_tag();
+            (
+                address
+                    .target
+                    .clone()
+                    .with_range(range)
+                    .with_if_range(tag.clone()),
+                address.hop,
+                address.version,
+                tag,
+            )
+        };
+        let outcome = tokio::select! {
+            biased;
+            () = self.stop.raised() => return Err(Halt::Stopped.into()),
+            outcome = self.wire.line().send(&request, hop) => outcome,
+        };
+        Ok(Asked {
+            response: outcome?,
+            version,
+            tag_sent,
+        })
+    }
+
+    /// The address stopped working. One connection walks the redirects again from the original
+    /// address, and its answer to this request comes from wherever they end now; every other
+    /// connection that finds the old address refused asks again at the new one.
+    async fn walk_again(&mut self, range: ByteRange, status: u16, version: u64) -> Result<Asked, Trouble> {
+        let transfer = Arc::clone(&self.transfer);
+        let walking = tokio::select! {
+            biased;
+            () = self.stop.raised() => return Err(Halt::Stopped.into()),
+            walking = transfer.walk.lock() => walking,
+        };
+        // What the address looks like now that this connection has its turn.
+        enum Found {
+            /// Another connection has renewed the address since this request was sent.
+            Renewed,
+            /// The redirects were walked again already, and no byte has arrived since.
+            WalkedInVain,
+            ToWalk,
+        }
+        let found = {
+            let mut address = transfer.address();
+            if address.version != version {
+                Found::Renewed
+            } else if address.rewalked {
+                Found::WalkedInVain
+            } else {
+                address.rewalked = true;
+                Found::ToWalk
+            }
+        };
+        match found {
+            Found::Renewed => {
+                drop(walking);
+                return self.ask(range).await;
+            }
+            Found::WalkedInVain => {
+                return Err(Halt::Attention(
+                    AttentionKind::UrlExpired,
+                    Failure::new(
+                        ErrorCode::UrlExpired,
+                        format!("the address stopped working ({status}) after data had arrived"),
+                    ),
+                )
+                .into());
+            }
+            Found::ToWalk => {}
+        }
+        transfer.board.note(format!(
+            "the address stopped working ({status}); starting again from the original address"
+        ));
+        let tag_sent = transfer.address().conditional_tag();
+        let request = transfer
+            .net
+            .original
+            .clone()
+            .with_referrer(transfer.referrer())
+            .with_range(range)
+            .with_if_range(tag_sent.clone());
+        let fetched = tokio::select! {
+            biased;
+            () = self.stop.raised() => return Err(Halt::Stopped.into()),
+            outcome = fetch_on(self.wire.line(), request) => outcome,
+        }?;
+        // The redirects may end somewhere else now.
+        let version = {
+            let mut address = transfer.address();
+            address.target = fetched.request;
+            address.hop = fetched.hop;
+            address.final_url = fetched.response.head().url.redacted();
+            address.version += 1;
+            address.version
+        };
+        drop(walking);
+        Ok(Asked {
+            response: fetched.response,
+            version,
+            tag_sent,
+        })
+    }
+
+    /// Decides what an answer to a request for a span means (sections 7, 10 and 15).
+    fn judge(&mut self, head: &ResponseHead, span: Span, asked: &Asked) -> Verdict {
+        match head.status {
+            206 => {
+                let (recorded, same_coding) = {
+                    let address = self.transfer.address();
+                    (address.recorded_validators(), address.coding == head.coding)
+                };
+                let expectation = Expectation {
+                    first: span.first,
+                    last: Some(span.last),
+                    total: self.transfer.total(),
+                    validators: &recorded,
+                };
+                match check_partial(&expectation, head) {
+                    Ok(accepted) if same_coding => Verdict::Take(accepted),
+                    Ok(_) => Verdict::Trouble(
+                        self.range_fault("the content encoding of the answers changed".to_owned()),
+                    ),
+                    Err(Violation::Invalid(reason)) => Verdict::Trouble(self.range_fault(reason)),
+                    Err(Violation::Changed(change)) if change.only_the_tag => {
+                        self.transfer.set_tag_aside();
+                        Verdict::AskAgain
+                    }
+                    Err(Violation::Changed(change)) => Verdict::Trouble(self.changed(change.what)),
+                }
+            }
+            200 | 203 => self.judge_whole_file(head, asked),
+            416 => self.judge_unsatisfied(head),
+            // An address that worked and is refused now, or that points somewhere else now, has
+            // expired. The original address may lead to a fresh one.
+            403 | 410 | 301 | 302 | 303 | 307 | 308 => Verdict::WalkAgain,
+            _ => Verdict::Trouble(self.status_trouble(head)),
+        }
+    }
+
+    /// A request for a span was answered with the whole file. Its body is not read.
+    fn judge_whole_file(&mut self, head: &ResponseHead, asked: &Asked) -> Verdict {
+        let (recorded, tag_ignored) = {
+            let address = self.transfer.address();
+            (address.recorded_validators(), address.tag_ignored)
+        };
+        let size_changed = match (self.transfer.total(), head.content_length) {
+            (Some(known), Some(sent)) if head.coding == ContentCoding::Identity && known != sent => {
+                Some(format!("the size changed from {known} to {sent} bytes"))
+            }
+            _ => None,
+        };
+        match (compare_validators(&recorded, &head.validators), size_changed) {
+            (_, Some(what)) => Verdict::Trouble(self.changed(what)),
+            // A server that honours `If-Range` answers so when its tag is not the one it was
+            // sent. If size and date agree, that is the mirror exception.
+            (Some(change), None) if change.only_the_tag => {
+                self.transfer.set_tag_aside();
+                Verdict::AskAgain
+            }
+            (Some(change), None) => Verdict::Trouble(self.changed(change.what)),
+            // The request carried a tag that another connection has set aside since: this is the
+            // answer to a question the download no longer asks.
+            (None, None) if asked.tag_sent.is_some() && tag_ignored => Verdict::AskAgain,
+            // Nothing says the file changed. The server has stopped honouring ranges.
+            (None, None) => Verdict::Trouble(
+                self.range_fault("the server answered a range request with the whole file".to_owned()),
+            ),
+        }
+    }
+
+    /// A request for a span was answered with 416: the server says the range starts beyond the
+    /// file.
+    fn judge_unsatisfied(&mut self, head: &ResponseHead) -> Verdict {
+        let reported = match head.content_range {
+            Some(Ok(ContentRange::Unsatisfied { total })) => Some(total),
+            _ => None,
+        };
+        let (known, cursor) = {
+            let ledger = self.transfer.ledger();
+            (ledger.total(), ledger.received())
+        };
+        match (known, reported) {
+            // The size was not known, and the file ends exactly where the download stands.
+            (None, Some(length)) if length == cursor && cursor > 0 => {
+                self.ends_here(Some(length), IntegrityLevel::SizeVerified);
+                Verdict::Complete
+            }
+            // The server never states a size. Everything before this point arrived, and it says
+            // there is nothing after it.
+            (None, None) if cursor > 0 => {
+                self.ends_here(None, IntegrityLevel::Unverified);
+                Verdict::Complete
+            }
+            (None, Some(length)) if length < cursor => Verdict::Trouble(self.changed(format!(
+                "the server now reports {length} bytes; {cursor} had already arrived"
+            ))),
+            (Some(known), Some(length)) if length != known => {
+                Verdict::Trouble(self.changed(format!("the size changed from {known} to {length} bytes")))
+            }
+            _ => Verdict::Trouble(
+                self.range_fault("the server refused a range inside the file (416)".to_owned()),
+            ),
+        }
+    }
+
+    /// The server says that a file of unknown size ends where the download stands.
+    fn ends_here(&self, length: Option<u64>, integrity: IntegrityLevel) {
+        if let Ledger::Open { total, complete, .. } = &mut *self.transfer.ledger() {
+            if length.is_some() {
+                *total = length;
+            }
+            *complete = true;
+        }
+        if length.is_some() {
+            self.transfer.board.set_total(length);
+        }
+        self.transfer.address().integrity = integrity;
+    }
+
+    /// An answer says that the file is not the one the download began with.
+    ///
+    /// On a connection that has delivered parts of this file that is the truth, and the file
+    /// starts over. A connection that has delivered nothing yet may simply have reached a
+    /// machine that serves something else: with other connections at work its answer is one
+    /// that cannot be used, and if the file did change, they will find out.
+    fn changed(&mut self, what: String) -> Trouble {
+        if !self.proven && self.transfer.live() > 1 {
+            return self.range_fault(what);
+        }
+        Trouble::End(WorkerEnd::Restart {
+            reason: Failure::new(ErrorCode::SourceChanged, what),
+            plain: false,
+        })
+    }
+
+    /// An answer to a range request that cannot be used. Nothing of it is written.
+    ///
+    /// The same request is tried again a few times. If that does not help and other
+    /// connections are at work, this one is given up and the download goes on with those. If
+    /// it is the only one and nothing has been kept yet, the file is fetched as one stream. If
+    /// part of the file is there, the user decides whether to give it up (section 10): the
+    /// engine does not throw data away to try its luck.
+    fn range_fault(&mut self, reason: String) -> Trouble {
+        let failure = Failure::new(ErrorCode::RangeInvalid, reason);
+        self.range_faults += 1;
+        if self.range_faults <= RANGE_RETRIES {
+            return Trouble::Retry {
+                failure,
+                wait: None,
+                turned_away: false,
+            };
+        }
+        if self.transfer.live() > 1 {
+            return Trouble::End(WorkerEnd::Untrusted(failure));
+        }
+        if self.transfer.ledger().received() == 0 {
+            return Trouble::End(WorkerEnd::Restart {
+                reason: failure,
+                plain: true,
+            });
+        }
+        Halt::Attention(AttentionKind::SourceChanged, failure).into()
+    }
+
+    /// What a status that is not a success means, with the wait the server asked for.
+    fn status_trouble(&self, head: &ResponseHead) -> Trouble {
+        let asked = head
+            .retry_after
+            .map(|asked| asked.delay_from(self.transfer.clock.now()));
+        match Trouble::from(status_error(head.status, true)) {
+            Trouble::Retry {
+                failure, turned_away, ..
+            } => Trouble::Retry {
+                failure,
+                wait: asked,
+                turned_away,
+            },
+            other => other,
+        }
+    }
+
+    /// Takes the body of an accepted partial response: exactly the bytes of its range.
+    async fn take_part(&mut self, part: Part) -> Result<(), Trouble> {
+        let Part {
+            response,
+            accepted,
+            span,
+            version,
+        } = part;
+        let transfer = Arc::clone(&self.transfer);
+        if let Some(total) = accepted.total {
+            // A server that did not know the size at first may state it later.
+            let learned = match &mut *transfer.ledger() {
+                Ledger::Open { total: known, .. } if known.is_none() => {
+                    *known = Some(total);
+                    true
+                }
+                _ => false,
+            };
+            if learned {
+                transfer.board.set_total(Some(total));
+            }
+        }
+        transfer.board.downloading(self.id);
+        if !self.proven {
+            self.proven = true;
+            if self.id != FIRST_WORKER {
+                // The host has answered a range request on a further connection as it should.
+                transfer
+                    .net
+                    .session
+                    .slot()
+                    .manager()
+                    .ranges_held(&transfer.origin());
+            }
+        }
+
+        let mut body = response.into_body();
+        let id = self.id;
+        let segment = self.segment;
+        let mut finished = false;
+        let outcome = {
+            let progressed = &mut self.progressed;
+            let range_faults = &mut self.range_faults;
+            let finished = &mut finished;
+            let mut handed_over = |count: u64| -> Result<(), Stop> {
+                match &mut *transfer.ledger() {
+                    Ledger::Map(map) => {
+                        let Some(segment) = segment else {
+                            return Err(Stop::from(Failure::new(
+                                ErrorCode::Internal,
+                                "bytes arrived for no part of the file",
+                            )));
+                        };
+                        *finished = map
+                            .advance(segment, id, count)
+                            .map_err(|error| Stop::from(internal(&error)))?;
+                    }
+                    Ledger::Open { cursor, .. } => *cursor += count,
+                }
+                // Bytes of a valid answer were kept: the server keeps its word, and the address
+                // they came from works.
+                *progressed = true;
+                *range_faults = 0;
+                let mut address = transfer.address();
+                if address.version == version {
+                    address.rewalked = false;
+                }
+                Ok(())
+            };
+            let mut pump = Pump {
+                stop: &mut self.stop,
+                pool: &transfer.pool,
+                writer: &transfer.writer,
+                board: &transfer.board,
+                meter: Some(&mut self.meter),
+                fence: transfer.fence.load(Ordering::Acquire),
+                flush_after: transfer.config.flush_after,
+                size_cap: transfer.size_cap,
+            };
+            pump.run(
+                &mut body,
+                accepted.first,
+                Some(accepted.length()),
+                &mut handed_over,
+            )
+            .await
+        };
+        if finished {
+            // The segment is complete and has no owner any more.
+            self.segment = None;
+        }
+        match outcome? {
+            BodyEnd::LimitReached => {
+                if accepted.last < span.last && !finished {
+                    // The answer was shorter than the request: the rest can be asked for again.
+                    self.withdraw();
+                }
+                if !accepted.surplus {
+                    // Reading the end of the body is what lets its connection serve the next
+                    // request. A body that goes on beyond its range is dropped with its connection.
+                    let clean = tokio::select! {
+                        biased;
+                        () = self.stop.raised() => return Err(Halt::Stopped.into()),
+                        clean = body.ends_here() => clean,
+                    };
+                    if !clean {
+                        tracing::debug!("a partial response held more than its range");
+                    }
+                }
+                Ok(())
+            }
+            BodyEnd::Ended => Err(Trouble::Retry {
+                failure: Failure::new(
+                    ErrorCode::NetReset,
+                    "the body ended before the range was complete",
+                ),
+                wait: None,
+                turned_away: false,
+            }),
+        }
+    }
+
+    /// Takes back what this worker asked for and did not receive. It keeps its segment.
+    fn withdraw(&self) {
+        if let Some(segment) = self.segment
+            && let Ledger::Map(map) = &mut *self.transfer.ledger()
+        {
+            let _ = map.withdraw(segment, self.id);
+        }
+    }
+
+    /// Notes a failed attempt and waits before the next one (section 15).
+    async fn wait_before_retry(
+        &mut self,
+        failure: Failure,
+        asked: Option<Duration>,
+        turned_away: bool,
+    ) -> Result<(), WorkerEnd> {
+        let transfer = Arc::clone(&self.transfer);
+        // Only bytes that will not have to be fetched again are progress.
+        if self.progressed {
+            self.failures_in_a_row = 0;
+        }
+        self.progressed = false;
+
+        if turned_away {
+            let others = transfer.live().saturating_sub(1);
+            if others > 0 {
+                // The connection that was turned away is closed before the host is counted.
+                self.wire.line().close();
+            }
+            let origin = transfer.origin();
+            let slot = transfer.net.session.slot();
+            let now = Instant::now();
+            slot.manager()
+                .turned_away(&origin, now, transfer.config.turned_away_lasts);
+            if others >= slot.entitlement(&origin, now) {
+                // The download has as many connections as the host accepts: this one is not
+                // asked for again while that lasts.
+                return Err(WorkerEnd::Retired);
+            }
+        }
+
+        if transfer
+            .config
+            .max_attempts
+            .is_some_and(|limit| self.failures_in_a_row >= limit)
+        {
+            return Err(WorkerEnd::Exhausted(failure));
+        }
+        self.failures_in_a_row += 1;
+        transfer.retries.fetch_add(1, Ordering::Relaxed);
+
+        let delay = match asked {
+            Some(asked) => transfer.config.backoff.as_asked(asked),
+            None => transfer
+                .config
+                .backoff
+                .delay(self.failures_in_a_row, transfer.clock.jitter()),
+        };
+        tracing::info!(code = %failure.code, attempt = self.failures_in_a_row, ?delay, "retrying");
+        transfer
+            .board
+            .retrying(self.id, failure, self.failures_in_a_row, delay);
+        tokio::select! {
+            biased;
+            () = self.stop.raised() => return Err(WorkerEnd::Halt(Halt::Stopped)),
+            () = transfer.clock.sleep(delay) => {}
+        }
+        // The wait is not part of the transfer and must not be read as a slow connection.
+        let now = Instant::now();
+        self.meter.resume(now);
+        transfer.board.connecting(self.id, now);
+        Ok(())
+    }
+}

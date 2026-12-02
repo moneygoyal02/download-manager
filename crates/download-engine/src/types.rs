@@ -89,6 +89,58 @@ pub enum TransferMode {
     Sequential,
 }
 
+/// Why a download that might have used several connections stays on one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OneConnection {
+    /// The volume says that it cannot hold a file with places that were never written, so the
+    /// file is written in order. FAT32 and exFAT are of this kind.
+    NoSparseFiles {
+        /// The name of the filesystem, as the system gives it.
+        file_system: Option<String>,
+    },
+    /// The partial file could not be given its full length, so it is written in order.
+    NotAllocated { detail: String },
+    /// A write far into the file took as long as filling the file up to there. What had been
+    /// written out of order was given up, and the file is written in order.
+    SlowWrites,
+    /// Earlier in this session a write far into a file in this folder took that long.
+    FolderKnownSlow,
+    /// The host has answered a range request on a further connection with something else than
+    /// the range.
+    RangesNotTrusted,
+}
+
+impl OneConnection {
+    /// The reason in words, for a note to the user and for the report.
+    pub fn in_words(&self) -> String {
+        match self {
+            Self::NoSparseFiles {
+                file_system: Some(file_system),
+            } => format!(
+                "the {file_system} volume cannot hold a file with parts that are not written yet, so the file is written in order"
+            ),
+            Self::NoSparseFiles { file_system: None } => {
+                "the volume cannot hold a file with parts that are not written yet, so the file is written in order"
+                    .to_owned()
+            }
+            Self::NotAllocated { detail } => {
+                format!("the file could not be given its full length ({detail}), so it is written in order")
+            }
+            Self::SlowWrites => {
+                "a write far into the file took as long as filling the file up to there, so the file is written in order"
+                    .to_owned()
+            }
+            Self::FolderKnownSlow => {
+                "writes far into a file were slow in this folder earlier, so the file is written in order".to_owned()
+            }
+            Self::RangesNotTrusted => {
+                "the host has answered a range request on a further connection with something else than the range"
+                    .to_owned()
+            }
+        }
+    }
+}
+
 /// A finished download.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Completed {
@@ -146,6 +198,12 @@ pub struct Report {
     pub partial_path: Option<PathBuf>,
     /// Every destination the download reached out to.
     pub connections: ConnectionRecord,
+    /// The most connections the download had open at the same moment.
+    pub most_connections: usize,
+    /// How many connections the download opened in all.
+    pub connections_opened: u64,
+    /// Why the download stayed on one connection, if something decided that it must.
+    pub one_connection: Option<OneConnection>,
     /// Where the trusted certificate authorities came from.
     pub trust: Option<TrustSummary>,
     /// How much of the buffer pool was used.
@@ -169,6 +227,9 @@ impl Report {
             final_url: None,
             partial_path: None,
             connections: ConnectionRecord::default(),
+            most_connections: 0,
+            connections_opened: 0,
+            one_connection: None,
             trust: None,
             pool: None,
         }

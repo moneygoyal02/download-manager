@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use network_manager::{Ceilings, Resolver, SystemResolver};
-use segment_manager::SpanLimits;
+use segment_manager::{SMALLEST_SEGMENT, SpanLimits};
 
 use crate::clock::{Clock, SystemClock};
 use crate::retry::Backoff;
@@ -25,7 +25,25 @@ pub struct EngineConfig {
     pub idle_timeout: Duration,
     /// How many connections there may be: for the whole engine, to one host, and for one download.
     pub ceilings: Ceilings,
+    /// For tests and measurements: a download uses this many connections from the start, where
+    /// the file and the ceilings allow, and nothing decides otherwise while it runs. Without it a
+    /// download has one.
+    pub fixed_connections: Option<usize>,
     pub spans: SpanLimits,
+    /// The smallest part of a file that is worth a connection of its own. A further connection
+    /// is given the upper half of a part that nobody has asked for only if both halves are at
+    /// least this large.
+    pub smallest_segment: u64,
+    /// The room a volume must have beyond the file itself before the file is given its full
+    /// length for several connections.
+    pub space_reserve: u64,
+    /// A write beyond the end of the data that takes longer than this is the mark of a volume
+    /// that fills what lies between with zeros: the download falls back to one connection.
+    pub slow_write: Duration,
+    /// How often the coordinator looks at a transfer over several connections.
+    pub watch_interval: Duration,
+    /// How long a host that turned a connection away is held to the connections it accepted.
+    pub turned_away_lasts: Duration,
     /// The size of one block of the buffer pool.
     pub block_size: usize,
     /// How many blocks the pool of the engine has. Block size times this is all the memory the
@@ -56,7 +74,13 @@ impl Default for EngineConfig {
             stall_timeout: Duration::from_secs(30),
             idle_timeout: Duration::from_secs(30),
             ceilings: Ceilings::BALANCED,
+            fixed_connections: None,
             spans: SpanLimits::default(),
+            smallest_segment: SMALLEST_SEGMENT,
+            space_reserve: 200 * 1024 * 1024,
+            slow_write: Duration::from_secs(1),
+            watch_interval: Duration::from_secs(1),
+            turned_away_lasts: Duration::from_secs(30),
             block_size: 1024 * 1024,
             pool_blocks: 16,
             write_queue: 16,

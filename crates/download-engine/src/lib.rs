@@ -5,14 +5,15 @@
 //! [`Download`], through which the caller follows it and can stop it. [`Engine::inspect`] is the
 //! advisory preflight.
 //!
-//! In Phase 4A a download is one file over one connection, in one run of the program: nothing is
-//! stored between runs, and a download that stops cannot be taken up again. Several connections
-//! arrive with Phase 4B, stored state and resume with Phase 4C.
+//! A download is one file over one connection or over several, in one run of the program: nothing
+//! is stored between runs, and a download that stops cannot be taken up again. Stored state and
+//! resume arrive with Phase 4C.
 //!
 //! This crate opens no socket and writes no byte of a file itself. Requests go through
 //! `network-manager`, the only crate that can open a connection; file content goes through
 //! `segment-manager`.
 
+mod board;
 mod clock;
 mod config;
 mod coordinator;
@@ -20,6 +21,8 @@ mod files;
 mod inspect;
 pub mod naming;
 mod placement;
+mod pump;
+mod ranged;
 mod rate;
 mod retry;
 mod types;
@@ -44,10 +47,11 @@ pub use retry::Backoff;
 use segment_manager::BufferPool;
 pub use segment_manager::{PoolStatistics, Sha256Digest, SpanLimits};
 pub use types::{
-    Completed, DownloadRequest, Event, Failure, Finished, Outcome, Progress, Report, TransferMode,
+    Completed, DownloadRequest, Event, Failure, Finished, OneConnection, Outcome, Progress, Report,
+    TransferMode,
 };
 
-use coordinator::{Coordinator, Membership};
+use coordinator::{Coordinator, Membership, SlowFolders};
 
 /// The download engine: settings, surroundings, and the way to start a download.
 ///
@@ -60,6 +64,8 @@ pub struct Engine {
     environment: Environment,
     connections: ConnectionManager,
     pool: BufferPool,
+    /// Folders in which files are written in order for the rest of the session.
+    slow_folders: SlowFolders,
 }
 
 impl Engine {
@@ -71,6 +77,7 @@ impl Engine {
             environment,
             connections,
             pool,
+            slow_folders: SlowFolders::default(),
         }
     }
 
@@ -111,6 +118,7 @@ impl Engine {
                 connections: self.connections.register(1),
                 // From here on two blocks of the pool are kept for this download.
                 buffers: self.pool.register(),
+                slow_folders: self.slow_folders.clone(),
             },
             progress_sender,
             event_sender,

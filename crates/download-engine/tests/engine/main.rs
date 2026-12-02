@@ -20,6 +20,7 @@ mod failures;
 mod inspect;
 mod privacy;
 mod redirects;
+mod segmented;
 mod several;
 mod source;
 mod transfer;

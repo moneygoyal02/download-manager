@@ -193,6 +193,15 @@ A download begins as one segment $[0, T-1]$ on one connection. Whenever a connec
 
 Splitting the largest tail first produces balanced parts without a fixed up-front split, and nothing in flight is cancelled.
 
+As built in Phase 4B (`download-engine`, `ranged.rs`):
+
+- Every connection of a ranged transfer is a worker with a task of its own, so that several connections can be decrypted on several threads. The connection the download began with goes on with the answer to its first request; every further one has a line of its own (section 12). A file whose size no answer has stated is fetched by one worker from a cursor, as in Phase 4A, and never has a second.
+- A worker that needs work first takes a segment that nobody is fetching: the one with the most left. Only when there is none is a tail split.
+- **A connection that waits owns nothing.** A worker whose request failed gives its segment up before it waits (section 15). Whoever needs work next continues it from its cursor, the same worker when it comes back or another one that finished its own in the meantime. A connection that keeps failing therefore never stands in the way of the file.
+- **A worker is never cut off.** What concerns the whole download, a changed source, a full disk, the user's stop, is told to every worker, and each hands the bytes it holds to the writer before it ends. A segment's cursor moves only after the writer has taken the block.
+- A file that was fetched in parts is called complete only after two checks: the map has become one complete segment from the first byte to the last, and the writer, which keeps the ranges it wrote and refuses a byte offered twice, holds exactly one range of the file's length (section 18).
+- Shown by test with a fixed two, four and eight connections: every byte of the file was asked of the server once and none twice; a fast connection that finishes takes over until the slow one, held to 100 KiB/s, has delivered less than a quarter of a file that began half and half, without an answer being cancelled; a file with one byte less than two smallest segments beyond its first span stays on one connection.
+
 ### 6.3 Sequential mode
 
 Used when ranges are unsupported, the total is unknown, content encoding is applied, or the destination filesystem cannot take out-of-order writes efficiently (section 8.3). One connection, in-order writes. The UI states why.
@@ -215,6 +224,12 @@ Applied to every range response before a single byte is written:
 Resume and follow-up requests carry `If-Range` when a strong validator exists, so a changed file produces an immediate `200` instead of mismatched bytes. Weak validators cannot be used in `If-Range`; they are compared on every response instead.
 
 **Mirror exception.** Some load-balanced hosts return a different ETag from each backend for identical content. If connections disagree on ETag while size and `Last-Modified` agree, the ETag is ignored for that download, identity drops to `weak`, and the event is logged.
+
+**Across several connections** (as built in Phase 4B). What is known of the file, its validators, its size, the address it comes from, is one record for all connections of a download:
+
+- The mirror exception is applied once, for all. A connection whose request still carried the tag that was set aside, and that is answered with the whole file for it, asks again without the tag.
+- A connection that has delivered parts of the file and then meets other validators or another size has met a changed file: every connection ends, and the file starts over as one new generation.
+- A connection that has delivered nothing yet and meets another file, or the whole file, or another range than it asked for, may only have reached a machine that cannot be trusted with ranges. With other connections at work, its answers count as failed checks of that connection: it asks twice more, is then given up, and the download goes on with the connections that work and adds no further one. The host is remembered as unreliable with ranges for as long as the engine runs, and a later download from it stays on one connection. If the file did change, the connections that have delivered parts of it find out at their next request. Shown by test for each of the three wrong answers: nothing of them is written.
 
 **What follows a response that fails these checks** (as built in Phase 4A). Nothing of it is written, and the body of a response that is not used is not read. The same span is asked for again, at most twice, with the waits of section 15. If the server still sends nothing usable, what happens depends on what has been kept:
 
@@ -252,6 +267,8 @@ Positional writes (`pwrite`, or `WriteFile` with an offset) run on a small block
 
 Each segment tracks three cursors: `received` (taken from the network), `written` (handed to the OS) and `durable` (covered by the last successful sync and recorded in SQLite).
 
+As built in Phase 4B, a segment has one cursor: what has been handed to the writer. What the writer has handed to the operating system it keeps itself, as ranges of the file, joined where they touch; a block that would cover a byte a second time is refused and the download ends with an internal error. The `durable` cursor arrives with checkpoints in Phase 4C.
+
 ### 8.3 One partial file, no merge step
 
 All segments write into a single partial file at their final offsets. Completion is a rename, so there is no rebuild pass, total disk writes equal the file size, and peak disk use equals the file size. The cost is that the filesystem must accept writes at high offsets cheaply, which is detected per volume rather than assumed:
@@ -283,6 +300,15 @@ The choice is made per volume, in this order:
 Dropping to sequential mode keeps the contiguous data already written from the start of the file, collapses the segment map to one segment that continues from there, and discards the small amount written elsewhere. Sequential mode keeps every other guarantee of the engine: bounded memory, checkpoints, validation, integrity checks, and resume where the server supports ranges. What it gives up is multi-connection speed on that volume, and the interface says so.
 
 If a volume reports that it cannot sync file data, the download continues, is marked "durability not guaranteed on this volume", and every resume performs the overlap check in section 10 before continuing.
+
+As built in Phase 4B, on Windows. A download on one connection is written in order and its partial file grows as it arrives, exactly as in Phase 4A; nothing below happens until a second connection is to be added.
+
+1. When the first answer states a size, the volume is asked for the largest file it holds. A file beyond that fails there with `fs_too_large`, before any of it is fetched, on one connection as on several.
+2. Before the second connection is given work: the free space of the volume is compared with what is still to be written plus the reserve of 200 MiB, and a volume that is too full stops the download with `disk_full`, waiting for the user; the volume's flag for sparse files is read, and without it the download stays on one connection; the partial file is marked sparse and given its full length. A full disk, a file too large and a refusal are failures here as they would be for a file written in order; any other refusal leaves the download on one connection.
+3. From then on the writer times every write that lies beyond the end of the data. One that takes longer than a second is the mark of a volume that fills what lies between with zeros. Every connection is then told to end; what has arrived without a gap from the start of the file is kept, the file is cut back to that, and the download goes on over one connection, in order. This is not a fresh start: the download's generation stays, and only the writer's own fence moves on, so that blocks of the connections that ended cannot land in the file that is now written in order.
+4. The folder is remembered for as long as the engine runs, and later files in it or under it are written in order from the start. The design says "the volume"; the folder is what the engine can name without a further call to the system.
+
+Whatever decided, the download says so in a note and in its report. Shown by test with volumes that are played by the test sink: one without sparse files, one whose writes beyond the end take 300 ms, one that holds no file beyond 400,000 bytes, and a reserve no volume has; and on NTFS for real, where the partial file has its full length while four connections write at four places.
 
 Each cell of this matrix is tested for the strategy chosen, for correct segmented output or a correct fallback, and for a correct file after a kill and resume.
 
@@ -469,6 +495,14 @@ Backoff is $\min(60\,\text{s},\ 1\,\text{s} \cdot 2^k)$ with ±20 % jitter. Eigh
 
 As built in Phase 4A, the attempt limit counts failures in a row without progress, 30 by default, and not failures in total: a long download over a poor connection is not ended while it still advances. Progress means bytes that will not have to be fetched again. A stream that cannot be continued starts from zero after every failure, so it never has progress and every one of its failures counts.
 
+As built in Phase 4B, with several connections:
+
+- **Failures are counted for each connection**, with its own backoff, and a connection's own progress resets its count. The other connections go on meanwhile, and what the failed one was fetching is free for them (section 6.2).
+- **The download waits only when all of its connections wait.** It is `downloading` while an answer arrives on any connection, `connecting` while at least one is asking, and `waiting_retry` when every one waits. With one connection this is the sequence of Phase 4A.
+- **A connection that reaches the attempt limit is given up**, and the download aims at one connection fewer. The download fails, with that connection's last error, when it was the last one.
+- **A connection that is turned away**, by `429`, `503` or a refusal to connect, is closed if the download has others, and the host is then held to the connections that still stand, for as long as the controller's cool-down lasts (section 12). If the download already has as many connections as the host accepts, the one that was turned away simply ends: that is no failure of the download and costs no retry. If it is the only connection, it waits and asks again as in Phase 4A. Shown by test: against a server that accepts three, a download that was given six ends on three, turns away at most three and asks for none of them again.
+- **An address that expires** is renewed by one connection for all: the first one that finds it refused walks the redirects again from the original address, with its own range; the others that find the old address refused ask again at the new one. The rule of one walk without progress counts bytes that arrived from the renewed address.
+
 Cases the table does not name, settled for Phase 4A:
 
 | Condition | Code | Automatic behaviour |
@@ -536,7 +570,7 @@ The scheduler sleeps in slices because monotonic clocks may not advance during s
 ## 18. Finalisation
 
 1. Final checkpoint (sync).
-2. Verify size, then the digest if a reference exists.
+2. Verify size, then the digest if a reference exists. As built in Phase 4B, the size check has a second half: the ranges the writer wrote must be one range from the first byte to the last, with nothing twice and nothing missing, whether the file came over one connection or several.
 3. Record the intended final path in SQLite while the download is still `verifying`.
 4. Rename the partial file to the final name without replacing an existing file unless the conflict policy says overwrite.
 5. Tag the file with its origin. On Windows the engine writes the Mark of the Web itself: the file's `Zone.Identifier` stream with `ZoneId=3` and nothing else, so the source address is not recorded in the file. The call to the Attachment Execution Services, which also asks the registered scanner and records the source address, is decided in Phase 11. The quarantine attribute on macOS and origin extended attributes on Linux are built when CI can compile and test them; until then those systems report the mark as not applied.

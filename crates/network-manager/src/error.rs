@@ -20,6 +20,10 @@ pub struct NetworkError {
     pub transient: bool,
     /// The decision by the user that would let the download continue, if there is one.
     pub attention: Option<AttentionKind>,
+    /// The server turned the connection away: it refused it, or answered `429` or `503`. A host
+    /// that does this is held to the connections it has accepted for a while
+    /// (docs/download-engine.md, section 12).
+    pub turned_away: bool,
 }
 
 impl NetworkError {
@@ -30,7 +34,15 @@ impl NetworkError {
             detail: detail.into(),
             transient: true,
             attention: None,
+            turned_away: false,
         }
+    }
+
+    /// The same failure, marked as a server turning a connection away.
+    #[must_use]
+    pub fn turning_away(mut self) -> Self {
+        self.turned_away = true;
+        self
     }
 
     /// A failure that trying again will not cure.
@@ -40,6 +52,7 @@ impl NetworkError {
             detail: detail.into(),
             transient: false,
             attention: None,
+            turned_away: false,
         }
     }
 
@@ -50,6 +63,7 @@ impl NetworkError {
             detail: detail.into(),
             transient: false,
             attention: Some(attention),
+            turned_away: false,
         }
     }
 }
@@ -84,7 +98,7 @@ pub(crate) fn transport_error(error: &(dyn Error + 'static), phase: Phase) -> Ne
         return match io.kind() {
             ErrorKind::TimedOut => NetworkError::transient(ErrorCode::NetTimeout, "the connection timed out"),
             ErrorKind::ConnectionRefused => {
-                NetworkError::transient(ErrorCode::NetReset, "the connection was refused")
+                NetworkError::transient(ErrorCode::NetReset, "the connection was refused").turning_away()
             }
             ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted | ErrorKind::BrokenPipe => {
                 NetworkError::transient(ErrorCode::NetReset, "the connection was reset")
@@ -189,8 +203,11 @@ pub fn status_error(status: u16, after_data: bool) -> NetworkError {
         404 | 410 => {
             NetworkError::permanent(ErrorCode::Http404, format!("the file does not exist ({status})"))
         }
-        429 => NetworkError::transient(ErrorCode::Http429, "the server asks to slow down (429)"),
-        503 => NetworkError::transient(ErrorCode::Http503, "the server is temporarily unavailable (503)"),
+        429 => {
+            NetworkError::transient(ErrorCode::Http429, "the server asks to slow down (429)").turning_away()
+        }
+        503 => NetworkError::transient(ErrorCode::Http503, "the server is temporarily unavailable (503)")
+            .turning_away(),
         // Not named by the design's table: retried like a timeout.
         408 | 425 => NetworkError::transient(ErrorCode::HttpError, format!("the server answered {status}")),
         // The server says it will never be able to do this.
@@ -219,6 +236,14 @@ mod tests {
         assert!(at_start(429).transient);
         assert_eq!(at_start(503).code, ErrorCode::Http503);
         assert!(at_start(503).transient);
+        // These two, and no other status, are a server turning a connection away.
+        for status in 400..600 {
+            assert_eq!(
+                at_start(status).turned_away,
+                status == 429 || status == 503,
+                "{status}"
+            );
+        }
         for status in [500, 502, 504, 507, 520, 599] {
             assert_eq!(at_start(status).code, ErrorCode::Http5xx, "{status}");
             assert!(at_start(status).transient, "{status}");
