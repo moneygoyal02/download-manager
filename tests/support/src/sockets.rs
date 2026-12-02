@@ -69,6 +69,17 @@ impl LoopbackListener {
     }
 }
 
+/// A port on `127.0.0.1` on which nothing listens: connecting to it is refused. The port was free
+/// a moment ago; that another program takes it before the test connects is possible but unlikely.
+///
+/// # Errors
+///
+/// If no port can be reserved.
+pub fn unused_port() -> io::Result<u16> {
+    let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+    Ok(listener.local_addr()?.port())
+}
+
 enum Stream {
     Plain(TcpStream),
     Tls(Box<TlsStream<TcpStream>>),

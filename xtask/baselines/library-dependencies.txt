@@ -6,9 +6,9 @@
 # pins features (name = feature, feature) the crate may be built with those features and no others.
 #
 # Adding a line is a review. Say what the crate is for, and check that it cannot open a network
-# connection or start another program. A networking library is refused here whatever this file
-# says: only network-manager may use one, and that exemption is a separate list in
-# xtask/src/graph.rs (docs/architecture.md, section 4, rule 7).
+# connection or start another program. A networking library is refused in [crates] whatever this
+# file says: only network-manager may be built from one, and what it is built from has a section
+# of its own at the end (docs/architecture.md, section 4, rule 7).
 
 [crates]
 
@@ -87,3 +87,141 @@ ts-rs         # generates TypeScript declarations from the message types
 ts-rs-macros  # derive macro for ts-rs; runs at build time
 termcolor     # coloured warnings from ts-rs-macros
 winapi-util   # console support for termcolor on Windows
+
+# -------------------------------------------------------------------------------------------------
+# Crates that only network-manager may be built from (docs/architecture.md, section 4, rule 7).
+#
+# This is the one crate that can open a connection, so it alone contains libraries that can. Every
+# other library crate is judged on what it brings in besides network-manager: a crate that is built
+# on network-manager contains these too, and they are answered for here.
+#
+# Where a line pins features, they are the ones network-manager is built with. `tokio` and
+# `windows-sys` appear here a second time for that reason: other crates may use them only with the
+# narrower features of the [crates] section.
+
+[network-manager]
+
+# The HTTP client
+reqwest = __rustls, __tls, rustls-no-provider      # the HTTP client. Only these features: rustls without a second cryptography library. No cookies, no automatic decompression, no HTTP/2, no JSON, no multipart, no SOCKS, no system proxy lookup
+hyper = client, default, http1                     # the HTTP/1.1 protocol under reqwest: client side only, no server, no HTTP/2
+hyper-util = client, client-legacy, client-proxy, default, http1, tokio  # connection pool and connector for hyper. `client-proxy` is switched on by reqwest; the session is built with `no_proxy()`
+hyper-rustls = http1, tls12                        # joins hyper and rustls
+http                                               # the types of requests, responses and headers
+http-body                                          # the trait of a streamed body
+http-body-util                                     # helpers for http-body
+httparse                                           # parser for HTTP/1 response heads
+tower = futures-core, futures-util, pin-project-lite, retry, sync_wrapper, timeout, tokio, util  # the service abstraction reqwest is built on
+tower-http = follow-redirect, futures-util, tower  # reqwest's redirect handling. The session switches redirects off and follows them itself, checking every target
+tower-layer                                        # part of tower
+tower-service                                      # part of tower
+futures-channel                                    # asynchronous channels for hyper
+futures-core                                       # the traits of asynchronous streams
+futures-task                                       # part of futures-util
+futures-util                                       # helpers for asynchronous code in hyper and reqwest
+atomic-waker                                       # part of hyper
+slab                                               # storage for futures-util
+try-lock                                           # part of want
+want                                               # signalling between hyper's connection and its user
+sync_wrapper                                       # part of reqwest and tower
+ipnet                                              # address ranges for reqwest's proxy exclusions, which the session does not use
+base64                                             # the header value of basic authentication
+bytes                                              # the buffer type bodies arrive in
+log                                                # logging facade of reqwest and of the unused verifier; nothing listens to it
+httpdate                                           # dates in Last-Modified and Retry-After
+
+# Addresses: parsing as browsers do, and international host names
+url                  # address parsing by the WHATWG standard
+form_urlencoded      # part of url
+percent-encoding     # part of url
+idna                 # international host names
+idna_adapter         # part of idna
+icu_collections      # Unicode data structures for idna
+icu_locale_core      # part of the Unicode data for idna
+icu_normalizer       # Unicode normalisation for idna
+icu_normalizer_data  # data for icu_normalizer
+icu_properties       # Unicode character properties for idna
+icu_properties_data  # data for icu_properties
+icu_provider         # part of the Unicode data for idna
+litemap              # part of the Unicode data for idna
+potential_utf        # part of the Unicode data for idna
+tinystr              # part of the Unicode data for idna
+utf8_iter            # part of idna
+utf_types            # part of utf8_iter
+writeable            # part of the Unicode data for idna
+yoke                 # part of the Unicode data for idna
+yoke-derive          # macros for yoke; runs at build time
+zerofrom             # part of the Unicode data for idna
+zerofrom-derive      # macros for zerofrom; runs at build time
+zerotrie             # part of the Unicode data for idna
+zerovec              # part of the Unicode data for idna
+zerovec-derive       # macros for zerovec; runs at build time
+displaydoc           # macros for the Unicode data crates; runs at build time
+stable_deref_trait   # part of yoke
+synstructure         # macro support for the derive crates above; runs at build time
+
+# TLS and certificates (docs/roadmap.md, D19)
+rustls = ring, std, tls12  # TLS 1.2 and 1.3, with ring as the only cryptography provider
+rustls-pki-types           # the types of certificates and keys
+rustls-webpki              # certificate checking, done by rustls itself: it contacts nobody
+ring                       # cryptography. The one crate here with native code; on Windows it links objects it ships prebuilt
+untrusted                  # part of ring: reading untrusted input
+subtle                     # constant-time comparisons for rustls
+zeroize                    # wipes key material from memory
+getrandom                  # random numbers from the operating system, for ring
+tokio-rustls = tls12       # joins tokio and rustls
+webpki-roots               # Mozilla's list of certificate authorities, compiled in. CDLA-Permissive-2.0: see xtask/baselines/licences.txt
+rustls-native-certs        # reads the operating system's list of certificate authorities. It reads a local store and contacts nobody
+schannel                   # Windows: opens the system's certificate store for rustls-native-certs
+openssl-probe              # Linux: finds the system's certificate files for rustls-native-certs
+security-framework         # macOS: reads the keychain's trust settings for rustls-native-certs
+security-framework-sys     # part of security-framework
+core-foundation            # macOS: types for security-framework
+core-foundation-sys        # part of core-foundation
+rustls-platform-verifier   # the operating system's certificate verifier. reqwest pulls it in; the session gives the client its own TLS set-up instead, so it is never called. On Windows it would make the system contact certificate authorities (D19)
+
+# Content encodings a server applies unasked
+flate2 = any_impl, miniz_oxide, rust_backend  # gzip and deflate, decoded in Rust: no C library
+miniz_oxide                                   # the decoder under flate2
+adler2                                        # checksum for miniz_oxide
+simd-adler32                                  # the same checksum, faster
+crc32fast                                     # the checksum of the gzip format
+
+# Sockets
+tokio = bytes, default, io-util, libc, mio, net, rt, socket2, sync, time, windows-sys  # the runtime. Only this crate may enable `net`, which it needs to look host names up and which reqwest needs to connect
+mio = net, os-ext, os-poll  # tokio's event loop with sockets
+socket2 = all               # socket options for hyper-util and tokio
+windows-sys = Wdk, Wdk_Foundation, Wdk_Storage, Wdk_Storage_FileSystem, Wdk_System, Wdk_System_IO, Win32, Win32_Foundation, Win32_Networking, Win32_Networking_WinSock, Win32_Security, Win32_Security_Authentication, Win32_Security_Authentication_Identity, Win32_Security_Credentials, Win32_Security_Cryptography, Win32_Storage, Win32_Storage_FileSystem, Win32_System, Win32_System_Console, Win32_System_IO, Win32_System_LibraryLoader, Win32_System_Memory, Win32_System_Pipes, Win32_System_SystemInformation, Win32_System_SystemServices, Win32_System_Threading, Win32_System_WindowsProgramming, default  # Windows declarations: sockets for mio and socket2, the certificate store for schannel and the unused verifier. Calling any of it needs `unsafe`, which this workspace forbids
+
+# Present in the graph for platforms this project does not build for. Never compiled
+rustls-platform-verifier-android  # Android only: part of the unused verifier
+jni                               # Android only: part of the unused verifier
+jni-macros                        # part of jni
+jni-sys                           # part of jni
+jni-sys-macros                    # part of jni
+simd_cesu8                        # part of jni
+simdutf8                          # part of jni
+combine                           # part of jni
+walkdir                           # build-time dependency of jni
+same-file                         # part of walkdir
+rustc_version                     # build-time dependency of jni-macros and simd_cesu8
+semver                            # part of rustc_version
+rustversion                       # WebAssembly only: build-time dependency of wasm-bindgen
+windows-targets                   # import libraries for an older windows-sys, which jni names
+windows_aarch64_gnullvm           # part of windows-targets
+windows_aarch64_msvc              # part of windows-targets
+windows_i686_gnu                  # part of windows-targets
+windows_i686_gnullvm              # part of windows-targets
+windows_i686_msvc                 # part of windows-targets
+windows_x86_64_gnu                # part of windows-targets
+windows_x86_64_gnullvm            # part of windows-targets
+windows_x86_64_msvc               # part of windows-targets
+webpki-root-certs                 # WebAssembly only: named by the unused verifier. CDLA-Permissive-2.0
+js-sys                            # WebAssembly only: reqwest in a browser
+wasm-bindgen                      # WebAssembly only
+wasm-bindgen-futures              # WebAssembly only
+wasm-bindgen-macro                # WebAssembly only
+wasm-bindgen-macro-support        # WebAssembly only
+wasm-bindgen-shared               # WebAssembly only
+web-sys                           # WebAssembly only
+bumpalo                           # WebAssembly only: part of wasm-bindgen
+wasi                              # WASI only: part of getrandom and mio

@@ -13,6 +13,7 @@
 //! that is not a GET or a HEAD without a body. Dropping a server that saw such a request fails the
 //! test, so every test that uses the server checks that the engine only ever downloads.
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -24,6 +25,7 @@ use crate::content::Content;
 use crate::sockets::{Connection, LoopbackListener};
 use crate::tls::ServerTls;
 
+const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 /// The longest request head the server reads before it gives up on a connection.
 const MAX_HEAD: usize = 64 * 1024;
 /// How much of a generated body is produced and written at a time when nothing slows it down.
@@ -462,7 +464,17 @@ impl TestServer {
     ///
     /// If the server cannot be started.
     pub fn start(handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Self {
-        Self::launch(None, Box::new(handler))
+        Self::launch(LOOPBACK, None, Box::new(handler))
+    }
+
+    /// The same on another loopback address, for example `127.0.0.2` or `::1`: a second host for
+    /// tests of rules that tell hosts apart.
+    ///
+    /// # Panics
+    ///
+    /// If the address is not a loopback address or the server cannot be started.
+    pub fn start_at(address: IpAddr, handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Self {
+        Self::launch(address, None, Box::new(handler))
     }
 
     /// The same, over TLS with the given certificate.
@@ -471,10 +483,10 @@ impl TestServer {
     ///
     /// If the server cannot be started.
     pub fn start_tls(tls: &ServerTls, handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Self {
-        Self::launch(Some(tls.acceptor()), Box::new(handler))
+        Self::launch(LOOPBACK, Some(tls.acceptor()), Box::new(handler))
     }
 
-    fn launch(acceptor: Option<TlsAcceptor>, handler: Box<Handler>) -> Self {
+    fn launch(interface: IpAddr, acceptor: Option<TlsAcceptor>, handler: Box<Handler>) -> Self {
         let shared = Arc::new(Shared {
             handler,
             record: Mutex::new(Record::default()),
@@ -492,7 +504,7 @@ impl TestServer {
                     .build()
                     .expect("the test server needs a runtime");
                 runtime.block_on(async move {
-                    let listener = match LoopbackListener::bind().await {
+                    let listener = match LoopbackListener::bind_at(interface).await {
                         Ok(listener) => listener,
                         Err(error) => {
                             let _ = ready.send(Err(error));
@@ -1247,6 +1259,16 @@ mod tests {
             // The server is dropped here without its violations having been read.
         });
         assert!(outcome.is_err());
+    }
+
+    #[test]
+    fn a_second_server_can_live_on_another_loopback_address() {
+        let second: IpAddr = "127.0.0.2".parse().unwrap();
+        let server = TestServer::start_at(second, |_| Reply::empty(204));
+        assert_eq!(server.address().ip(), second);
+        let mut client = RawClient::connect(server.address()).unwrap();
+        client.send(&get("/", "")).unwrap();
+        assert!(client.read_head().unwrap().starts_with("HTTP/1.1 204 "));
     }
 
     #[test]

@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/ipc-protocol",
+    "crates/network-manager",
     "crates/platform-services",
     "crates/storage",
     "crates/service-host",
@@ -24,16 +25,27 @@ service-host = { path = "crates/service-host" }
 storage = { path = "crates/storage" }
 test-support = { path = "tests/support" }
 
+# The buffer type the HTTP client hands out.
+bytes = "1.12.2"
 directories = "6.0.0"
 # gzip and deflate, decoded in pure Rust. No C library is built.
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+httpdate = "1.0.3"
 # Used only by the development tool `xtask`, to read the import tables of built programs.
 object = { version = "0.41.0", default-features = false, features = ["read", "std"] }
+# Property tests. Its process-forking features stay off: tests must not start programs.
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # Certificates for the test server, made in memory. Used by `test-support` only.
 rcgen = "0.14.10"
+# The HTTP client. Only `network-manager` may depend on it (architecture.md, section 4, rule 7).
+# Default features are off: no cookies, no automatic decompression, no HTTP/2, no system proxy
+# lookup. `rustls-no-provider` selects rustls without choosing a second cryptography library.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 # TLS 1.2 and 1.3 with `ring` as the only cryptography provider.
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# Reads the operating system's list of certificate authorities (roadmap.md, D19).
+rustls-native-certs = "0.8.5"
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.3"
@@ -52,6 +64,9 @@ tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "registry"] }
 ts-rs = "12.0.1"
+url = "2.5.9"
+# Mozilla's list of certificate authorities, compiled in (roadmap.md, D19).
+webpki-roots = "1.0.12"
 
 [workspace.lints.rust]
 # Raw operating-system calls are confined to `platform-services` (architecture.md, section 4, rule 10).

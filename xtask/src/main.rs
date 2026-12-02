@@ -70,6 +70,8 @@ fn check_architecture(repository: &Path) -> Result<(), String> {
     let mut report = Report::new();
     report.add(graph::internal_dependencies(&workspace));
     report.add(graph::reviewed_dependencies(&workspace)?);
+    report.add(graph::test_hooks_stay_out_of_programs(&workspace)?);
+    report.add(graph::library_crates_build_alone(&workspace)?);
     report.add(graph::banned_packages(&workspace));
     report.add(graph::shell_network_libraries(&workspace)?);
     report.add(shell::configuration(&workspace));

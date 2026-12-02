@@ -29,6 +29,7 @@ const PINNED_IN_SHELL: &[&str] = &["tokio"];
 const INTERNAL_RULES: &[(&str, &[&str])] = &[
     ("ipc-protocol", &[]),
     ("platform-services", &["ipc-protocol"]),
+    ("network-manager", &["ipc-protocol", "platform-services"]),
     ("storage", &["ipc-protocol", "platform-services"]),
     ("service-host", &["ipc-protocol", "platform-services", "storage"]),
     // The shell reaches storage only through the engine's front door.
@@ -43,9 +44,19 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
 /// The helper crate for tests. Any crate may use it, as a development dependency only.
 const TEST_SUPPORT: &str = "test-support";
 
-/// Library crates that may pull in a network-capable library (section 4, rule 7).
-/// Empty until `network-manager` exists.
-const MAY_USE_NETWORK: &[&str] = &[];
+/// Programs that are built from library crates alone, and are judged like one.
+const JUDGED_PROGRAMS: &[&str] = &[];
+
+/// Members with a program that are development tools and never shipped.
+const DEVELOPMENT_TOOLS: &[&str] = &["xtask"];
+
+/// The one library crate that may be built from network-capable libraries (section 4, rule 7).
+/// What it is built from is reviewed in a section of its own in the reviewed list. Every other
+/// crate is judged on what it brings in besides this crate.
+const NETWORK_CRATE: &str = "network-manager";
+
+/// Features of first-party crates that exist for tests only. No program may be built with one.
+const TEST_ONLY_FEATURES: &[&str] = &["testing"];
 
 /// Well-known libraries that can open a connection. A name ending in `*` matches by prefix.
 ///
@@ -265,6 +276,10 @@ pub fn internal_dependencies(workspace: &Workspace) -> Check {
                 continue;
             }
             let for_tests_only = dependency.kind.as_deref() == Some("dev");
+            if for_tests_only && dependency.name == member.name() {
+                // A crate that names itself for its tests does so to switch on its own test hooks.
+                continue;
+            }
             if dependency.name == TEST_SUPPORT {
                 if !for_tests_only {
                     check.problem(format!(
@@ -304,95 +319,309 @@ fn may_contain_a_program(member: &Member<'_>) -> bool {
     member.folder.starts_with("apps/") || member.folder == "xtask" || member.name() == "browser-bridge"
 }
 
+type Graph = BTreeMap<String, BTreeSet<String>>;
+
+/// The two sections of the reviewed list.
+struct Reviewed<'list> {
+    /// Crates any library crate may be built from.
+    general: BTreeMap<&'list str, &'list listfile::Entry>,
+    /// Crates only `network-manager` may be built from, and the features it may use of crates that
+    /// the general section pins more tightly.
+    network: BTreeMap<&'list str, &'list listfile::Entry>,
+}
+
+impl Reviewed<'_> {
+    /// The entry that applies to `name` when it is part of `crate_name`.
+    fn entry_for(&self, crate_name: &str, name: &str) -> Option<&listfile::Entry> {
+        if crate_name == NETWORK_CRATE
+            && let Some(entry) = self.network.get(name)
+        {
+            return Some(entry);
+        }
+        self.general.get(name).copied()
+    }
+}
+
+/// Which reviewed entries were found in use.
 #[derive(Default)]
-struct Usage {
-    features: BTreeSet<String>,
-    used_by: BTreeSet<String>,
+struct Seen {
+    general: BTreeSet<String>,
+    network: BTreeSet<String>,
 }
 
 /// Layer 2: built on its own, each library crate may contain only third-party crates that were
-/// reviewed and listed, with only the reviewed features where the list pins them.
+/// reviewed and listed, with only the reviewed features where the list pins them. Network-capable
+/// libraries may appear in `network-manager` alone.
 pub fn reviewed_dependencies(workspace: &Workspace) -> Result<Check, String> {
     let mut check = Check::new("library crates are built from reviewed third-party crates only");
     let entries = listfile::read(&workspace.root.join(REVIEWED_LIST))?;
-    for entry in entries.iter().filter(|entry| entry.section != "crates") {
-        check.problem(format!(
-            "{REVIEWED_LIST}: unknown section [{}] (entry {})",
-            entry.section, entry.key
-        ));
+    for entry in &entries {
+        if entry.section != "crates" && entry.section != NETWORK_CRATE {
+            check.problem(format!(
+                "{REVIEWED_LIST}: unknown section [{}] (entry {})",
+                entry.section, entry.key
+            ));
+        }
     }
-    let reviewed = listfile::section(&entries, "crates");
+    let reviewed = Reviewed {
+        general: listfile::section(&entries, "crates"),
+        network: listfile::section(&entries, NETWORK_CRATE),
+    };
 
     let members = workspace.members();
     let first_party: BTreeSet<&str> = members.iter().map(Member::name).collect();
-    let mut used: BTreeMap<String, Usage> = BTreeMap::new();
-    let mut libraries = 0;
-    for member in members.iter().filter(|member| member.is_library_crate()) {
-        libraries += 1;
-        for (name, features) in resolved_graph(workspace, member.name(), "all")? {
-            if first_party.contains(name.as_str()) {
-                continue;
-            }
-            let usage = used.entry(name).or_default();
-            usage.features.extend(features);
-            usage.used_by.insert(member.name().to_owned());
+    let judged: Vec<&Member<'_>> = members.iter().filter(|member| is_judged(member)).collect();
+    let network_graph = if first_party.contains(NETWORK_CRATE) {
+        Some(resolved_graph(workspace, NETWORK_CRATE, "all", true)?)
+    } else {
+        None
+    };
+
+    let mut seen = Seen::default();
+    let mut third_party: BTreeSet<String> = BTreeSet::new();
+    for member in &judged {
+        let graph = resolved_graph(workspace, member.name(), "all", true)?;
+        third_party.extend(
+            graph
+                .keys()
+                .filter(|name| !first_party.contains(name.as_str()))
+                .cloned(),
+        );
+        for problem in library_problems(
+            member.name(),
+            &graph,
+            network_graph.as_ref(),
+            &reviewed,
+            &first_party,
+            &mut seen,
+        ) {
+            check.problem(problem);
+        }
+        for problem in declared_feature_problems(member, &reviewed) {
+            check.problem(problem);
         }
     }
 
-    for (name, usage) in &used {
-        let used_by = usage
-            .used_by
-            .iter()
-            .map(String::as_str)
-            .collect::<Vec<_>>()
-            .join(", ");
-        let exempt = usage
-            .used_by
-            .iter()
-            .all(|user| MAY_USE_NETWORK.contains(&user.as_str()));
-        if matches_any(name, NETWORK_CAPABLE) && !exempt {
-            check.problem(format!(
-                "{name} can open network connections and is pulled in by {used_by}; only network-manager may use such a library"
-            ));
-        }
-        if matches_any(name, USER_INTERFACE) {
-            check.problem(format!(
-                "{name} is a desktop or windowing library and is pulled in by {used_by}; library crates must not depend on one"
-            ));
-        }
-        match reviewed.get(name.as_str()) {
-            None => check.problem(format!(
-                "{name} is not on the reviewed list (pulled in by {used_by}); review it and add it to {REVIEWED_LIST}"
-            )),
-            Some(entry) if entry.value.is_some() => {
-                let allowed: BTreeSet<String> = entry.values().into_iter().collect();
-                let extra: Vec<&str> = usage
-                    .features
-                    .difference(&allowed)
-                    .map(String::as_str)
-                    .collect();
-                if !extra.is_empty() {
-                    check.problem(format!(
-                        "{name} is built with features that were not reviewed: {} (pulled in by {used_by})",
-                        extra.join(", ")
-                    ));
-                }
-            }
-            Some(_) => {}
-        }
-    }
-    for name in reviewed.keys() {
-        if !used.contains_key(*name) {
+    for name in reviewed.general.keys() {
+        if !seen.general.contains(*name) {
             check.problem(format!(
                 "{name} is on the reviewed list but no library crate uses it any more; remove it from {REVIEWED_LIST}"
             ));
         }
     }
+    for (name, entry) in &reviewed.network {
+        if !seen.network.contains(*name) {
+            check.problem(format!(
+                "{name} is listed under [{NETWORK_CRATE}] but that crate does not use it; remove it from {REVIEWED_LIST}"
+            ));
+        } else if reviewed.general.contains_key(name) && entry.value.is_none() {
+            check.problem(format!(
+                "{name} is listed under [crates] and again under [{NETWORK_CRATE}] without features; one line is enough"
+            ));
+        }
+    }
 
     check.note(format!(
-        "{libraries} library crates, {} third-party crates (ordinary and build dependencies, every feature, every platform)",
-        used.len()
+        "{} crates judged, {} third-party crates (ordinary and build dependencies, every feature, every platform)",
+        judged.len(),
+        third_party.len()
     ));
+    if let Some(graph) = &network_graph {
+        let network_capable: Vec<&str> = graph
+            .keys()
+            .map(String::as_str)
+            .filter(|name| matches_any(name, NETWORK_CAPABLE))
+            .collect();
+        check.note(format!(
+            "network-capable libraries, in {NETWORK_CRATE} only: {}",
+            network_capable.join(", ")
+        ));
+    }
+    Ok(check)
+}
+
+/// Library crates, and the programs that are built from them alone. The desktop shell is judged
+/// separately, because the desktop framework brings libraries no library crate may use.
+fn is_judged(member: &Member<'_>) -> bool {
+    member.is_library_crate() || JUDGED_PROGRAMS.contains(&member.name())
+}
+
+/// What is wrong with the third-party crates one first-party crate is built from.
+fn library_problems(
+    crate_name: &str,
+    graph: &Graph,
+    network_graph: Option<&Graph>,
+    reviewed: &Reviewed<'_>,
+    first_party: &BTreeSet<&str>,
+    seen: &mut Seen,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let is_network_crate = crate_name == NETWORK_CRATE;
+    // A crate that is built on network-manager contains everything network-manager does. Those
+    // crates are network-manager's to answer for; this crate answers for the rest.
+    let through_network_crate = if !is_network_crate && graph.contains_key(NETWORK_CRATE) {
+        network_graph
+    } else {
+        None
+    };
+
+    for (name, features) in graph {
+        if first_party.contains(name.as_str()) {
+            continue;
+        }
+        if through_network_crate.is_some_and(|network| network.contains_key(name)) {
+            continue;
+        }
+        if matches_any(name, NETWORK_CAPABLE) && !is_network_crate {
+            problems.push(format!(
+                "{name} can open network connections and is pulled in by {crate_name}; only {NETWORK_CRATE} may use such a library"
+            ));
+        }
+        if matches_any(name, USER_INTERFACE) {
+            problems.push(format!(
+                "{name} is a desktop or windowing library and is pulled in by {crate_name}; library crates must not depend on one"
+            ));
+        }
+        let Some(entry) = reviewed.entry_for(crate_name, name) else {
+            let section = if is_network_crate { NETWORK_CRATE } else { "crates" };
+            problems.push(format!(
+                "{name} is not on the reviewed list (pulled in by {crate_name}); review it and add it to [{section}] in {REVIEWED_LIST}"
+            ));
+            continue;
+        };
+        if entry.section == NETWORK_CRATE {
+            seen.network.insert(name.clone());
+        } else {
+            seen.general.insert(name.clone());
+        }
+        if entry.value.is_some() {
+            let allowed: BTreeSet<String> = entry.values().into_iter().collect();
+            let extra: Vec<&str> = features.difference(&allowed).map(String::as_str).collect();
+            if !extra.is_empty() {
+                problems.push(format!(
+                    "{name} is built with features that were not reviewed: {} (pulled in by {crate_name})",
+                    extra.join(", ")
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// The features a crate asks for in its own manifest, for the crates whose features the list pins.
+///
+/// When a crate is built on `network-manager`, the features of shared crates are the union of both,
+/// so the graph cannot show which of the two asked for a feature. The manifest can.
+fn declared_feature_problems(member: &Member<'_>, reviewed: &Reviewed<'_>) -> Vec<String> {
+    let mut problems = Vec::new();
+    for dependency in &member.package.dependencies {
+        if dependency.path.is_some() || dependency.kind.as_deref() == Some("dev") {
+            continue;
+        }
+        let Some(entry) = reviewed.entry_for(member.name(), &dependency.name) else {
+            continue;
+        };
+        if entry.value.is_none() {
+            continue;
+        }
+        let allowed: BTreeSet<String> = entry.values().into_iter().collect();
+        let mut asked: BTreeSet<String> = dependency.features.iter().cloned().collect();
+        if dependency.uses_default_features {
+            asked.insert("default".to_owned());
+        }
+        let extra: Vec<&str> = asked.difference(&allowed).map(String::as_str).collect();
+        if !extra.is_empty() {
+            problems.push(format!(
+                "{} asks for features of {} that were not reviewed for it: {}",
+                member.name(),
+                dependency.name,
+                extra.join(", ")
+            ));
+        }
+    }
+    problems
+}
+
+/// Test hooks stay out of products: no program is built with a feature that exists for tests, and
+/// none is built from the test helpers.
+pub fn test_hooks_stay_out_of_programs(workspace: &Workspace) -> Result<Check, String> {
+    let mut check = Check::new("no program is built with test hooks");
+    let members = workspace.members();
+    let first_party: BTreeSet<&str> = members.iter().map(Member::name).collect();
+    let mut programs = Vec::new();
+    for member in members
+        .iter()
+        .filter(|member| member.package.has_program() && !DEVELOPMENT_TOOLS.contains(&member.name()))
+    {
+        programs.push(member.name());
+        // What a plain `cargo build` of the program contains.
+        let graph = resolved_graph(workspace, member.name(), "all", false)?;
+        for problem in test_hook_problems(member.name(), &graph, &first_party) {
+            check.problem(problem);
+        }
+    }
+    check.note(format!("programs: {}", programs.join(", ")));
+    Ok(check)
+}
+
+fn test_hook_problems(program: &str, graph: &Graph, first_party: &BTreeSet<&str>) -> Vec<String> {
+    let mut problems = Vec::new();
+    if graph.contains_key(TEST_SUPPORT) {
+        problems.push(format!(
+            "{program} is built from {TEST_SUPPORT}, which is for tests only"
+        ));
+    }
+    for (name, features) in graph {
+        if !first_party.contains(name.as_str()) {
+            continue;
+        }
+        for feature in features {
+            if TEST_ONLY_FEATURES.contains(&feature.as_str()) {
+                problems.push(format!(
+                    "{program} is built with the `{feature}` feature of {name}, which exists for tests only"
+                ));
+            }
+        }
+    }
+    problems
+}
+
+/// Each library crate must build when it is the only thing being built. In a build of the whole
+/// workspace a crate can lean, unnoticed, on a feature that only another crate switched on.
+pub fn library_crates_build_alone(workspace: &Workspace) -> Result<Check, String> {
+    let mut check = Check::new("each library crate builds on its own");
+    let mut built = 0;
+    for member in workspace
+        .members()
+        .iter()
+        .filter(|member| member.is_library_crate())
+    {
+        let finished = process::run(
+            "cargo",
+            &[
+                "check",
+                "--locked",
+                "--quiet",
+                "--lib",
+                "--package",
+                member.name(),
+            ],
+            &[],
+            &workspace.root,
+        )?;
+        if finished.success {
+            built += 1;
+        } else {
+            let last_lines: Vec<&str> = finished.stderr.trim().lines().rev().take(12).collect();
+            let shown: Vec<&str> = last_lines.into_iter().rev().collect();
+            check.problem(format!(
+                "{} does not build on its own:\n{}",
+                member.name(),
+                shown.join("\n")
+            ));
+        }
+    }
+    check.note(format!("{built} crates"));
     Ok(check)
 }
 
@@ -412,7 +641,7 @@ pub fn shell_network_libraries(workspace: &Workspace) -> Result<Check, String> {
     }
 
     for target in SHELL_TARGETS {
-        let graph = resolved_graph(workspace, SHELL, target)?;
+        let graph = resolved_graph(workspace, SHELL, target, true)?;
         let recorded = listfile::section(&entries, target);
         let present: Vec<String> = graph
             .keys()
@@ -488,33 +717,31 @@ fn list_or_none(items: &[&str]) -> String {
     }
 }
 
-/// The crates one crate is built from when it is built on its own with every feature it declares,
-/// each with the features that enables. `target` is a target triple, or `all` for every platform.
+/// The crates one crate is built from when it is built on its own, each with the features that
+/// enables. With `every_feature` the crate is built with every feature it declares, otherwise as a
+/// plain build would. `target` is a target triple, or `all` for every platform.
 fn resolved_graph(
     workspace: &Workspace,
     crate_name: &str,
     target: &str,
-) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
-    let listing = process::run_checked(
-        "cargo",
-        &[
-            "tree",
-            "--locked",
-            "--package",
-            crate_name,
-            "--all-features",
-            "--edges",
-            "normal,build",
-            "--target",
-            target,
-            "--prefix",
-            "none",
-            "--format",
-            "{p}|{f}",
-        ],
-        &workspace.root,
-    )?;
-    let mut graph: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    every_feature: bool,
+) -> Result<Graph, String> {
+    let mut arguments = vec!["tree", "--locked", "--package", crate_name];
+    if every_feature {
+        arguments.push("--all-features");
+    }
+    arguments.extend([
+        "--edges",
+        "normal,build",
+        "--target",
+        target,
+        "--prefix",
+        "none",
+        "--format",
+        "{p}|{f}",
+    ]);
+    let listing = process::run_checked("cargo", &arguments, &workspace.root)?;
+    let mut graph = Graph::new();
     for line in listing.lines() {
         if let Some((name, features)) = parse_tree_line(line) {
             graph
@@ -796,5 +1023,155 @@ snapshots:
             .map(str::to_owned)
             .collect();
         assert_eq!(names, expected);
+    }
+
+    fn lists(text: &str) -> Vec<listfile::Entry> {
+        listfile::parse(text).unwrap()
+    }
+
+    fn reviewed(entries: &[listfile::Entry]) -> Reviewed<'_> {
+        Reviewed {
+            general: listfile::section(entries, "crates"),
+            network: listfile::section(entries, NETWORK_CRATE),
+        }
+    }
+
+    const REVIEWED: &str = "\
+[crates]
+serde
+tokio = rt, sync
+[network-manager]
+reqwest
+tokio = net, rt, sync
+";
+
+    fn problems_of(crate_name: &str, graph: &Graph, network: &Graph) -> String {
+        let entries = lists(REVIEWED);
+        let first_party: BTreeSet<&str> = ["network-manager", "download-engine", "storage"].into();
+        let mut seen = Seen::default();
+        library_problems(
+            crate_name,
+            graph,
+            Some(network),
+            &reviewed(&entries),
+            &first_party,
+            &mut seen,
+        )
+        .join("\n")
+    }
+
+    fn network_graph() -> Graph {
+        graph_of(&[
+            ("network-manager", &[]),
+            ("reqwest", &[]),
+            ("tokio", &["net", "rt", "sync"]),
+            ("serde", &[]),
+        ])
+    }
+
+    #[test]
+    fn the_network_crate_is_judged_by_its_own_section() {
+        let entries = lists(REVIEWED);
+        let first_party: BTreeSet<&str> = ["network-manager"].into();
+        let network = network_graph();
+        let mut seen = Seen::default();
+        let problems = library_problems(
+            "network-manager",
+            &network,
+            Some(&network),
+            &reviewed(&entries),
+            &first_party,
+            &mut seen,
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        // Its own section answers for the client and for the wider features of the runtime.
+        assert!(seen.network.contains("reqwest") && seen.network.contains("tokio"));
+        assert!(seen.general.contains("serde"));
+
+        // A feature beyond the ones reviewed for it is refused there too.
+        let mut wider = network.clone();
+        wider
+            .entry("tokio".to_owned())
+            .or_default()
+            .insert("process".to_owned());
+        assert!(
+            problems_of("network-manager", &wider, &network)
+                .contains("tokio is built with features that were not reviewed: process")
+        );
+    }
+
+    #[test]
+    fn a_crate_built_on_the_network_crate_answers_only_for_what_it_adds() {
+        let network = network_graph();
+        let engine = graph_of(&[
+            ("download-engine", &[]),
+            ("network-manager", &[]),
+            ("reqwest", &[]),
+            ("tokio", &["net", "rt", "sync"]),
+            ("serde", &[]),
+        ]);
+        assert_eq!(problems_of("download-engine", &engine, &network), "");
+
+        // A network library of its own is another matter, whatever else it is built on.
+        let mut own_client = engine.clone();
+        own_client.insert("ureq".to_owned(), BTreeSet::new());
+        let problems = problems_of("download-engine", &own_client, &network);
+        assert!(
+            problems.contains("ureq can open network connections and is pulled in by download-engine"),
+            "{problems}"
+        );
+        assert!(
+            problems.contains("ureq is not on the reviewed list"),
+            "{problems}"
+        );
+    }
+
+    #[test]
+    fn a_crate_that_is_not_built_on_the_network_crate_may_contain_nothing_of_it() {
+        let network = network_graph();
+        let storage = graph_of(&[
+            ("storage", &[]),
+            ("reqwest", &[]),
+            ("tokio", &["net", "rt"]),
+            ("serde", &[]),
+        ]);
+        let problems = problems_of("storage", &storage, &network);
+        assert!(
+            problems.contains("reqwest can open network connections and is pulled in by storage"),
+            "{problems}"
+        );
+        // The line in the network crate's section does not cover any other crate.
+        assert!(
+            problems.contains("reqwest is not on the reviewed list (pulled in by storage)"),
+            "{problems}"
+        );
+        assert!(
+            problems
+                .contains("tokio is built with features that were not reviewed: net (pulled in by storage)"),
+            "{problems}"
+        );
+    }
+
+    #[test]
+    fn a_program_built_with_test_hooks_is_refused() {
+        let first_party: BTreeSet<&str> = ["dlm-engine", "network-manager", "test-support"].into();
+        let plain = graph_of(&[
+            ("dlm-engine", &[]),
+            ("network-manager", &[]),
+            ("reqwest", &["testing"]),
+        ]);
+        // A feature of that name in a third-party crate is not ours to judge.
+        assert!(test_hook_problems("dlm-engine", &plain, &first_party).is_empty());
+
+        let hooked = graph_of(&[("dlm-engine", &[]), ("network-manager", &["testing"])]);
+        let problems = test_hook_problems("dlm-engine", &hooked, &first_party).join("\n");
+        assert!(
+            problems.contains("built with the `testing` feature of network-manager"),
+            "{problems}"
+        );
+
+        let with_helpers = graph_of(&[("dlm-engine", &[]), ("test-support", &[])]);
+        let problems = test_hook_problems("dlm-engine", &with_helpers, &first_party).join("\n");
+        assert!(problems.contains("is built from test-support"), "{problems}");
     }
 }

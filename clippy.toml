@@ -3,9 +3,12 @@ allow-unwrap-in-tests = true
 # Architectural restrictions (docs/architecture.md, section 18.3, layer 1).
 #
 # Sockets, name resolution and HTTP belong to `network-manager` only. Starting another program
-# belongs to `platform-services`, `media-manager` and `ffmpeg-worker` only. None of those needs an
-# exception yet, so no product crate may use the types below. The development tool `xtask` starts
-# cargo and is the single listed exception; the architecture check verifies that list.
+# belongs to `platform-services`, `media-manager` and `ffmpeg-worker` only. The few files that need
+# an exception say so with an `allow` attribute, and `cargo xtask check-architecture` compares those
+# attributes with a short list (xtask/src/sources.rs): the resolver in `network-manager`, the
+# loopback sockets of the test server, and the development tool `xtask`, which starts cargo.
+#
+# `allow-invalid` is set where a path only exists in crates that depend on the library in question.
 disallowed-types = [
     { path = "std::net::TcpStream", reason = "outbound connections belong to network-manager" },
     { path = "std::net::TcpListener", reason = "the application opens no listening socket" },
@@ -13,10 +16,30 @@ disallowed-types = [
     { path = "std::process::Command", reason = "only platform-services and the media crates may start programs" },
     { path = "tokio::net::TcpStream", reason = "outbound connections belong to network-manager", allow-invalid = true },
     { path = "tokio::net::TcpListener", reason = "the application opens no listening socket", allow-invalid = true },
+    { path = "tokio::net::TcpSocket", reason = "outbound connections belong to network-manager", allow-invalid = true },
     { path = "tokio::net::UdpSocket", reason = "outbound connections belong to network-manager", allow-invalid = true },
     { path = "tokio::process::Command", reason = "only platform-services and the media crates may start programs", allow-invalid = true },
+    # The engine downloads and does nothing else: no request of its making has a body
+    # (docs/architecture.md, section 18.1, PR-3).
+    { path = "reqwest::Body", reason = "requests have no body: the engine only downloads", allow-invalid = true },
 ]
 
 disallowed-methods = [
-    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "name resolution belongs to network-manager" },
+    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "name resolution belongs to network-manager's resolver" },
+    { path = "tokio::net::lookup_host", reason = "name resolution belongs to network-manager's resolver", allow-invalid = true },
+    # Inside `network-manager` too, a request is a GET or a HEAD and is built in one place.
+    { path = "reqwest::Client::post", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
+    { path = "reqwest::Client::put", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
+    { path = "reqwest::Client::patch", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
+    { path = "reqwest::Client::delete", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
+    { path = "reqwest::Client::request", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
+    { path = "reqwest::Client::execute", reason = "requests are built by Client::get and Client::head only", allow-invalid = true },
+    { path = "reqwest::Request::new", reason = "requests are built by Client::get and Client::head only", allow-invalid = true },
+    { path = "reqwest::Request::method_mut", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
+    { path = "reqwest::Request::body_mut", reason = "requests have no body: the engine only downloads", allow-invalid = true },
+    { path = "reqwest::RequestBuilder::body", reason = "requests have no body: the engine only downloads", allow-invalid = true },
+    { path = "reqwest::RequestBuilder::form", reason = "requests have no body: the engine only downloads", allow-invalid = true },
+    { path = "reqwest::RequestBuilder::json", reason = "requests have no body: the engine only downloads", allow-invalid = true },
+    { path = "reqwest::RequestBuilder::multipart", reason = "requests have no body: the engine only downloads", allow-invalid = true },
+    { path = "reqwest::RequestBuilder::from_parts", reason = "requests are built by Client::get and Client::head only", allow-invalid = true },
 ]

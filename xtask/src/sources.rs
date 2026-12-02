@@ -126,6 +126,11 @@ struct Exception {
 /// `expect` attribute anywhere else fails the check.
 const EXCEPTIONS: &[Exception] = &[
     Exception {
+        path: "crates/network-manager/src/resolver.rs",
+        lint: "clippy::disallowed_methods",
+        reason: "the one place where a host name is looked up; the address rules are applied to the result before any connection",
+    },
+    Exception {
         path: "tests/support/src/sockets.rs",
         lint: "clippy::disallowed_types",
         reason: "the test server and the catch-all listener: loopback sockets for tests, never part of a product build",

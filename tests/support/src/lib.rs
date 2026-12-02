@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 pub use catchall::{Capture, CatchAll};
 pub use content::{Content, hex, sha256_of, sha256_of_file};
 pub use server::{FileResource, Framing, Payload, Ranges, Reply, Request, TestServer, Then};
+pub use sockets::unused_port;
 pub use tempfile::TempDir;
 pub use tls::{Leaf, ServerIdentity, ServerTls, TestAuthority, TlsVersions};
 

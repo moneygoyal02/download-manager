@@ -3,6 +3,10 @@
 //! A restriction that is configured but never fires protects nothing. This check writes a small
 //! scratch workspace that uses the same lint levels and the same `clippy.toml` as this repository,
 //! puts one violation in each file, runs the linter, and requires the expected refusal for each.
+//!
+//! One of the scratch crates depends on the runtime and on the HTTP client, in the versions this
+//! repository is locked to, so that the restrictions on their sockets and on uploads are proved
+//! as well. Nothing is fetched for it: it is built from what cargo has already downloaded.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -74,6 +78,82 @@ const PROBES: &[Probe] = &[
     },
 ];
 
+/// Violations that need the runtime or the HTTP client to be written at all.
+const NETWORK_PROBES: &[Probe] = &[
+    Probe {
+        file: "runtime_connection",
+        lint: "clippy::disallowed_types",
+        what: "opening an outbound connection through the runtime",
+        source: "pub async fn probe() {\n    let _ = tokio::net::TcpStream::connect(\"127.0.0.1:9\").await;\n}\n",
+    },
+    Probe {
+        file: "runtime_listener",
+        lint: "clippy::disallowed_types",
+        what: "opening a listening socket through the runtime",
+        source: "pub async fn probe() {\n    let _ = tokio::net::TcpListener::bind(\"127.0.0.1:0\").await;\n}\n",
+    },
+    Probe {
+        file: "runtime_datagram",
+        lint: "clippy::disallowed_types",
+        what: "opening a datagram socket through the runtime",
+        source: "pub async fn probe() {\n    let _ = tokio::net::UdpSocket::bind(\"127.0.0.1:0\").await;\n}\n",
+    },
+    Probe {
+        file: "runtime_name_resolution",
+        lint: "clippy::disallowed_methods",
+        what: "resolving a host name through the runtime",
+        source: "pub async fn probe() {\n    let _ = tokio::net::lookup_host(\"localhost:80\").await;\n}\n",
+    },
+    Probe {
+        file: "upload_post",
+        lint: "clippy::disallowed_methods",
+        what: "building a POST request",
+        source: "pub fn probe(client: &reqwest::Client) {\n    let _ = client.post(\"http://127.0.0.1/\");\n}\n",
+    },
+    Probe {
+        file: "upload_put",
+        lint: "clippy::disallowed_methods",
+        what: "building a PUT request",
+        source: "pub fn probe(client: &reqwest::Client) {\n    let _ = client.put(\"http://127.0.0.1/\");\n}\n",
+    },
+    Probe {
+        file: "upload_patch",
+        lint: "clippy::disallowed_methods",
+        what: "building a PATCH request",
+        source: "pub fn probe(client: &reqwest::Client) {\n    let _ = client.patch(\"http://127.0.0.1/\");\n}\n",
+    },
+    Probe {
+        file: "remote_delete",
+        lint: "clippy::disallowed_methods",
+        what: "building a DELETE request",
+        source: "pub fn probe(client: &reqwest::Client) {\n    let _ = client.delete(\"http://127.0.0.1/\");\n}\n",
+    },
+    Probe {
+        file: "any_method",
+        lint: "clippy::disallowed_methods",
+        what: "building a request with a method of the caller's choice",
+        source: "pub fn probe(client: &reqwest::Client) {\n    let _ = client.request(reqwest::Method::POST, \"http://127.0.0.1/\");\n}\n",
+    },
+    Probe {
+        file: "request_body",
+        lint: "clippy::disallowed_methods",
+        what: "attaching a body to a request",
+        source: "pub fn probe(client: &reqwest::Client) {\n    let _ = client.get(\"http://127.0.0.1/\").body(\"file content\");\n}\n",
+    },
+    Probe {
+        file: "prebuilt_request",
+        lint: "clippy::disallowed_methods",
+        what: "sending a request that was built outside the two permitted calls",
+        source: "pub async fn probe(client: &reqwest::Client, request: reqwest::Request) {\n    let _ = client.execute(request).await;\n}\n",
+    },
+];
+
+/// The libraries the network probes are written against. Their versions come from the lockfile.
+const NETWORK_PROBE_LIBRARIES: &[(&str, &str)] = &[
+    ("tokio", "default-features = false, features = [\"net\"]"),
+    ("reqwest", "default-features = false"),
+];
+
 /// A crate that tries to switch the `unsafe` restriction off for itself. The compiler must refuse
 /// the attempt itself, with this error.
 const OVERRIDE_ERROR: &str = "E0453";
@@ -82,16 +162,18 @@ const OVERRIDE_SOURCE: &str = "#![allow(unsafe_code)]\n\npub fn probe(value: &u8
 pub fn restrictions(workspace: &Workspace) -> Result<Check, String> {
     let mut check = Check::new("the restrictions reject each violation they are meant to reject");
     let scratch = workspace.root.join(SCRATCH);
-    write_scratch_workspace(&workspace.root, &scratch)?;
+    write_scratch_workspace(workspace, &scratch)?;
 
-    let refused = refusals(&scratch, "probe-lints")?;
-    for probe in PROBES {
-        let expected = (probe.file.to_owned(), probe.lint.to_owned());
-        if !refused.contains(&expected) {
-            check.problem(format!(
-                "{} was not rejected: `{}` did not fire",
-                probe.what, probe.lint
-            ));
+    for (package, probes) in [("probe-lints", PROBES), ("probe-network", NETWORK_PROBES)] {
+        let refused = refusals(&scratch, package)?;
+        for probe in probes {
+            let expected = (probe.file.to_owned(), probe.lint.to_owned());
+            if !refused.contains(&expected) {
+                check.problem(format!(
+                    "{} was not rejected: `{}` did not fire",
+                    probe.what, probe.lint
+                ));
+            }
         }
     }
 
@@ -102,12 +184,13 @@ pub fn restrictions(workspace: &Workspace) -> Result<Check, String> {
 
     check.note(format!(
         "{} violations rejected, and an attempt to re-allow `unsafe` inside a crate refused",
-        PROBES.len()
+        PROBES.len() + NETWORK_PROBES.len()
     ));
     Ok(check)
 }
 
-fn write_scratch_workspace(repository: &Path, scratch: &Path) -> Result<(), String> {
+fn write_scratch_workspace(workspace: &Workspace, scratch: &Path) -> Result<(), String> {
+    let repository = workspace.root.as_path();
     let manifest = read(&repository.join("Cargo.toml"))?;
     let lints = workspace_lints(&manifest);
     if !lints.contains("unsafe_code") || !lints.contains("disallowed_types") {
@@ -116,7 +199,8 @@ fn write_scratch_workspace(repository: &Path, scratch: &Path) -> Result<(), Stri
 
     let lint_sources = scratch.join("lints").join("src");
     let override_sources = scratch.join("override").join("src");
-    for folder in [&lint_sources, &override_sources] {
+    let network_sources = scratch.join("network").join("src");
+    for folder in [&lint_sources, &override_sources, &network_sources] {
         std::fs::create_dir_all(folder)
             .map_err(|error| format!("could not create {}: {error}", folder.display()))?;
     }
@@ -124,7 +208,14 @@ fn write_scratch_workspace(repository: &Path, scratch: &Path) -> Result<(), Stri
     // The same lint levels and the same lint configuration as the real workspace, copied verbatim.
     write(
         &scratch.join("Cargo.toml"),
-        &format!("[workspace]\nresolver = \"3\"\nmembers = [\"lints\", \"override\"]\n\n{lints}"),
+        &format!(
+            "[workspace]\nresolver = \"3\"\nmembers = [\"lints\", \"override\", \"network\"]\n\n{lints}"
+        ),
+    )?;
+    // The same locked versions as the repository, so that nothing has to be resolved or fetched.
+    write(
+        &scratch.join("Cargo.lock"),
+        &read(&repository.join("Cargo.lock"))?,
     )?;
     write(
         &scratch.join("clippy.toml"),
@@ -142,11 +233,49 @@ fn write_scratch_workspace(repository: &Path, scratch: &Path) -> Result<(), Stri
     }
     write(&lint_sources.join("lib.rs"), &library)?;
 
+    let mut network_manifest = package_manifest("probe-network");
+    network_manifest.push_str("\n[dependencies]\n");
+    for (name, options) in NETWORK_PROBE_LIBRARIES {
+        let version = locked_version(workspace, name)?;
+        network_manifest.push_str(&format!("{name} = {{ version = \"={version}\", {options} }}\n"));
+    }
+    write(&scratch.join("network").join("Cargo.toml"), &network_manifest)?;
+    let mut library = String::new();
+    for probe in NETWORK_PROBES {
+        library.push_str(&format!("pub mod {};\n", probe.file));
+        write(&network_sources.join(format!("{}.rs", probe.file)), probe.source)?;
+    }
+    write(&network_sources.join("lib.rs"), &library)?;
+
     write(
         &scratch.join("override").join("Cargo.toml"),
         &package_manifest("probe-override"),
     )?;
     write(&override_sources.join("lib.rs"), OVERRIDE_SOURCE)
+}
+
+/// The version of a third-party crate that the repository's lockfile holds. The probes are built
+/// against exactly that one, so the restrictions are proved for the code that is really used.
+fn locked_version(workspace: &Workspace, name: &str) -> Result<String, String> {
+    let mut versions: Vec<&str> = workspace
+        .metadata
+        .packages
+        .iter()
+        .filter(|package| package.is_third_party() && package.name == name)
+        .map(|package| package.version.as_str())
+        .collect();
+    versions.sort_unstable();
+    versions.dedup();
+    match versions.as_slice() {
+        [version] => Ok((*version).to_owned()),
+        [] => Err(format!(
+            "{name} is not in the lockfile, so its restrictions cannot be probed"
+        )),
+        several => Err(format!(
+            "{name} is locked in {} versions; the probe does not know which to use",
+            several.len()
+        )),
+    }
 }
 
 fn package_manifest(name: &str) -> String {
@@ -181,6 +310,8 @@ fn refusals(scratch: &Path, package: &str) -> Result<BTreeSet<(String, String)>,
         &[
             "clippy",
             "--quiet",
+            // Nothing may be fetched for a probe: it is built from what is already on this machine.
+            "--offline",
             "--package",
             package,
             "--message-format",

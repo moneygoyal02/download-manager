@@ -57,6 +57,12 @@ pub struct Dependency {
     pub kind: Option<String>,
     /// Set when the dependency is another crate in this repository.
     pub path: Option<PathBuf>,
+    /// The features this manifest asks for.
+    #[serde(default)]
+    pub features: Vec<String>,
+    /// Whether this manifest leaves the dependency's default features on.
+    #[serde(default)]
+    pub uses_default_features: bool,
 }
 
 #[derive(Debug, Deserialize)]

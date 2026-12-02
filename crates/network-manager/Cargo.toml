@@ -1,0 +1,38 @@
+[package]
+name = "network-manager"
+description = "The only crate that opens a connection: HTTP client, address rules, response checks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Test hooks: a resolver that answers from a table, and a way to hand the client the certificate
+# authority of the test server. Never part of a product build: `cargo xtask check-architecture`
+# refuses a program that is built with it.
+testing = []
+
+[dependencies]
+bytes = { workspace = true }
+flate2 = { workspace = true }
+httpdate = { workspace = true }
+ipc-protocol = { workspace = true }
+reqwest = { workspace = true }
+rustls = { workspace = true }
+rustls-native-certs = { workspace = true }
+thiserror = { workspace = true }
+# `net` is for looking up host names. This is the only product crate that may enable it.
+tokio = { workspace = true, features = ["net"] }
+tracing = { workspace = true }
+url = { workspace = true }
+webpki-roots = { workspace = true }
+
+[dev-dependencies]
+# The crate itself, so that its own tests are built with the test hooks.
+network-manager = { path = ".", features = ["testing"] }
+proptest = { workspace = true }
+test-support = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true
