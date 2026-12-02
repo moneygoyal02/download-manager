@@ -1,0 +1,97 @@
+A disk that stands still, and the second connection that was opened for it: the trace, and the test.
+
+Found in the measurements of Phase 4B on 2026-12-03, in the second run of the scenario `large`: 8 GiB from a
+server at full speed, the Balanced mode, the controller free (commit f32c4a1). By then the session had written
+about 46 GiB, and the drive's fast cache was used up. The drive stopped taking writes three times: for 30 s, for
+18 s and for 3 s.
+
+1. What the download received, second by second (engine-progress.csv of that run)
+
+     1.0 s    394.8 MiB
+     2.0 s   1084.6 MiB
+     3.0 s   1636.4 MiB
+     4.0 s   1971.9 MiB
+     ... nothing arrives from   4.0 s to  34.0 s:  1971.9 MiB all the while
+    35.0 s   2292.1 MiB
+    36.0 s   3248.6 MiB
+     ... nothing arrives from  36.0 s to  54.0 s:  3248.6 MiB all the while
+    55.0 s   3413.4 MiB
+    56.0 s   3640.2 MiB
+    57.1 s   4130.6 MiB
+    58.0 s   4252.3 MiB
+    59.0 s   4489.1 MiB
+    60.0 s   4700.6 MiB
+    61.0 s   5033.7 MiB
+    62.0 s   5365.1 MiB
+    63.0 s   5799.4 MiB
+    64.0 s   6394.3 MiB
+    65.0 s   7011.4 MiB
+     ... nothing arrives from  65.0 s to  68.0 s:  7011.4 MiB all the while
+    69.0 s   7022.1 MiB
+    70.0 s   7026.1 MiB
+    71.0 s   7462.2 MiB
+    72.0 s   7882.0 MiB
+
+   While the drive stood still, the sixteen buffers of the pool were full and the connection was not read:
+   the server was slowed by the network itself, as the design has it. Nothing was lost and the file was whole.
+
+2. What the controller was told at the end of each epoch, and what it said (engine-decisions.csv of that run)
+
+     at       connections  rate       share of the epoch    processor   decision
+                           MiB/s      spent waiting for     share
+                                      the disk
+      3.0 s      1        599.8      0.008                0.916       Steady(Processor) -> 1
+      6.0 s      1         86.7      0.002                0.120       Trying -> 2
+     34.7 s      2          1.1      0.543                0.002       TakenBack { gain: -0.9871454932697526 } -> 1
+     36.0 s      1        927.9      0.109                1.310       Steady(HoldDown) -> 1
+     39.0 s      1         32.9      0.000                0.047       Steady(HoldDown) -> 1
+     42.0 s      1          0.0      0.000                0.000       Steady(HoldDown) -> 1
+     45.0 s      1          0.0      0.000                0.000       Steady(HoldDown) -> 1
+     48.0 s      1          0.0      0.000                0.000       Steady(HoldDown) -> 1
+     51.0 s      1          0.0      0.000                0.000       Steady(HoldDown) -> 1
+     54.0 s      1          0.0      0.000                0.000       Steady(HoldDown) -> 1
+     57.1 s      1        254.2      1.000                0.628       Steady(HoldDown) -> 1
+     60.0 s      1        221.6      0.007                0.796       Steady(HoldDown) -> 1
+     63.0 s      1        383.7      0.008                1.094       Steady(HoldDown) -> 1
+     66.0 s      1        353.7      0.005                0.604       Steady(Processor) -> 1
+     69.0 s      1          2.3      1.000                0.005       Steady(Disk) -> 1
+     72.0 s      1        310.9      0.652                0.453       Disk -> 1
+
+   At 6.0 s the drive had stood still for two seconds. The rate had fallen to a seventh, the processor was idle,
+   nothing had failed, and the share of the epoch spent waiting for the disk read 0.002: a wait was counted when
+   it ended, and this one had not ended. So the controller did what it does when a download slows down for no
+   reason it can see, and tried a second connection. The file had to be given its full length first, which went
+   through the writer and so waited behind the write that stood still, until 34.7 s. Then the permit for the
+   second connection was taken, the addition was judged in the same moment (it had brought nothing: gain -0.99),
+   and the permit was given back before a connection came about. The engine counts its connections by their
+   permits, so its report says two for that run; the server saw one. From 42 s to 54 s the same reading shows
+   again: nothing arrives, and the wait reads 0.000 until it is over, when it reads 1.000.
+
+   The rule that was broken is the controller's own: no further connection while the disk is the slow side
+   (docs/download-engine.md, section 13). It held for a disk that is slow, and failed for one that stands still.
+
+3. The change
+
+   A wait counts while it lasts (crates/segment-manager/src/waits.rs): the time the connections of a download
+   have waited for a buffer, and for the writer to take one, includes the part of every wait that is still
+   going on. The coordinator takes the difference from one epoch to the next.
+
+4. The test (crates/download-engine/tests/engine/adaptive.rs,
+   a_disk_that_stands_still_for_many_epochs_is_no_reason_for_a_further_connection)
+
+   A fast server, epochs of 400 ms, and a partial file whose write at 256 KiB takes 2.5 s. With waits counted at
+   their end, as before, three runs of three fail, each with the two changes of the measurement:
+
+     [(421.0943ms, 2, "more connections are tried"), (2.5241335s, 1, "the added connections did not pay (gain -0.97)")]
+     [(421.4121ms, 2, "more connections are tried"), (2.5242696s, 1, "the added connections did not pay (gain -0.97)")]
+     [(417.2428ms, 2, "more connections are tried"), (2.5375055s, 1, "the added connections did not pay (gain -0.97)")]
+
+   With the change the test passes: no change of the number of connections while the disk stands still, and one
+   connection at the server. Repeated 24 times, six at a time, and the ten tests of the controller nine times,
+   three at a time: no failure.
+
+5. What stays as it is
+
+   While the file is given its length for a second connection, the download's supervisor waits for the writer.
+   If the disk stands still at that very moment, nothing is decided until it moves again, and a request to stop
+   the download is carried out only then. The connections themselves stop reading at once.

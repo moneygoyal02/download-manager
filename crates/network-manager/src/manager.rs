@@ -97,14 +97,21 @@ pub struct HostFacts {
     pub ranges: RangeTrust,
 }
 
-/// The connections of one download.
+/// The connections of one download, counted by its permits.
+///
+/// A permit counts as a connection from the moment it is taken until it is given back: that is
+/// what the ceilings are held against. So these numbers are never smaller than the sockets the
+/// download had, and they are larger by every permit with which no socket came about: a
+/// connection the server refused, and one the download gave up before it had opened it. A
+/// server never sees more connections than these numbers say, which is what the tests hold
+/// them to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct ConnectionCount {
-    /// Open now.
+    /// Held now: connections that are open or about to be opened.
     pub open: usize,
-    /// The most that were open at the same moment.
+    /// The most that were held at the same moment.
     pub most_at_once: usize,
-    /// How many were opened in all.
+    /// How many were taken in all.
     pub opened: u64,
 }
 

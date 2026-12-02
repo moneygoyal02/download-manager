@@ -343,10 +343,10 @@ struct Epochs {
     controller: Controller,
     sampler: Sampler,
     /// When the last epoch ended, what the download had received by then, and how long its
-    /// connections had waited for buffers.
+    /// connections had waited for the disk by then: for a buffer, and for the writer.
     last_at: Instant,
     last_bytes: u64,
-    last_wait_for_buffers: Duration,
+    last_wait: Duration,
 }
 
 /// One decision of the controller for a measurement: what it was given and what it said, as
@@ -989,7 +989,7 @@ impl Coordinator {
                 sampler,
                 last_at: now,
                 last_bytes: self.board.bytes(),
-                last_wait_for_buffers: self.pool.waited(),
+                last_wait: self.pool.waited() + transfer.waited_for_writer(),
             }
         });
         let epoch = self.config.epoch.max(Duration::from_millis(10));
@@ -1073,9 +1073,11 @@ impl Coordinator {
         // fewer than the download had is then what the server accepted.
         let active = transfer.live() + since.turned_away_and_gone as usize;
         // The share of the epoch the connections spent waiting for a buffer or for the writer.
-        let waited_for_buffers = self.pool.waited();
-        let waited =
-            waited_for_buffers.saturating_sub(epochs.last_wait_for_buffers) + since.waited_for_writer;
+        // Both counts include the waits that are still going on, as far as they have come: a
+        // disk that stands still is one wait that spans many epochs, and it is in each of
+        // them that the controller has to know of it.
+        let waited_in_all = self.pool.waited() + transfer.waited_for_writer();
+        let waited = waited_in_all.saturating_sub(epochs.last_wait);
         let disk_wait = (waited.as_secs_f64() / (seconds * active.max(1) as f64)).clamp(0.0, 1.0);
         let (remaining, unrequested) = transfer.what_is_left();
         let ceiling = net.session.slot().entitlement(&transfer.origin(), now);
@@ -1104,7 +1106,7 @@ impl Coordinator {
         }
         epochs.last_at = now;
         epochs.last_bytes = bytes;
-        epochs.last_wait_for_buffers = waited_for_buffers;
+        epochs.last_wait = waited_in_all;
 
         let target = decision.target as usize;
         transfer.set_target(target);

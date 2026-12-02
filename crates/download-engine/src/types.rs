@@ -202,9 +202,12 @@ pub struct Report {
     pub partial_path: Option<PathBuf>,
     /// Every destination the download reached out to.
     pub connections: ConnectionRecord,
-    /// The most connections the download had open at the same moment.
+    /// The most connections the download had at the same moment, open or about to be opened.
+    /// Counted by its permits, so it is never less than a server saw: a connection that was
+    /// refused, or given up before it was opened, is in the number.
     pub most_connections: usize,
-    /// How many connections the download opened in all.
+    /// How many connections the download opened or set out to open in all, counted the same
+    /// way.
     pub connections_opened: u64,
     /// Why the download stayed on one connection, if something decided that it must.
     pub one_connection: Option<OneConnection>,

@@ -33,7 +33,7 @@ use network_manager::{
     Accepted, ByteRange, CheckedUrl, Expectation, Hop, Line, NetworkError, Origin, Permit, Request, Response,
     ResponseHead, Violation, check_partial, compare_validators, fetch_on, status_error,
 };
-use segment_manager::{PoolShare, SegmentId, SegmentMap, Span, WorkerId, Writer, next_span};
+use segment_manager::{PoolShare, SegmentId, SegmentMap, Span, WaitLedger, WorkerId, Writer, next_span};
 use tokio::sync::watch;
 
 use crate::board::Board;
@@ -195,8 +195,8 @@ pub(crate) struct Transfer {
     failures: AtomicU32,
     /// Workers that ended because they were turned away.
     turned_away_and_gone: AtomicU32,
-    /// Nanoseconds the workers waited for the writer to take a block.
-    waited_for_writer: AtomicU64,
+    /// How long the workers have waited for the writer to take a block, all together.
+    waited_for_writer: WaitLedger,
 }
 
 /// What a download's connections went through since the controller last asked.
@@ -208,8 +208,6 @@ pub(crate) struct Since {
     pub(crate) failures: u32,
     /// Of those that were turned away, how many have ended for it.
     pub(crate) turned_away_and_gone: u32,
-    /// How long the connections waited for the writer, all together.
-    pub(crate) waited_for_writer: Duration,
 }
 
 /// Everything a transfer is made of.
@@ -278,7 +276,7 @@ impl Transfer {
             turned_away: AtomicU32::new(0),
             failures: AtomicU32::new(0),
             turned_away_and_gone: AtomicU32::new(0),
-            waited_for_writer: AtomicU64::new(0),
+            waited_for_writer: WaitLedger::new(),
         }
     }
 
@@ -288,8 +286,13 @@ impl Transfer {
             turned_away: self.turned_away.swap(0, Ordering::AcqRel),
             failures: self.failures.swap(0, Ordering::AcqRel),
             turned_away_and_gone: self.turned_away_and_gone.swap(0, Ordering::AcqRel),
-            waited_for_writer: Duration::from_nanos(self.waited_for_writer.swap(0, Ordering::AcqRel)),
         }
+    }
+
+    /// How long the connections have waited for the writer to take a block, all together,
+    /// since the transfer began. A wait that is still going on counts as far as it has come.
+    pub(crate) fn waited_for_writer(&self) -> Duration {
+        self.waited_for_writer.total(Instant::now())
     }
 
     /// How long a host that turns a connection away now is held to what it accepted.

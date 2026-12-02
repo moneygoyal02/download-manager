@@ -14,11 +14,12 @@
 //! the last one leaves, the memory is given back.
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use tokio::sync::oneshot;
+
+use crate::waits::WaitLedger;
 
 /// How many blocks are kept for each registered download, where the pool has that many for
 /// every one of them.
@@ -247,7 +248,7 @@ impl BufferPool {
             registration: Arc::new(Registration {
                 shared: Arc::clone(&self.shared),
                 id,
-                waited_nanos: AtomicU64::new(0),
+                waits: WaitLedger::new(),
             }),
         }
     }
@@ -282,7 +283,7 @@ struct Registration {
     shared: Arc<Shared>,
     id: u64,
     /// How long the download's connections have waited for a block, all together.
-    waited_nanos: AtomicU64,
+    waits: WaitLedger,
 }
 
 impl Drop for Registration {
@@ -325,12 +326,11 @@ impl PoolShare {
                 Ok(grant) => return self.block(grant),
                 Err(waiting) => waiting,
             };
-            let started = Instant::now();
+            // The wait counts from now, and while it lasts: a disk that stands still is one
+            // long wait, and the controller must see it in every epoch it spans.
+            let wait = self.registration.waits.begin();
             let granted = waiting.granted().await;
-            let waited = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
-            self.registration
-                .waited_nanos
-                .fetch_add(waited, Ordering::Relaxed);
+            drop(wait);
             if let Some(grant) = granted {
                 return self.block(grant);
             }
@@ -397,8 +397,9 @@ impl PoolShare {
 
     /// How long this download's connections have waited for a block, all together, since it
     /// registered. Time spent here is time in which the disk, not the network, set the pace.
+    /// A wait that is still going on counts as far as it has come.
     pub fn waited(&self) -> Duration {
-        Duration::from_nanos(self.registration.waited_nanos.load(Ordering::Relaxed))
+        self.registration.waits.total(Instant::now())
     }
 
     /// This download's part of the pool: the blocks it holds and the most it ever held, with the
@@ -722,14 +723,21 @@ mod tests {
             async move { share.acquire().await.len() }
         });
         tokio::time::sleep(Duration::from_millis(60)).await;
+        // The wait is still going on, and it counts already: whoever asks in the middle of a
+        // long wait is told of the part that has passed.
+        let so_far = share.waited();
+        assert!(so_far >= Duration::from_millis(40), "{so_far:?}");
         drop(block);
         assert_eq!(waiting.await.unwrap(), 0);
 
         let waited = share.waited();
         assert!(
-            waited >= Duration::from_millis(40) && waited < Duration::from_secs(5),
-            "{waited:?}"
+            waited >= so_far && waited < Duration::from_secs(5),
+            "{so_far:?} {waited:?}"
         );
+        // It has ended, and counts no further.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(share.waited(), waited);
     }
 
     #[test]

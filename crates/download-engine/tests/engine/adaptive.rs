@@ -7,7 +7,7 @@
 
 use std::time::{Duration, Instant};
 
-use download_engine::testing::held_back_by;
+use download_engine::testing::{held_back_by, standing_still_once};
 use download_engine::{EngineConfig, Event, Mode, Outcome};
 use test_support::{Beyond, Content, FileResource, Limits, Options, TestServer};
 
@@ -180,6 +180,41 @@ async fn a_disk_that_is_the_slow_side_keeps_a_fast_server_on_one_connection() {
     );
     assert!(watched.changes.is_empty(), "{:?}", watched.changes);
     assert_eq!(server.connections(), 1);
+    assert_eq!(watched.finished.report.most_connections, 1);
+    assert_private(&watched.finished.report, &[&server]);
+}
+
+/// A disk that stops taking writes is one wait that lasts for many epochs. The controller has
+/// to know of it in each of them, and not only when it is over: while the disk stands still,
+/// what arrives grows less, the processor is idle, and nothing fails, which without the wait
+/// would look like the moment to try a further connection. Found in a measurement, where a
+/// drive stood still for half a minute and the download opened a second connection for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_disk_that_stands_still_for_many_epochs_is_no_reason_for_a_further_connection() {
+    let content = Content::new(706, 3 * 1024 * KIB);
+    let file = FileResource::new(content);
+    let server = TestServer::start(move |request| file.respond(request));
+    let mut lab = adaptive(Mode::Balanced);
+    lab.config.pool_blocks = 8;
+    // The write that reaches 256 KiB takes two and a half seconds: six epochs and more.
+    let standstill = Duration::from_millis(2500);
+    lab.environment.hooks.sink = Some(standing_still_once(256 * KIB, standstill));
+
+    let watched = watch(&lab, lab.request(&server.url("/standstill.bin"))).await;
+
+    let Outcome::Completed(completed) = &watched.finished.outcome else {
+        panic!("{:?}", watched.finished.outcome);
+    };
+    assert_file_is(&completed.path, content);
+    assert!(watched.elapsed >= standstill, "{:?}", watched.elapsed);
+    // In none of the epochs the standstill lasted was a connection added.
+    let during: Vec<_> = watched
+        .changes
+        .iter()
+        .filter(|(at, _, _)| *at < standstill)
+        .collect();
+    assert!(during.is_empty(), "{:?}", watched.changes);
+    assert_eq!(server.connections(), 1, "{:?}", watched.changes);
     assert_eq!(watched.finished.report.most_connections, 1);
     assert_private(&watched.finished.report, &[&server]);
 }

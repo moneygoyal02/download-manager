@@ -181,6 +181,15 @@ pub mod testing {
         Arc::new(move |sink| Box::new(segment_manager::testing::Faulty::around(sink).slowed_by(delay)))
     }
 
+    /// A wrapper that makes the partial file stand still once: the first write that reaches `at`
+    /// bytes into the file takes `lasts`. What is written still reaches the file. For a test of
+    /// a disk that stops taking writes for longer than the controller's epoch.
+    pub fn standing_still_once(at: u64, lasts: Duration) -> SinkWrapper {
+        Arc::new(move |sink| {
+            Box::new(segment_manager::testing::Faulty::around(sink).standing_still_once(at, lasts))
+        })
+    }
+
     /// A wrapper that takes every write to the partial file and keeps none of it. The download
     /// ends as any other does, with a file of its name that holds nothing of the content. The
     /// harness uses it in its build for measurements, to measure what a download costs before

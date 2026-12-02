@@ -267,6 +267,8 @@ pub mod testing {
         data_end: u64,
         /// Every write is taken and none is kept.
         keeps_nothing: bool,
+        /// The first write that reaches this far into the file takes this long, once.
+        standstill: Option<(u64, Duration)>,
     }
 
     impl Faulty {
@@ -282,6 +284,7 @@ pub mod testing {
                 filling: None,
                 data_end: 0,
                 keeps_nothing: false,
+                standstill: None,
             }
         }
 
@@ -334,6 +337,15 @@ pub mod testing {
             self
         }
 
+        /// Makes the sink stand still once: the first write that reaches `at` bytes into the
+        /// file takes `lasts`, and every other write takes its usual time. A drive does that
+        /// when its fast cache is full and has to be emptied first.
+        #[must_use]
+        pub fn standing_still_once(mut self, at: u64, lasts: Duration) -> Self {
+            self.standstill = Some((at, lasts));
+            self
+        }
+
         /// Makes the sink behave like a volume of `bytes` bytes: a write beyond that fails with
         /// `kind`, for example `StorageFull`.
         #[must_use]
@@ -364,6 +376,12 @@ pub mod testing {
                 && offset > self.data_end
             {
                 std::thread::sleep(filling);
+            }
+            if let Some((at, lasts)) = self.standstill
+                && offset + data.len() as u64 > at
+            {
+                self.standstill = None;
+                std::thread::sleep(lasts);
             }
             self.data_end = self.data_end.max(offset + data.len() as u64);
             if self.keeps_nothing {

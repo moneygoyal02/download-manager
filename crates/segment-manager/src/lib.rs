@@ -18,6 +18,7 @@ mod map;
 mod pool;
 mod sink;
 pub mod spans;
+mod waits;
 mod writer;
 
 pub use hash::Sha256Digest;
@@ -27,4 +28,5 @@ pub use pool::{Block, BufferPool, GUARANTEED_BLOCKS, PoolShare, PoolStatistics};
 pub use sink::testing;
 pub use sink::{FileSink, PartialFile};
 pub use spans::{Span, SpanLimits, next_span};
+pub use waits::{Wait, WaitLedger};
 pub use writer::{Allocation, WriteFailure, Writer};
