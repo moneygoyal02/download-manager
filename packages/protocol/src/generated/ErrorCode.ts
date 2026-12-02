@@ -2,5 +2,9 @@
 
 /**
  * Stable error codes. Clients map these to their own wording; `message` is for logs.
+ *
+ * The first group belongs to the protocol itself. The others are the input and transfer codes of
+ * `docs/download-engine.md` section 15: they describe why a download stopped. Phase 4A defines
+ * them; no method carries them on the wire before Phase 4C.
  */
-export type ErrorCode = "protocol_unsupported" | "bad_request" | "unknown_method" | "forbidden_for_role" | "handshake_required" | "engine_unavailable" | "internal";
+export type ErrorCode = "protocol_unsupported" | "bad_request" | "unknown_method" | "forbidden_for_role" | "handshake_required" | "engine_unavailable" | "internal" | "url_invalid" | "url_blocked" | "path_invalid" | "net_reset" | "net_offline" | "net_dns" | "net_timeout" | "tls_error" | "auth_required" | "proxy_auth_required" | "http_403" | "http_404" | "http_429" | "http_503" | "http_5xx" | "http_error" | "url_expired" | "redirect_limit" | "redirect_invalid" | "range_invalid" | "source_changed" | "encoding_unsupported" | "size_limit" | "disk_full" | "fs_permission" | "fs_exists" | "fs_too_large" | "part_missing" | "part_corrupt" | "hash_mismatch";

@@ -4,6 +4,7 @@
 //! other crate in the workspace, so the desktop shell, the command-line client and the browser bridge
 //! can all share it. The same types are the source of the generated TypeScript declarations.
 
+mod downloads;
 mod envelope;
 mod error;
 mod events;
@@ -12,6 +13,9 @@ mod info;
 mod methods;
 mod settings;
 
+pub use downloads::{
+    AttentionKind, ConflictPolicy, DownloadState, IdentityStrength, IntegrityLevel, RangeSupport,
+};
 pub use envelope::{EventEnvelope, RequestEnvelope, ResponseEnvelope};
 pub use error::{ErrorBody, ErrorCode};
 pub use events::{EVENTS, Event, EventSpec, Topic, TopicsParams, TopicsResult, event};

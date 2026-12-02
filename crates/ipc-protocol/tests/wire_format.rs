@@ -4,8 +4,9 @@
 #![allow(clippy::unwrap_used)]
 
 use ipc_protocol::{
-    Capability, ClientInfo, CloseButton, Command, EngineInfo, ErrorBody, ErrorCode, Event, EventEnvelope,
-    GeneralSettingsPatch, HelloParams, HelloResult, MAX_SAFE_INTEGER, METHODS, PROTOCOL_VERSION, PathsInfo,
+    AttentionKind, Capability, ClientInfo, CloseButton, Command, ConflictPolicy, DownloadState, EngineInfo,
+    ErrorBody, ErrorCode, Event, EventEnvelope, GeneralSettingsPatch, HelloParams, HelloResult,
+    IdentityStrength, IntegrityLevel, MAX_SAFE_INTEGER, METHODS, PROTOCOL_VERSION, PathsInfo, RangeSupport,
     RequestEnvelope, ResponseEnvelope, Role, Settings, SettingsPatch, Theme, Topic, TopicsParams, method,
     negotiate, role_allows,
 };
@@ -78,10 +79,123 @@ fn error_codes_are_stable_strings() {
         (ErrorCode::HandshakeRequired, "handshake_required"),
         (ErrorCode::EngineUnavailable, "engine_unavailable"),
         (ErrorCode::Internal, "internal"),
+        (ErrorCode::UrlInvalid, "url_invalid"),
+        (ErrorCode::UrlBlocked, "url_blocked"),
+        (ErrorCode::PathInvalid, "path_invalid"),
+        (ErrorCode::NetReset, "net_reset"),
+        (ErrorCode::NetOffline, "net_offline"),
+        (ErrorCode::NetDns, "net_dns"),
+        (ErrorCode::NetTimeout, "net_timeout"),
+        (ErrorCode::TlsError, "tls_error"),
+        (ErrorCode::AuthRequired, "auth_required"),
+        (ErrorCode::ProxyAuthRequired, "proxy_auth_required"),
+        (ErrorCode::Http403, "http_403"),
+        (ErrorCode::Http404, "http_404"),
+        (ErrorCode::Http429, "http_429"),
+        (ErrorCode::Http503, "http_503"),
+        (ErrorCode::Http5xx, "http_5xx"),
+        (ErrorCode::HttpError, "http_error"),
+        (ErrorCode::UrlExpired, "url_expired"),
+        (ErrorCode::RedirectLimit, "redirect_limit"),
+        (ErrorCode::RedirectInvalid, "redirect_invalid"),
+        (ErrorCode::RangeInvalid, "range_invalid"),
+        (ErrorCode::SourceChanged, "source_changed"),
+        (ErrorCode::EncodingUnsupported, "encoding_unsupported"),
+        (ErrorCode::SizeLimit, "size_limit"),
+        (ErrorCode::DiskFull, "disk_full"),
+        (ErrorCode::FsPermission, "fs_permission"),
+        (ErrorCode::FsExists, "fs_exists"),
+        (ErrorCode::FsTooLarge, "fs_too_large"),
+        (ErrorCode::PartMissing, "part_missing"),
+        (ErrorCode::PartCorrupt, "part_corrupt"),
+        (ErrorCode::HashMismatch, "hash_mismatch"),
     ];
+    // Nothing is missing from the table, and nothing is in it twice.
+    assert_eq!(
+        expected.iter().map(|(code, _)| *code).collect::<Vec<_>>(),
+        ErrorCode::ALL
+    );
+    let mut texts: Vec<&str> = expected.iter().map(|(_, text)| *text).collect();
+    texts.sort_unstable();
+    texts.dedup();
+    assert_eq!(texts.len(), expected.len());
+
     for (code, text) in expected {
         assert_eq!(to_json(&code), format!("\"{text}\""));
+        assert_eq!(code.as_str(), text);
+        assert_eq!(
+            serde_json::from_str::<ErrorCode>(&format!("\"{text}\"")).unwrap(),
+            code
+        );
     }
+}
+
+#[test]
+fn download_vocabulary_matches_the_names_in_the_design_documents() {
+    fn names<T: Copy + serde::Serialize>(all: &[T], as_str: fn(T) -> &'static str) -> Vec<&'static str> {
+        for value in all {
+            // What serde writes is exactly what `as_str` returns.
+            assert_eq!(to_json(value), format!("\"{}\"", as_str(*value)));
+        }
+        all.iter().map(|value| as_str(*value)).collect()
+    }
+
+    // docs/database.md, table `downloads`: the values of `status`.
+    assert_eq!(
+        names(DownloadState::ALL, DownloadState::as_str),
+        [
+            "queued",
+            "connecting",
+            "downloading",
+            "waiting_retry",
+            "needs_attention",
+            "paused",
+            "stopped",
+            "verifying",
+            "processing",
+            "completed",
+            "failed"
+        ]
+    );
+    // The values of `attention_kind`.
+    assert_eq!(
+        names(AttentionKind::ALL, AttentionKind::as_str),
+        [
+            "url_expired",
+            "credentials",
+            "file_exists",
+            "disk_full",
+            "source_changed",
+            "private_target"
+        ]
+    );
+    assert_eq!(
+        names(RangeSupport::ALL, RangeSupport::as_str),
+        ["unknown", "yes", "no"]
+    );
+    assert_eq!(
+        names(IdentityStrength::ALL, IdentityStrength::as_str),
+        ["strong", "weak", "none"]
+    );
+    assert_eq!(
+        names(ConflictPolicy::ALL, ConflictPolicy::as_str),
+        ["ask", "rename", "overwrite", "skip"]
+    );
+    assert_eq!(
+        names(IntegrityLevel::ALL, IntegrityLevel::as_str),
+        [
+            "pending",
+            "hash_verified",
+            "size_verified",
+            "unverified",
+            "mismatch"
+        ]
+    );
+    assert_eq!(
+        serde_json::from_str::<DownloadState>("\"waiting_retry\"").unwrap(),
+        DownloadState::WaitingRetry
+    );
+    assert!(serde_json::from_str::<DownloadState>("\"unknown_state\"").is_err());
 }
 
 #[test]

@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 
 /// Stable error codes. Clients map these to their own wording; `message` is for logs.
+///
+/// The first group belongs to the protocol itself. The others are the input and transfer codes of
+/// `docs/download-engine.md` section 15: they describe why a download stopped. Phase 4A defines
+/// them; no method carries them on the wire before Phase 4C.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
@@ -19,6 +23,166 @@ pub enum ErrorCode {
     EngineUnavailable,
     /// Something failed inside the engine. The message carries a reference that appears in the log.
     Internal,
+
+    /// The address cannot be parsed, is too long, or is not an `http` or `https` address.
+    UrlInvalid,
+    /// The address, or one a redirect led to, is refused by the address policy.
+    UrlBlocked,
+    /// The destination folder or file name cannot be used.
+    PathInvalid,
+
+    /// The connection was lost, reset or refused, or the body ended early.
+    NetReset,
+    /// Every host is failing at once: the machine appears to have no connection.
+    NetOffline,
+    /// The host name could not be resolved.
+    NetDns,
+    /// Connecting took too long, or no bytes arrived for too long.
+    NetTimeout,
+    /// The secure connection could not be established. Never retried and never bypassed.
+    TlsError,
+    /// The server asks for credentials (`401`).
+    AuthRequired,
+    /// A proxy asks for credentials (`407`).
+    ProxyAuthRequired,
+    /// The server refused the request (`403`) before any data arrived.
+    #[serde(rename = "http_403")]
+    Http403,
+    /// The file does not exist (`404`, or `410` before any data arrived).
+    #[serde(rename = "http_404")]
+    Http404,
+    /// The server asks the client to slow down (`429`).
+    #[serde(rename = "http_429")]
+    Http429,
+    /// The server is temporarily unavailable (`503`).
+    #[serde(rename = "http_503")]
+    Http503,
+    /// The server failed (`500`, `502`, `504` and similar).
+    #[serde(rename = "http_5xx")]
+    Http5xx,
+    /// Any other status that is not a success. The details carry the number.
+    HttpError,
+    /// The address stopped working after data had arrived: an expired link.
+    UrlExpired,
+    /// More redirects than allowed, or a loop.
+    RedirectLimit,
+    /// A redirect without a usable target.
+    RedirectInvalid,
+    /// The server answered a range request with something that cannot be trusted.
+    RangeInvalid,
+    /// The file on the server is no longer the one the download started with.
+    SourceChanged,
+    /// The server applied a content encoding the engine cannot decode.
+    EncodingUnsupported,
+    /// The download grew beyond the size cap set for it.
+    SizeLimit,
+
+    /// The destination volume has no space left.
+    DiskFull,
+    /// The destination cannot be written: permission denied or read-only.
+    FsPermission,
+    /// A file of that name already exists at the destination.
+    FsExists,
+    /// The file is larger than the destination's filesystem allows.
+    FsTooLarge,
+    /// The partial file is gone.
+    PartMissing,
+    /// The partial file does not match its record.
+    PartCorrupt,
+    /// The digest of the finished file differs from the reference.
+    HashMismatch,
+}
+
+impl ErrorCode {
+    /// Every code, in the order of the enumeration.
+    pub const ALL: &'static [Self] = &[
+        Self::ProtocolUnsupported,
+        Self::BadRequest,
+        Self::UnknownMethod,
+        Self::ForbiddenForRole,
+        Self::HandshakeRequired,
+        Self::EngineUnavailable,
+        Self::Internal,
+        Self::UrlInvalid,
+        Self::UrlBlocked,
+        Self::PathInvalid,
+        Self::NetReset,
+        Self::NetOffline,
+        Self::NetDns,
+        Self::NetTimeout,
+        Self::TlsError,
+        Self::AuthRequired,
+        Self::ProxyAuthRequired,
+        Self::Http403,
+        Self::Http404,
+        Self::Http429,
+        Self::Http503,
+        Self::Http5xx,
+        Self::HttpError,
+        Self::UrlExpired,
+        Self::RedirectLimit,
+        Self::RedirectInvalid,
+        Self::RangeInvalid,
+        Self::SourceChanged,
+        Self::EncodingUnsupported,
+        Self::SizeLimit,
+        Self::DiskFull,
+        Self::FsPermission,
+        Self::FsExists,
+        Self::FsTooLarge,
+        Self::PartMissing,
+        Self::PartCorrupt,
+        Self::HashMismatch,
+    ];
+
+    /// The code as it appears on the wire and in logs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ProtocolUnsupported => "protocol_unsupported",
+            Self::BadRequest => "bad_request",
+            Self::UnknownMethod => "unknown_method",
+            Self::ForbiddenForRole => "forbidden_for_role",
+            Self::HandshakeRequired => "handshake_required",
+            Self::EngineUnavailable => "engine_unavailable",
+            Self::Internal => "internal",
+            Self::UrlInvalid => "url_invalid",
+            Self::UrlBlocked => "url_blocked",
+            Self::PathInvalid => "path_invalid",
+            Self::NetReset => "net_reset",
+            Self::NetOffline => "net_offline",
+            Self::NetDns => "net_dns",
+            Self::NetTimeout => "net_timeout",
+            Self::TlsError => "tls_error",
+            Self::AuthRequired => "auth_required",
+            Self::ProxyAuthRequired => "proxy_auth_required",
+            Self::Http403 => "http_403",
+            Self::Http404 => "http_404",
+            Self::Http429 => "http_429",
+            Self::Http503 => "http_503",
+            Self::Http5xx => "http_5xx",
+            Self::HttpError => "http_error",
+            Self::UrlExpired => "url_expired",
+            Self::RedirectLimit => "redirect_limit",
+            Self::RedirectInvalid => "redirect_invalid",
+            Self::RangeInvalid => "range_invalid",
+            Self::SourceChanged => "source_changed",
+            Self::EncodingUnsupported => "encoding_unsupported",
+            Self::SizeLimit => "size_limit",
+            Self::DiskFull => "disk_full",
+            Self::FsPermission => "fs_permission",
+            Self::FsExists => "fs_exists",
+            Self::FsTooLarge => "fs_too_large",
+            Self::PartMissing => "part_missing",
+            Self::PartCorrupt => "part_corrupt",
+            Self::HashMismatch => "hash_mismatch",
+        }
+    }
+}
+
+impl std::fmt::Display for ErrorCode {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.as_str())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
