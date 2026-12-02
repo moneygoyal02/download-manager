@@ -7,7 +7,15 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+flate2 = { workspace = true }
+rcgen = { workspace = true }
+rustls = { workspace = true }
+sha2 = { workspace = true }
 tempfile = { workspace = true }
+# `net` is for the test server's listening socket on the loopback interface. No product crate
+# other than `network-manager` may enable it.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { workspace = true }
 
 [lints]
 workspace = true

@@ -2,10 +2,25 @@
 //!
 //! Nothing here is part of a product build: other crates use this one as a development dependency
 //! only.
+//!
+//! Besides scratch folders it holds what the engine is tested against: content that is generated
+//! from its offset ([`Content`]), a fault-injection HTTP server ([`TestServer`]), certificates made
+//! in memory ([`TestAuthority`]) and a listener that must never hear anything ([`CatchAll`]).
+
+pub mod catchall;
+pub mod content;
+pub mod encoding;
+pub mod server;
+pub mod sockets;
+pub mod tls;
 
 use std::path::{Path, PathBuf};
 
+pub use catchall::{Capture, CatchAll};
+pub use content::{Content, hex, sha256_of, sha256_of_file};
+pub use server::{FileResource, Framing, Payload, Ranges, Reply, Request, TestServer, Then};
 pub use tempfile::TempDir;
+pub use tls::{Leaf, ServerIdentity, ServerTls, TestAuthority, TlsVersions};
 
 /// The marker cargo writes into the root of its build output folder.
 const BUILD_FOLDER_MARKER: &str = "CACHEDIR.TAG";

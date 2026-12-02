@@ -124,11 +124,18 @@ struct Exception {
 
 /// Every place where a lint is relaxed in product or tool code. The list is complete: an `allow` or
 /// `expect` attribute anywhere else fails the check.
-const EXCEPTIONS: &[Exception] = &[Exception {
-    path: "xtask/src/process.rs",
-    lint: "clippy::disallowed_types",
-    reason: "this development tool starts cargo, git and pnpm; it is not part of the application",
-}];
+const EXCEPTIONS: &[Exception] = &[
+    Exception {
+        path: "tests/support/src/sockets.rs",
+        lint: "clippy::disallowed_types",
+        reason: "the test server and the catch-all listener: loopback sockets for tests, never part of a product build",
+    },
+    Exception {
+        path: "xtask/src/process.rs",
+        lint: "clippy::disallowed_types",
+        reason: "this development tool starts cargo, git and pnpm; it is not part of the application",
+    },
+];
 
 /// Lints that integration tests may relax. Unit tests need no attribute: `clippy.toml` already
 /// permits `unwrap` inside test modules.
