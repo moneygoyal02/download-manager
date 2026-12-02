@@ -3339,6 +3339,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "segment-manager"
+version = "0.1.0"
+dependencies = [
+ "ipc-protocol",
+ "platform-services",
+ "proptest",
+ "segment-manager",
+ "sha2",
+ "test-support",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "selectors"
 version = "0.41.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

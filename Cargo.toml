@@ -4,6 +4,7 @@ members = [
     "crates/ipc-protocol",
     "crates/network-manager",
     "crates/platform-services",
+    "crates/segment-manager",
     "crates/storage",
     "crates/service-host",
     "apps/desktop/src-tauri",

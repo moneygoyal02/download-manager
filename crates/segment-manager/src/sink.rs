@@ -1,0 +1,186 @@
+//! Where the bytes of a download are written.
+//!
+//! The writer talks to a [`FileSink`], not to a file, so that tests can stand in a sink that is slow,
+//! or that fails as a full disk does, without needing a slow or a full disk.
+
+use std::io;
+use std::path::Path;
+
+use platform_services::PositionalFile;
+
+/// A destination for writes at offsets.
+pub trait FileSink: Send + 'static {
+    /// Writes all of `data` so that its first byte lands at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// What the destination reports.
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> io::Result<()>;
+
+    /// Puts everything written so far on the disk.
+    ///
+    /// # Errors
+    ///
+    /// What the destination reports.
+    fn sync(&mut self) -> io::Result<()>;
+
+    /// Empties the destination, for a download that starts over.
+    ///
+    /// # Errors
+    ///
+    /// What the destination reports.
+    fn truncate(&mut self) -> io::Result<()>;
+}
+
+/// The partial file of a download.
+#[derive(Debug)]
+pub struct PartialFile {
+    file: PositionalFile,
+}
+
+impl PartialFile {
+    /// Creates the partial file. Fails if anything of that name exists.
+    ///
+    /// # Errors
+    ///
+    /// `AlreadyExists` if the name is taken; otherwise what the operating system reports.
+    pub fn create(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            file: PositionalFile::create_new(path)?,
+        })
+    }
+}
+
+impl FileSink for PartialFile {
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> io::Result<()> {
+        self.file.write_at(offset, data)
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        self.file.sync_data()
+    }
+
+    fn truncate(&mut self) -> io::Result<()> {
+        self.file.truncate()
+    }
+}
+
+/// A sink for tests. This module exists only when the crate is built with its `testing` feature,
+/// which no product build enables.
+#[cfg(feature = "testing")]
+pub mod testing {
+    use std::io;
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+    use std::time::Duration;
+
+    use super::FileSink;
+
+    #[derive(Debug, Default)]
+    struct State {
+        content: Vec<u8>,
+        writes: Vec<(u64, usize)>,
+        syncs: usize,
+        truncations: usize,
+        delay: Duration,
+        /// Fail every write that would take the content beyond this many bytes.
+        capacity: Option<(u64, io::ErrorKind)>,
+        fail_sync: Option<io::ErrorKind>,
+    }
+
+    /// A sink that keeps what is written in memory, can be slowed down, and can be told to fail.
+    /// Clones share one state, so a test keeps a clone to look at what the writer did.
+    #[derive(Debug, Clone, Default)]
+    pub struct MemorySink {
+        state: Arc<Mutex<State>>,
+    }
+
+    impl MemorySink {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        fn state(&self) -> MutexGuard<'_, State> {
+            self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        /// Makes every write take this long, as a slow disk would.
+        #[must_use]
+        pub fn slowed_by(self, delay: Duration) -> Self {
+            self.state().delay = delay;
+            self
+        }
+
+        /// Makes the sink behave like a volume of `bytes` bytes: a write beyond that fails with
+        /// `kind`, for example `StorageFull`.
+        #[must_use]
+        pub fn failing_beyond(self, bytes: u64, kind: io::ErrorKind) -> Self {
+            self.state().capacity = Some((bytes, kind));
+            self
+        }
+
+        /// Makes syncing fail.
+        #[must_use]
+        pub fn failing_to_sync(self, kind: io::ErrorKind) -> Self {
+            self.state().fail_sync = Some(kind);
+            self
+        }
+
+        /// Everything that was written, as the file would hold it.
+        pub fn content(&self) -> Vec<u8> {
+            self.state().content.clone()
+        }
+
+        /// Every write that was accepted: its offset and its length, in order.
+        pub fn writes(&self) -> Vec<(u64, usize)> {
+            self.state().writes.clone()
+        }
+
+        pub fn syncs(&self) -> usize {
+            self.state().syncs
+        }
+
+        pub fn truncations(&self) -> usize {
+            self.state().truncations
+        }
+    }
+
+    impl FileSink for MemorySink {
+        fn write_at(&mut self, offset: u64, data: &[u8]) -> io::Result<()> {
+            let delay = self.state().delay;
+            if !delay.is_zero() {
+                std::thread::sleep(delay);
+            }
+            let mut state = self.state();
+            let end = offset + data.len() as u64;
+            if let Some((capacity, kind)) = state.capacity
+                && end > capacity
+            {
+                return Err(io::Error::from(kind));
+            }
+            let end = usize::try_from(end).map_err(|_| io::Error::from(io::ErrorKind::FileTooLarge))?;
+            let start = end - data.len();
+            if state.content.len() < end {
+                state.content.resize(end, 0);
+            }
+            state.content[start..end].copy_from_slice(data);
+            state.writes.push((offset, data.len()));
+            Ok(())
+        }
+
+        fn sync(&mut self) -> io::Result<()> {
+            let mut state = self.state();
+            if let Some(kind) = state.fail_sync {
+                return Err(io::Error::from(kind));
+            }
+            state.syncs += 1;
+            Ok(())
+        }
+
+        fn truncate(&mut self) -> io::Result<()> {
+            let mut state = self.state();
+            state.content.clear();
+            state.truncations += 1;
+            Ok(())
+        }
+    }
+}

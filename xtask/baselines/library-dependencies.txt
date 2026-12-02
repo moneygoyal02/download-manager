@@ -88,6 +88,16 @@ ts-rs-macros  # derive macro for ts-rs; runs at build time
 termcolor     # coloured warnings from ts-rs-macros
 winapi-util   # console support for termcolor on Windows
 
+# SHA-256 of a finished file (segment-manager)
+sha2           # SHA-256
+digest         # part of sha2: the trait of a hash function
+block-buffer   # part of digest
+crypto-common  # part of digest
+hybrid-array   # part of digest: arrays of a fixed length
+typenum        # part of hybrid-array: numbers as types
+const-oid      # part of digest: the registered identifier of the algorithm
+cpufeatures    # asks the processor whether it has instructions for SHA-256
+
 # -------------------------------------------------------------------------------------------------
 # Crates that only network-manager may be built from (docs/architecture.md, section 4, rule 7).
 #

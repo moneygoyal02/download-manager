@@ -1,0 +1,29 @@
+[package]
+name = "segment-manager"
+description = "The write path: a fixed pool of buffers, a bounded queue to a writer thread, request spans, hashing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# A file sink that tests can make slow or make fail. Never part of a product build:
+# `cargo xtask check-architecture` refuses a program that is built with it.
+testing = []
+
+[dependencies]
+ipc-protocol = { workspace = true }
+platform-services = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "sync"] }
+
+[dev-dependencies]
+proptest = { workspace = true }
+# The crate itself, so that its own tests are built with the test hooks.
+segment-manager = { path = ".", features = ["testing"] }
+test-support = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

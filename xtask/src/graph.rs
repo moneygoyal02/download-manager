@@ -30,6 +30,7 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
     ("ipc-protocol", &[]),
     ("platform-services", &["ipc-protocol"]),
     ("network-manager", &["ipc-protocol", "platform-services"]),
+    ("segment-manager", &["ipc-protocol", "platform-services"]),
     ("storage", &["ipc-protocol", "platform-services"]),
     ("service-host", &["ipc-protocol", "platform-services", "storage"]),
     // The shell reaches storage only through the engine's front door.
