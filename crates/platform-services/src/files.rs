@@ -57,6 +57,38 @@ impl PositionalFile {
         self.file.set_len(0)
     }
 
+    /// Gives the file exactly this length: what lies beyond it is thrown away, and a file that
+    /// is shorter grows without anything being written.
+    ///
+    /// # Errors
+    ///
+    /// What the operating system reports.
+    pub fn set_len(&self, length: u64) -> io::Result<()> {
+        self.file.set_len(length)
+    }
+
+    /// What the volume that holds this file can do (see [`crate::volume`]).
+    ///
+    /// # Errors
+    ///
+    /// If the system refuses to answer for this file.
+    pub fn volume_facts(&self) -> io::Result<crate::VolumeFacts> {
+        crate::volume::volume_facts(&self.file)
+    }
+
+    /// Prepares the file for writes in several places at once: it is marked sparse, where the
+    /// system knows such a mark, and then given its full length. The places that are not written
+    /// yet take no room and cost no time (docs/download-engine.md, section 8.3).
+    ///
+    /// # Errors
+    ///
+    /// If the filesystem refuses the mark or the length; `StorageFull` or `FileTooLarge` where
+    /// that is the reason.
+    pub fn allocate(&self, length: u64) -> io::Result<()> {
+        crate::volume::mark_sparse(&self.file)?;
+        self.file.set_len(length)
+    }
+
     /// # Errors
     ///
     /// What the operating system reports.
@@ -158,6 +190,35 @@ mod tests {
         let directory = folder.path().join("folder");
         std::fs::create_dir(&directory).unwrap();
         assert!(PositionalFile::create_new(&directory).is_err());
+    }
+
+    #[test]
+    fn a_file_prepared_for_several_writers_has_its_length_and_takes_a_far_write_at_once() {
+        const LENGTH: u64 = 6 * 1024 * 1024 * 1024;
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("several.part");
+        let file = PositionalFile::create_new(&path).unwrap();
+        // The volume says what it is through the file as well as it does through a handle.
+        assert_eq!(
+            file.volume_facts().unwrap(),
+            crate::volume::volume_facts(&std::fs::File::open(&path).unwrap()).unwrap()
+        );
+
+        file.allocate(LENGTH).unwrap();
+        assert_eq!(file.len().unwrap(), LENGTH);
+        // The last connection writes first, six gibibytes in. Nothing is filled in before it.
+        let started = std::time::Instant::now();
+        file.write_at(LENGTH - 5, b"last!").unwrap();
+        file.write_at(0, b"first").unwrap();
+        file.sync_data().unwrap();
+        let elapsed = started.elapsed();
+        assert!(elapsed < std::time::Duration::from_secs(2), "{elapsed:?}");
+
+        // Cutting the file back keeps what lies before the cut and nothing else.
+        file.set_len(5).unwrap();
+        assert_eq!(file.len().unwrap(), 5);
+        drop(file);
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
     }
 
     #[test]

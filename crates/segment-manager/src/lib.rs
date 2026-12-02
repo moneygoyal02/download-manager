@@ -27,4 +27,4 @@ pub use pool::{Block, BufferPool, GUARANTEED_BLOCKS, PoolShare, PoolStatistics};
 pub use sink::testing;
 pub use sink::{FileSink, PartialFile};
 pub use spans::{Span, SpanLimits, next_span};
-pub use writer::{WriteFailure, Writer};
+pub use writer::{Allocation, WriteFailure, Writer};

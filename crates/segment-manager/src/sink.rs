@@ -6,7 +6,7 @@
 use std::io;
 use std::path::Path;
 
-use platform_services::PositionalFile;
+use platform_services::{PositionalFile, VolumeFacts};
 
 /// A destination for writes at offsets.
 pub trait FileSink: Send + 'static {
@@ -30,6 +30,34 @@ pub trait FileSink: Send + 'static {
     ///
     /// What the destination reports.
     fn truncate(&mut self) -> io::Result<()>;
+
+    /// What the volume behind the destination can do. A destination that cannot say knows nothing.
+    ///
+    /// # Errors
+    ///
+    /// What the destination reports.
+    fn facts(&self) -> io::Result<VolumeFacts> {
+        Ok(VolumeFacts::UNKNOWN)
+    }
+
+    /// Prepares the destination for writes in several places at once: it gets its full length,
+    /// and what is not written yet takes neither room nor time.
+    ///
+    /// # Errors
+    ///
+    /// What the destination reports. A destination that cannot do this says `Unsupported`.
+    fn allocate(&mut self, length: u64) -> io::Result<()> {
+        let _ = length;
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    /// Keeps the first `length` bytes and throws away what lies beyond them, for a download that
+    /// goes on in order from there.
+    ///
+    /// # Errors
+    ///
+    /// What the destination reports.
+    fn cut_to(&mut self, length: u64) -> io::Result<()>;
 }
 
 /// The partial file of a download.
@@ -63,6 +91,18 @@ impl FileSink for PartialFile {
     fn truncate(&mut self) -> io::Result<()> {
         self.file.truncate()
     }
+
+    fn facts(&self) -> io::Result<VolumeFacts> {
+        self.file.volume_facts()
+    }
+
+    fn allocate(&mut self, length: u64) -> io::Result<()> {
+        self.file.allocate(length)
+    }
+
+    fn cut_to(&mut self, length: u64) -> io::Result<()> {
+        self.file.set_len(length)
+    }
 }
 
 /// A sink for tests. This module exists only when the crate is built with its `testing` feature,
@@ -73,6 +113,8 @@ pub mod testing {
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
     use std::time::Duration;
 
+    use platform_services::{SparseFiles, VolumeFacts};
+
     use super::FileSink;
 
     #[derive(Debug, Default)]
@@ -81,6 +123,8 @@ pub mod testing {
         writes: Vec<(u64, usize)>,
         syncs: usize,
         truncations: usize,
+        /// Every length the content was given or cut to, in order.
+        lengths: Vec<u64>,
         delay: Duration,
         /// Fail every write that would take the content beyond this many bytes.
         capacity: Option<(u64, io::ErrorKind)>,
@@ -142,6 +186,11 @@ pub mod testing {
         pub fn truncations(&self) -> usize {
             self.state().truncations
         }
+
+        /// Every length the content was given at once or cut back to, in order.
+        pub fn lengths(&self) -> Vec<u64> {
+            self.state().lengths.clone()
+        }
     }
 
     impl FileSink for MemorySink {
@@ -182,6 +231,24 @@ pub mod testing {
             state.truncations += 1;
             Ok(())
         }
+
+        fn allocate(&mut self, length: u64) -> io::Result<()> {
+            // A length costs no room by itself: a volume that is too small refuses the writes.
+            let mut state = self.state();
+            let wanted = usize::try_from(length).map_err(|_| io::Error::from(io::ErrorKind::FileTooLarge))?;
+            state.content.resize(wanted, 0);
+            state.lengths.push(length);
+            Ok(())
+        }
+
+        fn cut_to(&mut self, length: u64) -> io::Result<()> {
+            let mut state = self.state();
+            let kept =
+                usize::try_from(length).map_or(state.content.len(), |length| length.min(state.content.len()));
+            state.content.truncate(kept);
+            state.lengths.push(length);
+            Ok(())
+        }
     }
 
     /// A real sink with faults added: every write is delayed, or refused once the content would
@@ -192,6 +259,12 @@ pub mod testing {
         delay: Duration,
         capacity: Option<(u64, io::ErrorKind)>,
         fail_sync: Option<io::ErrorKind>,
+        no_sparse_files: Option<String>,
+        largest_file: Option<u64>,
+        fail_allocation: Option<io::ErrorKind>,
+        /// How long a write beyond the end of the data takes, and where the data ends.
+        filling: Option<Duration>,
+        data_end: u64,
     }
 
     impl Faulty {
@@ -201,7 +274,42 @@ pub mod testing {
                 delay: Duration::ZERO,
                 capacity: None,
                 fail_sync: None,
+                no_sparse_files: None,
+                largest_file: None,
+                fail_allocation: None,
+                filling: None,
+                data_end: 0,
             }
+        }
+
+        /// Makes the sink say that it lies on a volume of this filesystem, which cannot hold a
+        /// file with places that were never written: `exFAT`, for example.
+        #[must_use]
+        pub fn without_sparse_files(mut self, file_system: &str) -> Self {
+            self.no_sparse_files = Some(file_system.to_owned());
+            self
+        }
+
+        /// Makes the sink say that its volume holds no file larger than this.
+        #[must_use]
+        pub fn holding_files_up_to(mut self, bytes: u64) -> Self {
+            self.largest_file = Some(bytes);
+            self
+        }
+
+        /// Makes giving the file its full length fail.
+        #[must_use]
+        pub fn failing_to_allocate(mut self, kind: io::ErrorKind) -> Self {
+            self.fail_allocation = Some(kind);
+            self
+        }
+
+        /// Makes every write beyond the end of the data take this long, as a volume does that
+        /// fills what lies between with zeros first.
+        #[must_use]
+        pub fn filling_gaps_for(mut self, delay: Duration) -> Self {
+            self.filling = Some(delay);
+            self
         }
 
         /// Makes every write take this long, as a slow disk would.
@@ -237,6 +345,12 @@ pub mod testing {
             {
                 return Err(io::Error::from(kind));
             }
+            if let Some(filling) = self.filling
+                && offset > self.data_end
+            {
+                std::thread::sleep(filling);
+            }
+            self.data_end = self.data_end.max(offset + data.len() as u64);
             self.inner.write_at(offset, data)
         }
 
@@ -248,7 +362,32 @@ pub mod testing {
         }
 
         fn truncate(&mut self) -> io::Result<()> {
+            self.data_end = 0;
             self.inner.truncate()
+        }
+
+        fn facts(&self) -> io::Result<VolumeFacts> {
+            let mut facts = self.inner.facts()?;
+            if let Some(file_system) = &self.no_sparse_files {
+                facts.sparse_files = SparseFiles::Unsupported;
+                facts.file_system = Some(file_system.clone());
+            }
+            if self.largest_file.is_some() {
+                facts.largest_file = self.largest_file;
+            }
+            Ok(facts)
+        }
+
+        fn allocate(&mut self, length: u64) -> io::Result<()> {
+            if let Some(kind) = self.fail_allocation {
+                return Err(io::Error::from(kind));
+            }
+            self.inner.allocate(length)
+        }
+
+        fn cut_to(&mut self, length: u64) -> io::Result<()> {
+            self.data_end = self.data_end.min(length);
+            self.inner.cut_to(length)
         }
     }
 }
