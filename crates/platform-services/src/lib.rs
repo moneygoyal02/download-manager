@@ -6,8 +6,14 @@
 //! tested on any of them.
 
 pub mod cloud;
+pub mod files;
 mod identity;
+pub mod moving;
+pub mod origin;
 pub mod paths;
 
+pub use files::PositionalFile;
 pub use identity::{AppIdentity, IdentityError};
+pub use moving::{MoveError, Moved, move_replacing, move_without_replacing};
+pub use origin::{OriginMark, mark_as_downloaded};
 pub use paths::{AppPaths, PathsError};

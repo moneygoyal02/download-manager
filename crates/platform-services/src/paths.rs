@@ -26,9 +26,29 @@ pub enum PathsError {
 
 impl AppPaths {
     const DATABASE_FILE_NAME: &'static str = "dlm.sqlite3";
+    const PARTIALS_FOLDER_NAME: &'static str = "partials";
 
     pub fn database_file(&self) -> PathBuf {
         self.data_dir.join(Self::DATABASE_FILE_NAME)
+    }
+
+    /// Where partial files live when they must not sit next to their destination: a download into
+    /// a folder that a cloud client synchronises would otherwise be uploaded again and again while
+    /// it grows (docs/download-engine.md, section 8.4). The folder is created when first needed.
+    pub fn partials_dir(&self) -> PathBuf {
+        self.data_dir.join(Self::PARTIALS_FOLDER_NAME)
+    }
+
+    /// Creates the folder for partial files, for the current user only where the system has such a
+    /// setting, and returns it.
+    ///
+    /// # Errors
+    ///
+    /// If the folder cannot be created.
+    pub fn create_partials_dir(&self) -> io::Result<PathBuf> {
+        let folder = self.partials_dir();
+        create_private_folder(&folder)?;
+        Ok(folder)
     }
 
     /// Finds the folders for the current user on the current operating system.
@@ -222,5 +242,19 @@ mod tests {
 
         let mode = std::fs::metadata(&paths.data_dir).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
+    }
+
+    #[test]
+    fn partial_files_have_a_folder_inside_the_data_folder_that_is_made_on_demand() {
+        let scratch = test_support::scratch_dir();
+        let paths = layout_windows(scratch.path(), &identity());
+        let partials = paths.partials_dir();
+        assert_eq!(partials, paths.data_dir.join("partials"));
+        assert!(!partials.exists());
+
+        assert_eq!(paths.create_partials_dir().unwrap(), partials);
+        assert!(partials.is_dir());
+        // Asking again is harmless.
+        paths.create_partials_dir().unwrap();
     }
 }
