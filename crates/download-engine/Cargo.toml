@@ -1,0 +1,33 @@
+[package]
+name = "download-engine"
+description = "The coordinator of a download: probe, transfer, retries, verification, finalisation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Test hooks: a resolver that answers from a table, the certificate authority of the test server,
+# and file sinks that can be made to fail. Never part of a product build:
+# `cargo xtask check-architecture` refuses a program that is built with it.
+testing = ["network-manager/testing", "segment-manager/testing"]
+
+[dependencies]
+ipc-protocol = { workspace = true }
+network-manager = { workspace = true }
+platform-services = { workspace = true }
+segment-manager = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+tracing = { workspace = true }
+unicode-normalization = { workspace = true }
+
+[dev-dependencies]
+# The crate itself, so that its own tests are built with the test hooks.
+download-engine = { path = ".", features = ["testing"] }
+proptest = { workspace = true }
+test-support = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[lints]
+workspace = true

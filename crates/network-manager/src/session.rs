@@ -5,6 +5,7 @@
 //! log of one shows only what that one did.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use ipc_protocol::ErrorCode;
@@ -72,6 +73,8 @@ pub struct Session {
     expected: Arc<ExpectedHosts>,
     log: Arc<ConnectionLog>,
     trust: TrustSummary,
+    /// Requests handed to the HTTP client so far.
+    requests: AtomicU32,
 }
 
 impl Session {
@@ -117,6 +120,7 @@ impl Session {
             expected,
             log,
             trust,
+            requests: AtomicU32::new(0),
         })
     }
 
@@ -128,6 +132,14 @@ impl Session {
     /// `url_blocked` if the address rules refuse the destination, otherwise the classified failure
     /// of the connection.
     pub async fn send(&self, request: &Request, hop: Hop) -> Result<Response, NetworkError> {
+        // The HTTP client hands a connection back to its pool from a task of its own, a moment
+        // after the response that used it has been read to its end. A request that is sent before
+        // that task has run finds the pool empty and opens a second connection beside the first.
+        // Letting the runtime run what is waiting closes that gap: completely on a runtime with
+        // one thread, where everything that was woken runs before this continues, and all but
+        // completely on one with several.
+        tokio::task::yield_now().await;
+
         let url = request.url();
         self.log.requested(&url.host(), url.port());
         match url.literal_address() {
@@ -154,13 +166,16 @@ impl Session {
                 builder = builder.header(header::IF_RANGE, tag.as_str());
             }
         }
-        if let Some(referrer) = request.referrer() {
-            builder = builder.header(header::REFERER, referrer.as_str());
+        if let Some(page) = request.referrer()
+            && let Some(referrer) = page.as_referrer_for(url)
+        {
+            builder = builder.header(header::REFERER, referrer);
         }
         if let Some(credentials) = request.credentials() {
             builder = builder.basic_auth(credentials.username(), Some(credentials.password()));
         }
 
+        self.requests.fetch_add(1, Ordering::Relaxed);
         let started = Instant::now();
         let response = builder
             .send()
@@ -182,6 +197,12 @@ impl Session {
     /// The class of an address under this session's rules.
     pub fn class_of(&self, address: std::net::IpAddr) -> AddressClass {
         self.policy.class_of(address)
+    }
+
+    /// How many requests this session has sent or tried to send: every one that passed the address
+    /// rules, redirects included, whether or not an answer arrived.
+    pub fn requests(&self) -> u32 {
+        self.requests.load(Ordering::Relaxed)
     }
 
     /// Every destination this session reached out to so far.

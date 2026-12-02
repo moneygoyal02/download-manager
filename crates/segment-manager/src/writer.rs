@@ -13,8 +13,8 @@
 //! thrown away instead of landing in the new file.
 
 use std::io;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use ipc_protocol::ErrorCode;
 use tokio::sync::{mpsc, oneshot};
@@ -70,10 +70,32 @@ enum Command {
     },
 }
 
+/// What the writer thread shares with the tasks that feed it.
+#[derive(Default)]
+struct Shared {
+    /// Bytes handed to the operating system in the current generation.
+    written: AtomicU64,
+    /// The first failure since the download last started over.
+    failure: Mutex<Option<WriteFailure>>,
+}
+
+impl Shared {
+    fn failure(&self) -> Option<WriteFailure> {
+        self.failure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn set_failure(&self, failure: Option<WriteFailure>) {
+        *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = failure;
+    }
+}
+
 /// The writer of one download: a short queue in front of a thread that writes at offsets.
 pub struct Writer {
     commands: mpsc::Sender<Command>,
-    written: Arc<AtomicU64>,
+    shared: Arc<Shared>,
     thread: JoinHandle<()>,
 }
 
@@ -88,26 +110,32 @@ impl Writer {
     /// If `queue_length` is zero.
     pub fn start(sink: Box<dyn FileSink>, queue_length: usize) -> Self {
         let (commands, queue) = mpsc::channel(queue_length);
-        let written = Arc::new(AtomicU64::new(0));
+        let shared = Arc::new(Shared::default());
         let thread = tokio::task::spawn_blocking({
-            let written = Arc::clone(&written);
-            move || run(sink, queue, &written)
+            let shared = Arc::clone(&shared);
+            move || run(sink, queue, &shared)
         });
         Self {
             commands,
-            written,
+            shared,
             thread,
         }
     }
 
     /// Hands a block to the writer, to be written so that its first byte lands at `offset`. Waits
-    /// while the queue is full. A failure of an earlier write is not reported here but by the next
-    /// [`Writer::sync`]: the caller finds out at the points where it needs to know.
+    /// while the queue is full.
+    ///
+    /// The write itself happens later, on the writer's thread. If it fails, the failure is reported
+    /// to the next call of this function and to [`Writer::sync`], so a download stops fetching soon
+    /// after the disk stops taking what it fetched.
     ///
     /// # Errors
     ///
-    /// If the writer has stopped.
+    /// The failure of an earlier write, or that the writer has stopped.
     pub async fn write(&self, generation: u64, offset: u64, block: Block) -> Result<(), WriteFailure> {
+        if let Some(failure) = self.shared.failure() {
+            return Err(failure);
+        }
         self.commands
             .send(Command::Write {
                 generation,
@@ -151,7 +179,7 @@ impl Writer {
     /// How many bytes have been handed to the operating system in the current generation. It can lag
     /// behind what was queued, never run ahead of it.
     pub fn written(&self) -> u64 {
-        self.written.load(Ordering::Acquire)
+        self.shared.written.load(Ordering::Acquire)
     }
 
     /// Writes and syncs what is left, stops the thread, and closes the destination. Returns how many
@@ -178,10 +206,10 @@ impl std::fmt::Debug for Writer {
     }
 }
 
-fn run(mut sink: Box<dyn FileSink>, mut queue: mpsc::Receiver<Command>, written: &AtomicU64) {
+fn run(mut sink: Box<dyn FileSink>, mut queue: mpsc::Receiver<Command>, shared: &Shared) {
     let mut current_generation = 0_u64;
     // The first failure. Nothing is written after it until the download starts over.
-    let mut failure: Option<WriteFailure> = None;
+    let mut failed = false;
 
     while let Some(command) = queue.blocking_recv() {
         match command {
@@ -190,25 +218,29 @@ fn run(mut sink: Box<dyn FileSink>, mut queue: mpsc::Receiver<Command>, written:
                 offset,
                 block,
             } => {
-                if failure.is_none() && generation == current_generation {
+                if !failed && generation == current_generation {
                     match sink.write_at(offset, block.filled()) {
                         Ok(()) => {
-                            written.fetch_add(block.len() as u64, Ordering::AcqRel);
+                            shared.written.fetch_add(block.len() as u64, Ordering::AcqRel);
                         }
-                        Err(error) => failure = Some(WriteFailure::from_io("writing", &error)),
+                        Err(error) => {
+                            failed = true;
+                            shared.set_failure(Some(WriteFailure::from_io("writing", &error)));
+                        }
                     }
                 }
                 // Dropping the block here returns it to the pool, written or not.
             }
             Command::Sync(reply) => {
-                let outcome = match &failure {
-                    Some(failure) => Err(failure.clone()),
+                let outcome = match shared.failure() {
+                    Some(failure) => Err(failure),
                     None => match sink.sync() {
-                        Ok(()) => Ok(written.load(Ordering::Acquire)),
+                        Ok(()) => Ok(shared.written.load(Ordering::Acquire)),
                         Err(error) => {
-                            let sync_failure = WriteFailure::from_io("syncing", &error);
-                            failure = Some(sync_failure.clone());
-                            Err(sync_failure)
+                            let failure = WriteFailure::from_io("syncing", &error);
+                            failed = true;
+                            shared.set_failure(Some(failure.clone()));
+                            Err(failure)
                         }
                     },
                 };
@@ -216,11 +248,12 @@ fn run(mut sink: Box<dyn FileSink>, mut queue: mpsc::Receiver<Command>, written:
             }
             Command::Restart { generation, done } => {
                 current_generation = generation;
-                written.store(0, Ordering::Release);
+                shared.written.store(0, Ordering::Release);
                 let outcome = sink
                     .truncate()
                     .map_err(|error| WriteFailure::from_io("emptying the partial file", &error));
-                failure = outcome.clone().err();
+                failed = outcome.is_err();
+                shared.set_failure(outcome.clone().err());
                 let _ = done.send(outcome);
             }
         }
@@ -308,14 +341,16 @@ mod tests {
             .write(0, 8, block_of(&pool, b"abcdefgh").await)
             .await
             .unwrap();
-        writer
-            .write(0, 16, block_of(&pool, b"never").await)
-            .await
-            .unwrap();
 
         let failure = writer.sync().await.unwrap_err();
         assert_eq!(failure.code, ErrorCode::DiskFull);
         assert!(failure.detail.contains("writing failed"), "{failure}");
+        // From now on a block is refused at the door, so that the download stops fetching.
+        let refused = writer
+            .write(0, 16, block_of(&pool, b"never").await)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::DiskFull);
         // The write that fitted is there; the one that did not, and the one after it, are not.
         assert_eq!(sink.content(), b"12345678");
         assert_eq!(writer.written(), 8);

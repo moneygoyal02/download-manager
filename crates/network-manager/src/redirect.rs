@@ -26,6 +26,8 @@ pub struct Fetched {
     pub request: Request,
     /// The addresses that redirected, in order. Empty when the first address answered itself.
     pub redirected_from: Vec<CheckedUrl>,
+    /// How the last address was reached. Later requests to it are judged by the same rule.
+    pub hop: Hop,
 }
 
 /// Sends `request` and follows redirects until a response arrives that is not one.
@@ -48,6 +50,7 @@ pub async fn fetch(session: &Session, request: Request) -> Result<Fetched, Netwo
                 response,
                 request,
                 redirected_from,
+                hop,
             });
         }
 

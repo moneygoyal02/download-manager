@@ -108,12 +108,15 @@ async fn a_request_carries_the_documented_headers_and_no_others() {
         .with_range(ByteRange::Span { first: 0, last: 99 })
         .with_if_range(Some(tag))
         .with_credentials(Some(Credentials::new("user", "secret")))
-        .with_referrer(Some(url("https://pages.test/list?page=2")));
+        .with_referrer(Some(url("http://pages.test/list?page=2")));
     let response = session.send(&full, Hop::First).await.unwrap();
     assert_eq!(response.head().status, 206);
     drop(response);
 
-    let response = session.send(&Request::head(address), Hop::First).await.unwrap();
+    let response = session
+        .send(&Request::head(address.clone()), Hop::First)
+        .await
+        .unwrap();
     assert_eq!(response.head().status, 200);
     assert_eq!(response.head().content_length, Some(10_000));
     drop(response);
@@ -151,7 +154,8 @@ async fn a_request_carries_the_documented_headers_and_no_others() {
     assert_eq!(full.header("if-range"), Some("\"1-2710\""));
     // "user:secret" in base64.
     assert_eq!(full.header("authorization"), Some("Basic dXNlcjpzZWNyZXQ="));
-    assert_eq!(full.header("referer"), Some("https://pages.test/list?page=2"));
+    // The page is on another origin than the file, so only its origin is named.
+    assert_eq!(full.header("referer"), Some("http://pages.test/"));
 
     let head = &requests[2];
     assert_eq!(head.method, "HEAD");
@@ -159,6 +163,19 @@ async fn a_request_carries_the_documented_headers_and_no_others() {
         head.header_names(),
         ["accept", "accept-encoding", "host", "user-agent"]
     );
+
+    // A page on the server's own origin is named in full. A page that was fetched over https is
+    // not named at all to a server that is reached over http.
+    let own_page = url(&server.url("/list?page=2"));
+    for (page, expected) in [
+        (own_page.clone(), Some(own_page.as_str().to_owned())),
+        (url("https://pages.test/list?page=2"), None),
+    ] {
+        let request = Request::get(address.clone()).with_referrer(Some(page));
+        drop(session.send(&request, Hop::First).await.unwrap());
+        let received = server.requests().pop().unwrap();
+        assert_eq!(received.header("referer").map(str::to_owned), expected);
+    }
 }
 
 #[tokio::test]

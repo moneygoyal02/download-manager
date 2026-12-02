@@ -57,8 +57,9 @@ smallvec                     # small vectors for rusqlite
 sqlite-wasm-rs               # rusqlite on WebAssembly only, a platform this project does not build for
 rsqlite-vfs                  # rusqlite on WebAssembly only
 
-# Runtime and channels (storage, service-host)
-tokio = rt, rt-multi-thread, sync, time  # scheduler, channels and timers only: no `net`, `process`, `signal`, `fs` or `io-std`
+# Runtime and channels (storage, service-host, segment-manager, download-engine)
+tokio = macros, rt, rt-multi-thread, sync, time  # scheduler, channels and timers, and the `select!` macro: no `net`, `process`, `signal`, `fs` or `io-std`
+tokio-macros      # the macros of tokio; runs at build time
 pin-project-lite  # part of tokio
 
 # Local logging (storage, service-host)
@@ -97,6 +98,10 @@ hybrid-array   # part of digest: arrays of a fixed length
 typenum        # part of hybrid-array: numbers as types
 const-oid      # part of digest: the registered identifier of the algorithm
 cpufeatures    # asks the processor whether it has instructions for SHA-256
+
+# File names (download-engine)
+unicode-normalization  # one way of writing each accented letter in a file name (docs/security.md, section 5, step 3). Tables and arithmetic only
+tinyvec                # small vectors for unicode-normalization
 
 # -------------------------------------------------------------------------------------------------
 # Crates that only network-manager may be built from (docs/architecture.md, section 4, rule 7).

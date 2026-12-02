@@ -31,6 +31,17 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
     ("platform-services", &["ipc-protocol"]),
     ("network-manager", &["ipc-protocol", "platform-services"]),
     ("segment-manager", &["ipc-protocol", "platform-services"]),
+    // The coordinator joins the network side and the write path. It does not reach storage:
+    // file content has no way into the database (section 18.3, layer 1).
+    (
+        "download-engine",
+        &[
+            "ipc-protocol",
+            "platform-services",
+            "network-manager",
+            "segment-manager",
+        ],
+    ),
     ("storage", &["ipc-protocol", "platform-services"]),
     ("service-host", &["ipc-protocol", "platform-services", "storage"]),
     // The shell reaches storage only through the engine's front door.

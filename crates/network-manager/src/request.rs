@@ -47,7 +47,9 @@ pub struct Get {
     pub range: Option<ByteRange>,
     /// Sent as `If-Range`: the server sends the part only if the file still carries this tag.
     pub if_range: Option<EntityTag>,
-    /// Sent as `Referer`. The engine sets it for one retry only (docs/download-engine.md, section 15).
+    /// The page the address was found on. The engine sets it for one retry only
+    /// (docs/download-engine.md, section 15), and what is sent as `Referer` is what a browser
+    /// would send: see [`CheckedUrl::as_referrer_for`].
     pub referrer: Option<CheckedUrl>,
     /// Sent as basic authentication.
     pub credentials: Option<Credentials>,

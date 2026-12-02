@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/download-engine",
     "crates/ipc-protocol",
     "crates/network-manager",
     "crates/platform-services",
@@ -21,7 +22,9 @@ publish = false
 
 [workspace.dependencies]
 ipc-protocol = { path = "crates/ipc-protocol" }
+network-manager = { path = "crates/network-manager" }
 platform-services = { path = "crates/platform-services" }
+segment-manager = { path = "crates/segment-manager" }
 service-host = { path = "crates/service-host" }
 storage = { path = "crates/storage" }
 test-support = { path = "tests/support" }
@@ -65,6 +68,7 @@ tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "registry"] }
 ts-rs = "12.0.1"
+unicode-normalization = "0.1.26"
 url = "2.5.9"
 # Mozilla's list of certificate authorities, compiled in (roadmap.md, D19).
 webpki-roots = "1.0.12"

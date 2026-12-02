@@ -183,4 +183,72 @@ pub mod testing {
             Ok(())
         }
     }
+
+    /// A real sink with faults added: every write is delayed, or refused once the content would
+    /// grow beyond a limit. What it lets through reaches the sink it wraps, so a download that
+    /// completes through it leaves a real file behind.
+    pub struct Faulty {
+        inner: Box<dyn FileSink>,
+        delay: Duration,
+        capacity: Option<(u64, io::ErrorKind)>,
+        fail_sync: Option<io::ErrorKind>,
+    }
+
+    impl Faulty {
+        pub fn around(inner: Box<dyn FileSink>) -> Self {
+            Self {
+                inner,
+                delay: Duration::ZERO,
+                capacity: None,
+                fail_sync: None,
+            }
+        }
+
+        /// Makes every write take this long, as a slow disk would.
+        #[must_use]
+        pub fn slowed_by(mut self, delay: Duration) -> Self {
+            self.delay = delay;
+            self
+        }
+
+        /// Makes the sink behave like a volume of `bytes` bytes: a write beyond that fails with
+        /// `kind`, for example `StorageFull`.
+        #[must_use]
+        pub fn failing_beyond(mut self, bytes: u64, kind: io::ErrorKind) -> Self {
+            self.capacity = Some((bytes, kind));
+            self
+        }
+
+        /// Makes syncing fail.
+        #[must_use]
+        pub fn failing_to_sync(mut self, kind: io::ErrorKind) -> Self {
+            self.fail_sync = Some(kind);
+            self
+        }
+    }
+
+    impl FileSink for Faulty {
+        fn write_at(&mut self, offset: u64, data: &[u8]) -> io::Result<()> {
+            if !self.delay.is_zero() {
+                std::thread::sleep(self.delay);
+            }
+            if let Some((capacity, kind)) = self.capacity
+                && offset + data.len() as u64 > capacity
+            {
+                return Err(io::Error::from(kind));
+            }
+            self.inner.write_at(offset, data)
+        }
+
+        fn sync(&mut self) -> io::Result<()> {
+            match self.fail_sync {
+                Some(kind) => Err(io::Error::from(kind)),
+                None => self.inner.sync(),
+            }
+        }
+
+        fn truncate(&mut self) -> io::Result<()> {
+            self.inner.truncate()
+        }
+    }
 }

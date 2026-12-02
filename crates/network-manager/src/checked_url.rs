@@ -241,6 +241,25 @@ impl CheckedUrl {
         Some(percent_decode(segment.as_bytes()))
     }
 
+    /// What a request to `target` says in `Referer` when its address was found on this page.
+    ///
+    /// This is the rule browsers apply unless a page asks for another one
+    /// (`strict-origin-when-cross-origin`), so a server learns from the engine what it would
+    /// have learned from the browser, and no more:
+    ///
+    /// - a request to the page's own origin names the whole page;
+    /// - a request to another origin names only the page's origin, without path or query;
+    /// - a request over `http` says nothing about a page that was fetched over `https`.
+    pub fn as_referrer_for(&self, target: &Self) -> Option<String> {
+        if self.scheme() == Scheme::Https && target.scheme() == Scheme::Http {
+            return None;
+        }
+        if self.same_origin(target) {
+            return Some(self.as_str().to_owned());
+        }
+        Some(format!("{}/", self.inner.origin().ascii_serialization()))
+    }
+
     /// The address without its query string, for logs and messages.
     pub fn redacted(&self) -> String {
         let mut text = format!(
@@ -334,6 +353,57 @@ mod tests {
         ] {
             assert!(matches!(parse(text), Err(UrlError::Scheme(_))), "{text}");
         }
+    }
+
+    #[test]
+    fn a_referrer_says_what_a_browser_would_say() {
+        let page = url("https://user:secret@pages.example/list/files?page=2&session=abc#section");
+
+        // To its own origin: the whole page, without the credentials and the fragment, which are
+        // never part of an address here.
+        assert_eq!(
+            page.as_referrer_for(&url("https://pages.example/files/a.zip"))
+                .as_deref(),
+            Some("https://pages.example/list/files?page=2&session=abc")
+        );
+        // To another origin: the origin of the page and nothing of its path or query. Another
+        // host, another port and another scheme each make another origin.
+        for target in [
+            "https://downloads.example/a.zip",
+            "https://pages.example:8443/a.zip",
+            "https://sub.pages.example/a.zip",
+        ] {
+            assert_eq!(
+                page.as_referrer_for(&url(target)).as_deref(),
+                Some("https://pages.example/"),
+                "{target}"
+            );
+        }
+        // From a page fetched securely to a request that is not: nothing.
+        assert_eq!(page.as_referrer_for(&url("http://pages.example/a.zip")), None);
+        assert_eq!(page.as_referrer_for(&url("http://downloads.example/a.zip")), None);
+
+        // A page that was not fetched securely has nothing to protect in that way.
+        let plain = url("http://pages.example:8080/list?page=2");
+        assert_eq!(
+            plain
+                .as_referrer_for(&url("https://downloads.example/a.zip"))
+                .as_deref(),
+            Some("http://pages.example:8080/")
+        );
+        assert_eq!(
+            plain
+                .as_referrer_for(&url("http://PAGES.example:8080/a.zip"))
+                .as_deref(),
+            Some("http://pages.example:8080/list?page=2")
+        );
+        // An address in place of a name keeps its form, brackets included.
+        assert_eq!(
+            url("http://[::1]:8080/list")
+                .as_referrer_for(&url("http://127.0.0.1/a"))
+                .as_deref(),
+            Some("http://[::1]:8080/")
+        );
     }
 
     #[test]

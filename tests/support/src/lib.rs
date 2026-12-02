@@ -58,6 +58,14 @@ pub fn scratch_root() -> PathBuf {
         .join("tmp")
 }
 
+/// The system's folder for temporary files, for a test that checks that nothing appeared there.
+///
+/// Tests never write to it: what a test needs to write goes into [`scratch_dir`]. This is the one
+/// place that names the folder, so that the rule against using it can be checked everywhere else.
+pub fn system_temporary_folder() -> PathBuf {
+    std::env::temp_dir()
+}
+
 fn build_folder_above(path: &Path) -> Option<&Path> {
     path.ancestors()
         .find(|folder| folder.join(BUILD_FOLDER_MARKER).is_file())

@@ -22,6 +22,12 @@ pub enum OriginMark {
     },
 }
 
+/// Whether marking is built for the system this runs on. Where it is not, every attempt reports
+/// [`OriginMark::NotApplied`].
+pub const fn is_built() -> bool {
+    cfg!(windows)
+}
+
 /// Marks the file at `path` as downloaded from the internet.
 pub fn mark_as_downloaded(path: &Path) -> OriginMark {
     mark(path)

@@ -1,0 +1,23 @@
+//! The engine against the fault-injection server: every case of docs/phase-4a-plan.md, section
+//! 7.2, and every runtime check of section 8.1.
+//!
+//! Each test runs a real download over the loopback interface. A case passes only if the outcome is
+//! the stated one and, where a file is completed, its SHA-256 equals that of the content the server
+//! generated. Every test also checks what went over the wire: that the engine connected to its test
+//! servers and to nothing else, sent only GET and HEAD requests without a body, and sent no header
+//! outside the documented table.
+//!
+//! The tests are one program, so that they share one build of the helpers in `common`.
+
+// Test helpers outside `#[test]` functions may unwrap: a failure there should fail the test.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+mod destination;
+mod encoding_tls;
+mod failures;
+mod inspect;
+mod privacy;
+mod redirects;
+mod source;
+mod transfer;
