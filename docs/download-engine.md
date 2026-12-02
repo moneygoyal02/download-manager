@@ -155,6 +155,15 @@ Invariants, asserted on every mutation in debug builds and covered by property t
 
 Operations are `split(k, m)`, `coalesce()` and `reset()`. Completed neighbours are merged at checkpoints, so the persisted table holds at most about twice as many rows as there are connections.
 
+As built in Phase 4B (`segment-manager`, `map.rs`):
+
+- A segment also records how far its owner has **asked** a server, $r_k$ with $c_k \le r_k \le e_k + 1$. Only the bytes beyond $r_k$ can change hands, and a split is refused anywhere else. This is a fifth invariant, checked with the other four: nothing that is on its way is cut.
+- A segment has a name that the map never uses twice. A worker addresses its segment by name, so a split or a merge elsewhere does not disturb it, and a worker of an earlier generation finds nothing it can change: that is the fencing of the map. The fencing of the file is the writer's, as in Phase 4A.
+- A segment that becomes complete loses its owner at that moment. The worker is then free to ask for work (section 6.2).
+- Besides `reset()` there is `collapse()`, for the fallback of section 8.5: it keeps what has arrived without a gap from the start of the file and gives up the rest. Because bytes that were received are given up, it begins a new generation too.
+- A call that breaks a rule is refused and leaves the map as it was; the download then ends with an internal error instead of writing a byte to the wrong place. In a debug build every change is followed by a check of all five invariants, so every test of the engine runs with them asserted.
+- The property test runs random sequences of all operations, including calls that must be refused, against an account of how often each byte arrived. Twelve deliberate mistakes in the map, among them a split inside a request, a merge of an unfinished segment and a cursor moved by a stranger, were each caught by it.
+
 ## 6. Request strategy
 
 ### 6.1 Bounded request spans
@@ -231,10 +240,11 @@ network chunk -> limiter -> pooled block -> bounded write queue -> writer thread
 
 - Blocks come from a fixed pool: block count × block size equals the mode's buffer budget (section 16).
 - The pool is the engine's, shared by its downloads (decided with the plan of Phase 4B, `roadmap.md` D29; built in that phase). Every active download is guaranteed two blocks; the rest go to whichever download needs them. Phase 4A built one pool per download, which was the same thing while there was one download. With one pool each, five downloads in Performance mode could hold 240 MiB of blocks, and the engine's memory target would mean nothing.
+- As built in Phase 4B: a download registers with the pool when it starts and takes its blocks through its share. Below two blocks it takes whatever is free. Beyond two it takes a block only if the blocks kept for the other downloads stay free, so a download that arrives while another holds the whole pool gets the next blocks that come back, ahead of the one that holds them. Those who wait are served in the order in which they came. If more downloads are registered than the pool has pairs of blocks for, each is kept $\min(2, \lfloor \text{blocks} / \text{downloads} \rfloor)$. A wait that is given up loses nothing. The time a download's connections wait for a block is counted, as the controller's sign that the disk is the slow side (section 13).
 - A worker that cannot obtain a block waits. While it waits it does not read its socket, so TCP flow control slows the sender. This single mechanism bounds memory regardless of file size, connection count or disk speed.
 - There is one user-space copy per byte (network chunk into block). TLS decryption is expected to dominate CPU cost, so removing this copy is not planned unless profiling shows it matters.
 - A partly filled block is flushed when its request ends, at a checkpoint, on pause, or after 1 s without data.
-- As built in Phase 4A, a block is allocated when it is first needed and then kept until the download ends. A download whose disk keeps up never holds the whole budget. Measured on Windows: peak private memory of the harness is about 4 MiB plus 1 MiB for each block in use, and 20.4 MiB at most with all 16 blocks in use, for 2 GiB and for 8 GiB alike (`reports/phase-4a.md` §6). The owner decided on 2026-12-02 to keep it so (`roadmap.md`, D22): a download that does not need its pool does not take it.
+- As built in Phase 4A, a block is allocated when it is first needed and then kept until the download ends. Since Phase 4B the pool outlives a download: a block is kept while any download is registered, and the memory is given back when the last one leaves, so an engine without downloads holds no buffers. A download whose disk keeps up never holds the whole budget. Measured on Windows: peak private memory of the harness is about 4 MiB plus 1 MiB for each block in use, and 20.4 MiB at most with all 16 blocks in use, for 2 GiB and for 8 GiB alike (`reports/phase-4a.md` §6). The owner decided on 2026-12-02 to keep it so (`roadmap.md`, D22): a download that does not need its pool does not take it.
 
 ### 8.2 Writers
 

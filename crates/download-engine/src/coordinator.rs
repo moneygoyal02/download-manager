@@ -24,7 +24,7 @@ use network_manager::{
     check_partial, compare_validators, fetch, parse_url, status_error,
 };
 use platform_services::{OriginMark, mark_as_downloaded};
-use segment_manager::{BufferPool, FileSink, Sha256Digest, Span, WriteFailure, Writer, next_span};
+use segment_manager::{FileSink, PoolShare, Sha256Digest, Span, WriteFailure, Writer, next_span};
 use tokio::sync::{mpsc, watch};
 
 use crate::config::{EngineConfig, Environment};
@@ -280,7 +280,6 @@ struct File {
     placement: Placement,
     /// Taken out when the file is closed.
     writer: Option<Writer>,
-    pool: BufferPool,
     /// The partial file has been given its final name.
     in_place: bool,
     /// The file is in place, and the partial name could not be removed.
@@ -320,6 +319,14 @@ enum Verdict {
     Stop(Stop),
 }
 
+/// What a download has of the things its engine has once: its place among the downloads that
+/// share the engine's connections, and its share of the engine's buffers. Both end with the
+/// download.
+pub(crate) struct Membership {
+    pub(crate) connections: DownloadSlot,
+    pub(crate) buffers: PoolShare,
+}
+
 /// The coordinator of one download.
 pub(crate) struct Coordinator {
     config: EngineConfig,
@@ -327,6 +334,8 @@ pub(crate) struct Coordinator {
     request: DownloadRequest,
     /// The place of this download among the downloads of the engine.
     slot: DownloadSlot,
+    /// This download's share of the engine's buffers. Every block it fills comes from here.
+    pool: PoolShare,
     board: Board,
     stop: StopSignal,
     meter: RateMeter,
@@ -364,7 +373,7 @@ impl Coordinator {
         config: EngineConfig,
         environment: Environment,
         request: DownloadRequest,
-        slot: DownloadSlot,
+        membership: Membership,
         progress: watch::Sender<Progress>,
         events: mpsc::UnboundedSender<Event>,
         stop: watch::Receiver<bool>,
@@ -374,7 +383,8 @@ impl Coordinator {
             config,
             environment,
             request,
-            slot,
+            slot: membership.connections,
+            pool: membership.buffers,
             board: Board {
                 progress,
                 events,
@@ -791,7 +801,6 @@ impl Coordinator {
                 number: claimed.number,
                 placement: claimed.placement,
                 writer: Some(Writer::start(sink, self.config.write_queue.max(1))),
-                pool: BufferPool::new(self.config.block_size.max(1), self.config.pool_blocks.max(1)),
                 in_place: false,
                 partial_remains: false,
             });
@@ -1168,13 +1177,10 @@ impl Coordinator {
     /// Nothing here waits for a timer while data arrives. A block that is full goes to the writer;
     /// when no block is free the socket is simply not read, which is what slows the sender down.
     async fn consume(&mut self, body: &mut Body, limit: Option<u64>) -> Result<BodyEnd, Stop> {
-        let Some((writer, pool)) = self
-            .file
-            .as_ref()
-            .and_then(|file| Some((file.writer.as_ref()?, &file.pool)))
-        else {
+        let Some(writer) = self.file.as_ref().and_then(|file| file.writer.as_ref()) else {
             return Err(internal("a body arrived before its file was created"));
         };
+        let pool = &self.pool;
         let generation = self.generation;
         let cap = self.request.size_cap;
         // A timer that is always due would leave no turn for the socket.
@@ -1408,7 +1414,8 @@ impl Coordinator {
                 bytes = writer.written();
                 let _ = writer.finish().await;
             }
-            pool = Some(file.pool.statistics());
+            // The blocks are back by now: the writer has written or discarded every one.
+            pool = Some(self.pool.statistics());
             file_name = Some(file.name);
             let partial = file.placement.partial_path;
             if file.in_place {

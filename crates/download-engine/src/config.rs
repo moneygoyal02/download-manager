@@ -28,8 +28,9 @@ pub struct EngineConfig {
     pub spans: SpanLimits,
     /// The size of one block of the buffer pool.
     pub block_size: usize,
-    /// How many blocks the pool of one download has. Block size times this is all the memory a
-    /// download uses for file content.
+    /// How many blocks the pool of the engine has. Block size times this is all the memory the
+    /// engine uses for file content, however many downloads it runs: they share the pool, and
+    /// two blocks of it are kept for each.
     pub pool_blocks: usize,
     /// How many blocks may wait for the writer thread.
     pub write_queue: usize,

@@ -1,0 +1,67 @@
+Phase 4B, step 5: what the property tests of the segment map and of the buffer pool catch
+=======================================================================================
+
+Run on 2026-12-02 on the development machine (Windows 11, debug build, `cargo test -p segment-manager --lib`).
+
+A property test that never fails proves little unless it can fail. Each line below is one deliberate mistake,
+made in the source file, the tests run, and the file restored from a copy and compared byte for byte. "Caught"
+means that the property test named at the head of the section failed with that mistake in place.
+
+Segment map (crates/segment-manager/src/map.rs)
+property test: map::tests::any_sequence_of_operations_leaves_the_file_covered_exactly_once
+
+  mistake                                                             caught   tests failing in all
+  a split may cut into what was asked for                             yes      2
+  the cut is placed from the cursor, not from what was asked for      yes      4
+  a complete segment keeps its owner                                  yes      4
+  a complete segment swallows its unfinished neighbour                yes      2
+  complete segments are never merged                                  yes      2
+  the fallback keeps everything that was received                     yes      2
+  a second request is accepted while the first is under way           yes      2
+  segments nobody fetches are left lying                              yes      13
+  more bytes than were asked for are accepted                         yes      2
+  anyone may move a cursor                                            yes      2
+  a part too small for two is cut all the same                        yes      2
+  the old generation's names stay valid after a fallback              yes      2
+
+  First round, before the step "a worker fetches all that is left of its segment" was added to the generator:
+  9 mistakes tried, 8 caught. The one that was missed was "a complete segment swallows its unfinished
+  neighbour": the random sequences seldom completed a segment, so merging was seldom reached. The generator was
+  changed, and the round above is the result.
+
+Buffer pool (crates/segment-manager/src/pool.rs)
+property test: pool::tests::a_download_never_starves_below_its_guaranteed_blocks
+
+  mistake                                                             caught   also caught by
+  the blocks kept for other downloads are ignored                     yes      5 unit tests
+  a block that comes back is handed to nobody who waits               yes      3 unit tests; one test then waits
+                                                                               for ever and the run was ended
+                                                                               after 70 s
+  a download that leaves frees nothing for those who wait             yes      1 unit test
+  a wait that is given up keeps the block that was sent to it         yes      1 unit test
+
+A test of Phase 4A that failed now and then
+===========================================
+
+crates/network-manager/tests/session.rs, a_body_that_is_reset_or_closed_early_is_a_transient_reset
+
+The test server sends the head and 300,000 bytes of an answer and then aborts the connection. The test expects
+the head to arrive and the failure to show while the body is read. Windows throws away what a receiver has not
+read yet when a reset arrives, so on a busy machine the reset overtook the head, and the request itself failed
+with the same transient reset.
+
+  the one test, 8 runs at a time, before the change:   18 failed of 120
+  the same after the change:                             0 failed of 240
+
+The change is in the test server, not in the test: before a reset that follows a cut body it now leaves the
+client 100 ms to read what was sent (tests/support/src/server.rs, BEFORE_A_RESET). The test is as it was.
+The failure was first seen in a full run of all tests during this step; nothing of this step touches the
+network layer.
+
+Afterwards, to look for other tests that fail now and then:
+  network-manager session tests (22)       16 runs   none failing
+  network-manager connections tests (14)    8 runs   none failing
+  network-manager permits tests (5)         8 runs   none failing
+  test-support limits tests (15)            8 runs   none failing
+  segment-manager tests (46)               16 runs   none failing
+  download-engine tests (151)               8 runs   none failing

@@ -41,31 +41,36 @@ pub use network_manager::{
 pub use placement::PARTIAL_EXTENSION;
 pub use platform_services::OriginMark;
 pub use retry::Backoff;
+use segment_manager::BufferPool;
 pub use segment_manager::{PoolStatistics, Sha256Digest, SpanLimits};
 pub use types::{
     Completed, DownloadRequest, Event, Failure, Finished, Outcome, Progress, Report, TransferMode,
 };
 
-use coordinator::Coordinator;
+use coordinator::{Coordinator, Membership};
 
 /// The download engine: settings, surroundings, and the way to start a download.
 ///
-/// An engine has one connection manager, and every download it starts registers there. Copies of
-/// an engine share it: however many downloads run, the engine's ceiling on connections is one.
+/// An engine has one connection manager and one pool of buffers, and every download it starts
+/// registers with both. Copies of an engine share them: however many downloads run, the engine's
+/// ceiling on connections is one, and so is the memory it uses for file content.
 #[derive(Debug, Clone)]
 pub struct Engine {
     config: EngineConfig,
     environment: Environment,
     connections: ConnectionManager,
+    pool: BufferPool,
 }
 
 impl Engine {
     pub fn new(config: EngineConfig, environment: Environment) -> Self {
         let connections = ConnectionManager::new(config.ceilings);
+        let pool = BufferPool::new(config.block_size.max(1), config.pool_blocks.max(1));
         Self {
             config,
             environment,
             connections,
+            pool,
         }
     }
 
@@ -76,6 +81,12 @@ impl Engine {
     /// The permits of this engine: how many connections are open, and what its hosts have shown.
     pub const fn connections(&self) -> &ConnectionManager {
         &self.connections
+    }
+
+    /// The buffers of this engine at this moment, across all of its downloads: how many blocks
+    /// are out, the most that ever were, and how many it holds memory for.
+    pub fn buffers(&self) -> PoolStatistics {
+        self.pool.statistics()
     }
 
     /// Starts a download. It runs as a task of the tokio runtime this is called in, so it goes on
@@ -95,8 +106,12 @@ impl Engine {
             self.config.clone(),
             self.environment.clone(),
             request,
-            // All weights are equal until downloads have priorities (Phase 6).
-            self.connections.register(1),
+            Membership {
+                // All weights are equal until downloads have priorities (Phase 6).
+                connections: self.connections.register(1),
+                // From here on two blocks of the pool are kept for this download.
+                buffers: self.pool.register(),
+            },
             progress_sender,
             event_sender,
             stop_receiver,

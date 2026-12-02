@@ -265,10 +265,10 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::pool::BufferPool;
+    use crate::pool::{BufferPool, PoolShare};
     use crate::sink::testing::MemorySink;
 
-    async fn block_of(pool: &BufferPool, bytes: &[u8]) -> Block {
+    async fn block_of(pool: &PoolShare, bytes: &[u8]) -> Block {
         let mut block = pool.acquire().await;
         block.spare_mut()[..bytes.len()].copy_from_slice(bytes);
         block.advance(bytes.len());
@@ -277,7 +277,7 @@ mod tests {
 
     #[tokio::test]
     async fn blocks_are_written_where_they_belong_and_the_count_follows() {
-        let pool = BufferPool::new(8, 4);
+        let pool = BufferPool::new(8, 4).register();
         let sink = MemorySink::new();
         let writer = Writer::start(Box::new(sink.clone()), 4);
 
@@ -300,7 +300,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_slow_disk_holds_the_sender_back_instead_of_filling_memory() {
-        let pool = BufferPool::new(1024, 4);
+        let pool = BufferPool::new(1024, 4).register();
         let sink = MemorySink::new().slowed_by(Duration::from_millis(20));
         let writer = Writer::start(Box::new(sink.clone()), 2);
 
@@ -329,7 +329,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_full_disk_is_reported_at_the_next_sync_and_nothing_more_is_written() {
-        let pool = BufferPool::new(8, 4);
+        let pool = BufferPool::new(8, 4).register();
         let sink = MemorySink::new().failing_beyond(10, io::ErrorKind::StorageFull);
         let writer = Writer::start(Box::new(sink.clone()), 4);
 
@@ -362,7 +362,7 @@ mod tests {
 
     #[tokio::test]
     async fn other_write_failures_get_their_codes() {
-        let pool = BufferPool::new(8, 2);
+        let pool = BufferPool::new(8, 2).register();
         for (kind, code) in [
             (io::ErrorKind::PermissionDenied, ErrorCode::FsPermission),
             (io::ErrorKind::ReadOnlyFilesystem, ErrorCode::FsPermission),
@@ -386,7 +386,7 @@ mod tests {
 
     #[tokio::test]
     async fn starting_over_empties_the_file_and_discards_writes_of_the_old_generation() {
-        let pool = BufferPool::new(8, 8);
+        let pool = BufferPool::new(8, 8).register();
         let sink = MemorySink::new().slowed_by(Duration::from_millis(10));
         let writer = Writer::start(Box::new(sink.clone()), 8);
 
@@ -418,7 +418,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_write_of_a_generation_that_has_not_begun_is_discarded_too() {
-        let pool = BufferPool::new(8, 2);
+        let pool = BufferPool::new(8, 2).register();
         let sink = MemorySink::new();
         let writer = Writer::start(Box::new(sink.clone()), 2);
         writer.write(5, 0, block_of(&pool, b"early").await).await.unwrap();
@@ -428,7 +428,7 @@ mod tests {
 
     #[tokio::test]
     async fn starting_over_clears_an_earlier_failure() {
-        let pool = BufferPool::new(8, 2);
+        let pool = BufferPool::new(8, 2).register();
         let sink = MemorySink::new().failing_beyond(4, io::ErrorKind::StorageFull);
         let writer = Writer::start(Box::new(sink.clone()), 2);
         writer
@@ -447,7 +447,7 @@ mod tests {
     async fn the_partial_file_on_disk_receives_the_same_bytes() {
         let folder = test_support::scratch_dir();
         let path = folder.path().join("file.part");
-        let pool = BufferPool::new(1024, 4);
+        let pool = BufferPool::new(1024, 4).register();
         let writer = Writer::start(Box::new(crate::PartialFile::create(&path).unwrap()), 4);
 
         let content = test_support::Content::new(5, 10_000);

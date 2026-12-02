@@ -1,6 +1,6 @@
 [package]
 name = "segment-manager"
-description = "The write path: a fixed pool of buffers, a bounded queue to a writer thread, request spans, hashing"
+description = "The write path and the segment map: the engine's pool of buffers, a bounded queue to a writer thread, the parts of a file and who fetches them, request spans, hashing"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
