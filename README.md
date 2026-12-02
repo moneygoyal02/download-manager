@@ -23,17 +23,16 @@ One thing on screen is not the application's own code. The window is drawn by th
 
 ## Status
 
-**Phase 4A, the first part of the download engine, is complete on Windows; the owner closed it on 2026-12-02 ([docs/reports/phase-4a.md](docs/reports/phase-4a.md)). The plan of Phase 4B, more than one connection per download, was approved by the owner on 2026-12-02 ([docs/phase-4b-plan.md](docs/phase-4b-plan.md)) and is being built; nothing of it is finished.** Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phases 1 and 2 were approved on 2026-12-01.
+**Phase 4B, more than one connection per download, was delivered on 2026-12-03 and awaits the owner's review ([docs/reports/phase-4b.md](docs/reports/phase-4b.md)); it is built, tested and measured on Windows only. Phase 4A, the first part of the download engine, is complete on Windows; the owner closed it on 2026-12-02 ([docs/reports/phase-4a.md](docs/reports/phase-4a.md)).** Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phases 1 and 2 were approved on 2026-12-01.
 
 What exists:
 
-- **A download engine for one file over one connection**, as Rust crates and a command-line harness, `dlm-engine`. It fetches over HTTP and HTTPS, checks every response before a byte of it is written, continues after an interruption where the server allows it, starts over when the file on the server changed, keeps its memory bounded whatever the file size, verifies the size or a SHA-256 the user supplies, and never replaces an existing file unless told to. Every result, the measurements and one verified download from a public site are in [docs/reports/phase-4a.md](docs/reports/phase-4a.md).
+- **A download engine for one file**, as Rust crates and a command-line harness, `dlm-engine`. It fetches over HTTP and HTTPS, checks every response before a byte of it is written, continues after an interruption where the server allows it, starts over when the file on the server changed, keeps its memory bounded whatever the file size, verifies the size or a SHA-256 the user supplies, and never replaces an existing file unless told to ([docs/reports/phase-4a.md](docs/reports/phase-4a.md)). Since Phase 4B it fetches a file over several connections where that makes the download faster: it begins on one, a controller adds more only while they bring more speed and takes them away when a server pushes back or the disk is the slow side, and it stays on one connection where a volume or a server cannot do otherwise. Every result, the measurements and one verified download from a public site are in [docs/reports/phase-4b.md](docs/reports/phase-4b.md).
 - **The desktop program of Phase 3**: the message protocol, per-user paths, the SQLite settings store, the command router, a desktop shell with a tray icon, and an interface that offers two settings and a diagnostics panel ([docs/reports/phase-3.md](docs/reports/phase-3.md)).
 
 What does not exist yet:
 
 - **The desktop program cannot download anything.** The engine is not connected to it; that happens in Phases 4C and 5B. The program was rebuilt and still contains no networking code.
-- More than one connection per download, and everything that depends on it (Phase 4B, in progress).
 - Pause, resume after the program has ended, and stored download state (Phase 4C).
 - Proxies (Phase 4D). Every connection is direct, and proxy settings are ignored.
 - Queues, scheduling, browser integration and media handling (Phases 6 to 9).
@@ -76,7 +75,7 @@ dlm-engine download <url> --dir <folder> [--name <file name>] [--sha256 <hex>]
 dlm-engine inspect <url> [--events text|json]
 ```
 
-`--mode` chooses the ceilings and budgets the engine keeps to; Balanced is the default. A download begins on one connection in every mode and gets another only while that makes it faster. `--max-connections` lowers the ceiling for one download; with `1` the file comes over one connection. The final report says how many connections the download had at once at most, how many it opened in all, and why it stayed on one if something decided that it must. These two options belong to Phase 4B, which is not finished.
+`--mode` chooses the ceilings and budgets the engine keeps to; Balanced is the default. A download begins on one connection in every mode and gets another only while that makes it faster. `--max-connections` lowers the ceiling for one download; with `1` the file comes over one connection. The final report says how many connections the download had at once at most, how many it opened in all, and why it stayed on one if something decided that it must. Both numbers count a connection from the moment the download has leave to open it, so they are never less than a server saw.
 
 Exit codes: `0` completed (or skipped, when that policy was chosen), `1` failed, `2` wrong usage, `3` a decision is needed (the file exists, the address expired, credentials are required), `4` the checksum did not match. It connects to the source of the download, and to wherever that source redirects it, and to nothing else. Its final report lists every address it connected to. The page named with `--referrer` is not sent unless the server refuses the first request without it; everything a download sends is listed in [docs/download-engine.md](docs/download-engine.md), section 4.4.
 
@@ -90,14 +89,15 @@ On Windows, seven scripts work on the built programs. None needs elevation. The 
 | `scripts\clean-dev-data.ps1 [-Remove]` | Lists or removes what the development build has stored |
 | `scripts\engine-harness-test.ps1 [-Profile release]` | Every kind of outcome of the built harness: exit codes, the file's SHA-256, what is left behind; and two downloads side by side, one that adds a connection by itself and one held to a single connection |
 | `scripts\engine-network.ps1 [-Profile release] [-Ceiling <n>]` | Asks Windows which sockets the running harness has, once held to one connection and once under a ceiling: every connection goes to the source, there are never more than the ceiling at once, and it listens on nothing |
-| `scripts\engine-measure.ps1 [-Scenarios <list>] [-OutputFolder <folder>]` | Throughput, processor time, memory, threads, bytes written and connections, for one connection and for several, with the connections a download had second by second and every decision about them; checks the ceilings on connections and the memory target of `docs/performance.md`. About half an hour and about 70 GiB of disk writes. Without `-OutputFolder` the scenarios it runs replace their rows in `docs\reports\data\phase-4b`; `-Scale 0.03 -Runs 1` tries the script with small files |
+| `scripts\engine-measure.ps1 [-Scenarios <list>] [-OutputFolder <folder>]` | Throughput, processor time, memory, threads, bytes written and connections, for one connection and for several, with the connections a download had second by second and every decision about them; checks the ceilings on connections and the memory target of `docs/performance.md`. About half an hour and about 72 GiB of disk writes. Without `-OutputFolder` the scenarios it runs replace their rows in `docs\reports\data\phase-4b`; `-Scale 0.03 -Runs 1` tries the script with small files. Four scenarios that write nothing (`net`, `net-tls`, `net-8`, `net-tls-8`) run only when they are named. `-HarnessFolder`, `-Append`, `-Processors` and `-Priority` measure the programs of another version in turns with the present ones, on chosen processors: two versions can only be compared in the same hour |
 
 ## Documents
 
 | Document | Contents |
 |---|---|
 | [docs/roadmap.md](docs/roadmap.md) | Environment inspection, decision record, implementation order, phases with exit criteria, Definition of Done tracker |
-| [docs/phase-4b-plan.md](docs/phase-4b-plan.md) | The phase in progress, as approved: several connections per download, the five decisions and the owner's answers to them, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
+| [docs/reports/phase-4b.md](docs/reports/phase-4b.md) | The Phase 4B report: what the engine does with several connections, where the build differs from the plan, tests and results, what repeating the tests and measuring found, privacy checks, measurements, the one choice for the owner |
+| [docs/phase-4b-plan.md](docs/phase-4b-plan.md) | Phase 4B as approved: several connections per download, the five decisions and the owner's answers to them, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
 | [docs/reports/phase-4a.md](docs/reports/phase-4a.md) | The Phase 4A report: what the engine does, where the build differs from the plan, tests and results, privacy checks, measurements, the two questions for the owner |
 | [docs/phase-4a-plan.md](docs/phase-4a-plan.md) | Phase 4A as approved, its outcome and the owner's review: scope, the owner's decisions, dependencies and licences, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
 | [docs/phase-3-plan.md](docs/phase-3-plan.md) | Phase 3 as planned: owner conditions, installations, work breakdown, dependencies, tests, exit criteria, measurements, privacy checks, commitments, and what happened along the way |

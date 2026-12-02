@@ -72,7 +72,9 @@
     and two transfers that both fill the pool may differ by less than 8 MiB.
 
     Nothing is installed and no elevation is needed. With the defaults the script writes about
-    70 GiB in all, never has more than 8 GiB on the disk at once, and takes about half an hour.
+    72 GiB in all, never has more than 8 GiB on the disk at once, and takes about half an hour.
+    On a drive whose speed falls after some tens of GiB of writes, the scenarios are better run
+    one at a time with a pause between them: their rows are kept from call to call.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\engine-measure.ps1

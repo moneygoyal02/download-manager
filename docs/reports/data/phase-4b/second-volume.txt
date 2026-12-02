@@ -26,3 +26,17 @@ $ engine tests --ignored --exact segmented::on_a_second_volume_a_file_written_in
     running 1 test
     test segmented::on_a_second_volume_a_file_written_in_four_places_is_whole ... ok
     test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 191 filtered out; finished in 1.64s
+
+Run again on 2026-12-03 at 03:20, with the test program of the last commit of the phase. The folder was created
+for the run and removed after it, empty.
+
+$ engine tests --ignored --exact segmented::on_a_second_volume_the_partial_file_takes_no_room_for_what_has_not_arrived   (DLM_SECOND_VOLUME=D:\dlm-test-scratch)
+    running 1 test
+    the volume of D:\dlm-test-scratch\sparse-29408: Some("NTFS"), sparse files Supported
+      the volume lost 2301952 bytes while a file of 805306368 bytes held 2144330 of them
+    test segmented::on_a_second_volume_the_partial_file_takes_no_room_for_what_has_not_arrived ... ok
+    test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 194 filtered out; finished in 2.08s
+$ engine tests --ignored --exact segmented::on_a_second_volume_a_file_written_in_four_places_is_whole   (DLM_SECOND_VOLUME=D:\dlm-test-scratch)
+    running 1 test
+    test segmented::on_a_second_volume_a_file_written_in_four_places_is_whole ... ok
+    test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 194 filtered out; finished in 1.90s

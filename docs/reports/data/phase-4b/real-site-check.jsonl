@@ -1,0 +1,24 @@
+{"at_ms":9,"event":"state","state":"connecting"}
+{"at_ms":618,"event":"started","file_name":"ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso","hides_an_executable":false,"identity":"strong","media_type":"application/x-iso9660-image","mode":"ranged","total":102651904}
+{"at_ms":618,"event":"state","state":"downloading"}
+{"at_ms":1011,"bytes":49152,"bytes_per_second":53593,"connections":1,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":2008,"bytes":819200,"bytes_per_second":384971,"connections":1,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":3003,"bytes":3719168,"bytes_per_second":1964218,"connections":1,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":3625,"event":"connections","target":2,"why":"more connections are tried"}
+{"at_ms":4003,"bytes":7464026,"bytes_per_second":3125660,"connections":2,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":5001,"bytes":13424026,"bytes_per_second":5924158,"connections":2,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":6015,"bytes":21328602,"bytes_per_second":7301951,"connections":2,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":7002,"bytes":28984602,"bytes_per_second":7709458,"connections":2,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":8001,"bytes":36528602,"bytes_per_second":7569399,"connections":2,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":9003,"bytes":44288602,"bytes_per_second":7590775,"connections":2,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":10003,"bytes":51119602,"bytes_per_second":6966235,"connections":2,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":11001,"bytes":60047602,"bytes_per_second":7325070,"connections":2,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":12006,"bytes":67247355,"bytes_per_second":7334509,"connections":2,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":13002,"bytes":73215355,"bytes_per_second":7532504,"connections":2,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":14012,"bytes":79311355,"bytes_per_second":7050529,"connections":2,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":15007,"bytes":88209465,"bytes_per_second":6758383,"connections":1,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":16004,"bytes":93081465,"bytes_per_second":6950387,"connections":1,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":17004,"bytes":100385465,"bytes_per_second":7139485,"connections":1,"event":"progress","state":"downloading","total":102651904}
+{"at_ms":17100,"event":"state","state":"verifying"}
+{"at_ms":17240,"event":"state","state":"completed"}
+{"async_threads":1,"bytes":102651904,"connected":["91.189.91.124:443"],"connections_opened":2,"elapsed_ms":17240,"event":"finished","exit_code":0,"file_name":"ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso","final_url":"https://cdimage.ubuntu.com/ubuntu-mini-iso/releases/noble/release/ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso","fixed_connections":null,"generation":0,"identity":"strong","integrity":"hash_verified","max_connections":4,"mode":"ranged","most_connections":2,"one_connection":null,"opened":["91.189.91.124:443"],"origin_mark":"applied","origin_mark_reason":null,"outcome":"completed","partial_path":null,"path":"C:\\download-manager\\target\\tmp\\decision-e\\ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso","pool":{"allocated":4,"block_size":1048576,"capacity":16,"most_in_use":4},"range_support":"yes","requested":["cdimage.ubuntu.com:443"],"requests":7,"resolved":[["cdimage.ubuntu.com","91.189.91.124"],["cdimage.ubuntu.com","185.125.190.37"],["cdimage.ubuntu.com","185.125.190.40"]],"resource_mode":"balanced","retries":0,"sha256":"d528bd5a55e287430cf2848a3e2a1799fb4c9737e1b2737c0d55913b65cda3cb","state":"completed","total":102651904,"trust":{"added_by_test":0,"built_in":112,"from_system":47,"system_ignored":0,"system_problem":null}}

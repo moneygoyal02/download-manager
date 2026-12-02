@@ -17,6 +17,11 @@ use arguments::{Command, USAGE};
 /// How many threads serve the sockets. One does: it serves every connection of a download, and
 /// what is heavy in a download, writing to the disk and hashing, is not done on it. A build for
 /// measurements can be told another number for one run, to see what more threads would bring.
+///
+/// Measured in Phase 4B (docs/reports/phase-4b.md, section 6.5), with 2 GiB over TLS on eight
+/// connections: four threads delivered 57 % more than one, 553 against 352 MiB/s, for 26 % more
+/// processor time for the same bytes and 6 MiB more memory. One thread decrypts more than any
+/// line this harness is likely to meet carries, so one it stays.
 pub const ASYNC_THREADS: usize = 1;
 
 fn main() -> ExitCode {
