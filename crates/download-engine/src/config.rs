@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use network_manager::{Resolver, SystemResolver};
+use network_manager::{Ceilings, Resolver, SystemResolver};
 use segment_manager::SpanLimits;
 
 use crate::clock::{Clock, SystemClock};
@@ -23,6 +23,8 @@ pub struct EngineConfig {
     pub stall_timeout: Duration,
     /// How long an unused connection is kept.
     pub idle_timeout: Duration,
+    /// How many connections there may be: for the whole engine, to one host, and for one download.
+    pub ceilings: Ceilings,
     pub spans: SpanLimits,
     /// The size of one block of the buffer pool.
     pub block_size: usize,
@@ -52,6 +54,7 @@ impl Default for EngineConfig {
             connect_timeout: Duration::from_secs(15),
             stall_timeout: Duration::from_secs(30),
             idle_timeout: Duration::from_secs(30),
+            ceilings: Ceilings::BALANCED,
             spans: SpanLimits::default(),
             block_size: 1024 * 1024,
             pool_blocks: 16,
@@ -190,6 +193,15 @@ mod tests {
         assert_eq!(config.connect_timeout, Duration::from_secs(15));
         assert_eq!(config.stall_timeout, Duration::from_secs(30));
         assert_eq!(config.idle_timeout, Duration::from_secs(30));
+        // Sixteen connections in all, eight to one host, eight for one download.
+        assert_eq!(
+            (
+                config.ceilings.engine,
+                config.ceilings.per_host,
+                config.ceilings.per_download
+            ),
+            (16, 8, 8)
+        );
         // A pool of 16 MiB in blocks of 1 MiB.
         assert_eq!(config.block_size * config.pool_blocks, 16 * 1024 * 1024);
         assert_eq!(config.flush_after, Duration::from_secs(1));

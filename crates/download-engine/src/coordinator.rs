@@ -19,9 +19,9 @@ use std::time::{Duration, Instant};
 use ipc_protocol::{AttentionKind, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, RangeSupport};
 use network_manager::headers::{ContentCoding, ContentRange, EntityTag, Validators};
 use network_manager::{
-    Accepted, AddressPolicy, Body, ByteRange, CheckedUrl, Expectation, Fetched, Framing, Hop, NetworkError,
-    Request, RequestOrigin, Response, ResponseHead, Session, SessionConfig, Violation, check_partial,
-    compare_validators, fetch, parse_url, status_error,
+    Accepted, AddressPolicy, Body, ByteRange, CheckedUrl, DownloadSlot, Expectation, Fetched, Framing, Hop,
+    NetworkError, Request, RequestOrigin, Response, ResponseHead, Session, SessionConfig, Violation,
+    check_partial, compare_validators, fetch, parse_url, status_error,
 };
 use platform_services::{OriginMark, mark_as_downloaded};
 use segment_manager::{BufferPool, FileSink, Sha256Digest, Span, WriteFailure, Writer, next_span};
@@ -132,15 +132,18 @@ pub(crate) async fn blocking<T: Send + 'static>(
     })
 }
 
-/// The network side of one download or one preflight, built from the engine's settings.
+/// The network side of one download or one preflight, built from the engine's settings. `slot` is
+/// its place among the downloads of the engine: every connection it opens needs a permit from
+/// there.
 ///
 /// # Errors
 ///
-/// If the HTTP client cannot be built.
+/// If the TLS set-up cannot be built.
 pub(crate) async fn new_session(
     config: &EngineConfig,
     environment: &Environment,
     origin: RequestOrigin,
+    slot: DownloadSlot,
 ) -> Result<Session, Failure> {
     let mut policy = AddressPolicy::new(origin);
     policy.allow_link_local = config.allow_link_local;
@@ -154,11 +157,12 @@ pub(crate) async fn new_session(
     session.stall_timeout = config.stall_timeout;
     session.idle_timeout = config.idle_timeout;
     session.resolver = Arc::clone(&environment.resolver);
+    session.connections = slot;
     #[cfg(feature = "testing")]
     {
         session.test_roots = environment.hooks.roots.clone();
     }
-    // Building the client reads the system's list of certificate authorities, which blocks.
+    // Building the session reads the system's list of certificate authorities, which blocks.
     Ok(blocking(move || Session::new(session)).await??)
 }
 
@@ -321,6 +325,8 @@ pub(crate) struct Coordinator {
     config: EngineConfig,
     environment: Environment,
     request: DownloadRequest,
+    /// The place of this download among the downloads of the engine.
+    slot: DownloadSlot,
     board: Board,
     stop: StopSignal,
     meter: RateMeter,
@@ -358,6 +364,7 @@ impl Coordinator {
         config: EngineConfig,
         environment: Environment,
         request: DownloadRequest,
+        slot: DownloadSlot,
         progress: watch::Sender<Progress>,
         events: mpsc::UnboundedSender<Event>,
         stop: watch::Receiver<bool>,
@@ -367,6 +374,7 @@ impl Coordinator {
             config,
             environment,
             request,
+            slot,
             board: Board {
                 progress,
                 events,
@@ -424,7 +432,13 @@ impl Coordinator {
             None => None,
         };
 
-        let session = new_session(&self.config, &self.environment, self.request.origin).await?;
+        let session = new_session(
+            &self.config,
+            &self.environment,
+            self.request.origin,
+            self.slot.clone(),
+        )
+        .await?;
         tracing::info!(url = %parsed.url, "download prepared");
         Ok(Net {
             session,

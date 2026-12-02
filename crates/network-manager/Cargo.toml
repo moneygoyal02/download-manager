@@ -25,8 +25,9 @@ rustls = { workspace = true }
 rustls-native-certs = { workspace = true }
 thiserror = { workspace = true }
 # `net` is for sockets and for looking up host names. This is the only product crate that may
-# enable it. `time` is for the timeouts of a connection.
-tokio = { workspace = true, features = ["net", "time"] }
+# enable it. `time` is for the timeouts of a connection, `sync` for waking whoever waits for a
+# permit.
+tokio = { workspace = true, features = ["net", "sync", "time"] }
 tokio-rustls = { workspace = true }
 tower-service = { workspace = true }
 tracing = { workspace = true }

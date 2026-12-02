@@ -10,8 +10,8 @@
 use ipc_protocol::{ErrorCode, IdentityStrength, RangeSupport};
 use network_manager::headers::{ContentCoding, ContentRange, Validators};
 use network_manager::{
-    ByteRange, ConnectionRecord, Expectation, Framing, Request, RequestOrigin, ResponseHead, check_partial,
-    fetch, parse_url, status_error,
+    ByteRange, ConnectionManager, ConnectionRecord, Expectation, Framing, Request, RequestOrigin,
+    ResponseHead, check_partial, fetch, parse_url, status_error,
 };
 
 use crate::config::{EngineConfig, Environment};
@@ -56,11 +56,13 @@ pub struct Inspection {
 pub(crate) async fn inspect(
     config: &EngineConfig,
     environment: &Environment,
+    connections: &ConnectionManager,
     url: &str,
     origin: RequestOrigin,
 ) -> Result<Inspection, Failure> {
     let parsed = parse_url(url).map_err(|error| Failure::new(ErrorCode::UrlInvalid, error.to_string()))?;
-    let session = new_session(config, environment, origin).await?;
+    // A preflight opens a connection like any download, and needs a permit for it like any.
+    let session = new_session(config, environment, origin, connections.register(1)).await?;
 
     let asked_first = fetch(
         &session,

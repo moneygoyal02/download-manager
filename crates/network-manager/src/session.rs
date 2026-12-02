@@ -4,10 +4,15 @@
 //! download: what one download may reach is not widened by another, and the record of one shows
 //! only what that one did.
 //!
-//! A session opens its connections itself and owns them (docs/roadmap.md, D24). It keeps at most
-//! one that is not in use: the one its last answer arrived on, if that answer was taken to its end.
-//! The next request to the same origin travels on it; a request to another origin closes it first.
-//! There is no pool, and nothing is ever open that the session did not open for a request.
+//! A session opens its connections itself and owns them (docs/roadmap.md, D24). Requests travel
+//! on a [`Line`]: one after another, each on the connection the one before it left behind if that
+//! answer was taken to its end, and otherwise on a new one. A line keeps at most one connection
+//! that is not in use, and closes it before it opens one to another origin. A session has one line
+//! of its own, and gives out more for a download that works on several connections at once.
+//!
+//! No connection is opened without a permit of the engine's connection manager, and the permit
+//! is held for exactly as long as the connection exists (`manager.rs`). There is no pool, and
+//! nothing is ever open that a line did not open for a request.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -23,6 +28,7 @@ use crate::connection::{Connection, Dialer};
 use crate::error::{NetworkError, Phase, transport_error};
 use crate::gate::{ExpectedHosts, Gate, refusal_error};
 use crate::log::{ConnectionLog, ConnectionRecord};
+use crate::manager::{Ceilings, ConnectionCount, ConnectionManager, DownloadSlot};
 use crate::request::Request;
 use crate::resolver::{Resolver, SystemResolver};
 use crate::response::Response;
@@ -44,6 +50,10 @@ pub struct SessionConfig {
     pub idle_timeout: Duration,
     pub policy: AddressPolicy,
     pub resolver: Arc<dyn Resolver>,
+    /// The place of this session's download among the downloads of the engine: every connection
+    /// of the session needs a permit from it. A session that is made without one has a manager to
+    /// itself, with the ceilings of the Balanced mode.
+    pub connections: DownloadSlot,
     /// Certificate authorities trusted in addition to the system's list and the built-in one. The
     /// field exists in test builds only: a product build has no way to add one.
     #[cfg(feature = "testing")]
@@ -59,6 +69,7 @@ impl SessionConfig {
             idle_timeout: Duration::from_secs(30),
             policy,
             resolver: Arc::new(SystemResolver),
+            connections: ConnectionManager::new(Ceilings::BALANCED).register(1),
             #[cfg(feature = "testing")]
             test_roots: Vec::new(),
         }
@@ -82,6 +93,10 @@ pub(crate) struct Rest {
 }
 
 impl Rest {
+    fn slot(&self) -> std::sync::MutexGuard<'_, Option<Connection>> {
+        self.connection.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Takes a connection whose answer was read to its end. If the server has closed it, or is
     /// about to, it is dropped here; one that was resting before is closed in its favour.
     pub(crate) fn keep(&self, mut connection: Connection) {
@@ -89,25 +104,32 @@ impl Rest {
             return;
         }
         connection.rests();
-        *self.connection.lock().unwrap_or_else(PoisonError::into_inner) = Some(connection);
+        *self.slot() = Some(connection);
     }
 
     /// The resting connection, if it leads to `origin`, has not rested for longer than `patience`
     /// and can still be used. Whatever else was resting is closed.
     fn take_for(&self, origin: &Origin, patience: Duration) -> Option<Connection> {
-        let resting = self
-            .connection
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
+        let resting = self.slot().take();
         let mut connection = resting?;
         (connection.origin() == origin && connection.idle_for() <= patience && connection.is_usable())
             .then_some(connection)
     }
+
+    /// Closes the connection that rests here, if one does.
+    fn clear(&self) {
+        let resting = self.slot().take();
+        drop(resting);
+    }
+
+    fn is_occupied(&self) -> bool {
+        self.slot().is_some()
+    }
 }
 
-/// The network side of one download.
-pub struct Session {
+/// What every line of a session shares: how connections are opened, what is sent with every
+/// request, and where it is all written down.
+struct Shared {
     dialer: Dialer,
     user_agent: HeaderValue,
     stall_timeout: Duration,
@@ -116,88 +138,65 @@ pub struct Session {
     expected: Arc<ExpectedHosts>,
     log: Arc<ConnectionLog>,
     trust: TrustSummary,
+    /// The place of this download among the downloads of the engine.
+    slot: DownloadSlot,
     /// Requests handed to a connection so far.
     requests: AtomicU32,
+}
+
+/// What became of one attempt to get an answer.
+enum Attempt {
+    Answered(Box<(Connection, http::Response<Incoming>)>),
+    /// The resting connection turned out to be closed before the request was put on it.
+    NotSent,
+}
+
+/// One connection of a download at a time, and the requests that travel on it one after another.
+///
+/// A download that works on several connections has a line for each. A line asks for a permit when
+/// it needs a connection and gives the permit back when the connection is closed: after an answer
+/// that was not taken to its end, after a failure, when a request goes to another origin, when
+/// [`Line::close`] is called, or when the line is dropped.
+pub struct Line {
+    shared: Arc<Shared>,
     rest: Arc<Rest>,
 }
 
-impl Session {
-    /// # Errors
-    ///
-    /// If the TLS set-up cannot be built, or the user agent cannot be sent as a header.
-    pub fn new(config: SessionConfig) -> Result<Self, NetworkError> {
-        let (tls, trust) = trust::client_configuration(config.roots_added_by_tests())?;
-        let expected: Arc<ExpectedHosts> = Arc::default();
-        let log: Arc<ConnectionLog> = Arc::default();
-        let gate = Gate {
-            resolver: Arc::clone(&config.resolver),
-            policy: config.policy.clone(),
-            expected: Arc::clone(&expected),
-            log: Arc::clone(&log),
-        };
-        let user_agent = HeaderValue::from_str(&config.user_agent).map_err(|_| {
-            NetworkError::permanent(ErrorCode::Internal, "the user agent cannot be sent as a header")
-        })?;
-
-        Ok(Self {
-            dialer: Dialer {
-                connector: Connector::new(gate, tls, config.connect_timeout),
-                policy: config.policy.clone(),
-                log: Arc::clone(&log),
-                connect_timeout: config.connect_timeout,
-            },
-            user_agent,
-            stall_timeout: config.stall_timeout,
-            idle_timeout: config.idle_timeout,
-            policy: config.policy,
-            expected,
-            log,
-            trust,
-            requests: AtomicU32::new(0),
-            rest: Arc::default(),
-        })
-    }
-
+impl Line {
     /// Sends one request and returns the response as soon as its headers have arrived. Redirects
-    /// are not followed here; see [`crate::fetch`].
+    /// are not followed here; see [`crate::fetch_on`].
     ///
     /// # Errors
     ///
     /// `url_blocked` if the address rules refuse the destination, otherwise the classified failure
     /// of the connection.
     pub async fn send(&self, request: &Request, hop: Hop) -> Result<Response, NetworkError> {
+        let shared = &self.shared;
         let url = request.url();
         match url.literal_address() {
             // An address written into the URL never reaches the resolver, so it is judged here.
             Some(address) => {
-                self.policy
+                shared
+                    .policy
                     .judge(address, hop)
                     .map_err(|refusal| refusal_error(refusal, format!("{url}: {refusal}")))?;
             }
             // A name is judged by the gate, on the addresses the connection will really use.
-            None => self.expected.expect(&url.host(), hop),
+            None => shared.expected.expect(&url.host(), hop),
         }
         // Written down only now, and before anything is sent: an address that the rules refuse is
         // not reached out to, and one that is tried and never answers still is.
-        self.log.requested(&url.host(), url.port());
+        shared.log.requested(&url.host(), url.port());
 
-        let message = self.message_for(request)?;
-        self.requests.fetch_add(1, Ordering::Relaxed);
-        let started = Instant::now();
-        let answered = tokio::time::timeout(self.stall_timeout, self.exchange(url, hop, &message)).await;
-        let (connection, response) = match answered {
-            Ok(outcome) => outcome?,
-            // The connection that was waiting for its answer is closed with the wait.
-            Err(_) => {
-                return Err(NetworkError::transient(
-                    ErrorCode::NetTimeout,
-                    "no answer in time",
-                ));
-            }
-        };
-        let time_to_headers = started.elapsed();
+        let message = shared.message_for(request)?;
+        shared.requests.fetch_add(1, Ordering::Relaxed);
+        let (connection, response, time_to_headers) = self.exchange(url, hop, &message).await?;
 
-        self.log.connected(connection.peer());
+        shared.log.connected(connection.peer());
+        shared
+            .slot
+            .manager()
+            .answered_after(connection.origin(), time_to_headers);
         let (parts, incoming) = response.into_parts();
         Ok(Response::new(
             &parts,
@@ -206,40 +205,101 @@ impl Session {
             Arc::clone(&self.rest),
             url.clone(),
             time_to_headers,
-            self.stall_timeout,
+            shared.stall_timeout,
         ))
     }
 
     /// Puts `message` on a connection to the origin of `url` and waits for the head of the answer:
-    /// on the connection that is resting, if it leads there, and otherwise on a new one.
+    /// on the connection that rests on this line, if it leads there, and otherwise on a new one.
+    /// Returns the connection, the answer, and how long the server took.
     async fn exchange(
         &self,
         url: &CheckedUrl,
         hop: Hop,
         message: &http::Request<NoBody>,
-    ) -> Result<(Connection, http::Response<Incoming>), NetworkError> {
-        let mut resting = self.rest.take_for(&url.origin(), self.idle_timeout);
+    ) -> Result<(Connection, http::Response<Incoming>, Duration), NetworkError> {
+        let shared = &self.shared;
+        let origin = url.origin();
+        let mut resting = self.rest.take_for(&origin, shared.idle_timeout);
         loop {
-            let mut connection = match resting.take() {
-                Some(connection) => connection,
-                None => self.dialer.open(url, hop).await?,
+            let resting_now = resting.take();
+            // A new connection needs a permit. Waiting for one is waiting for other downloads and
+            // not for the server, so it is no part of the time the server is given to answer.
+            let permit = match &resting_now {
+                Some(_) => None,
+                None => Some(shared.slot.acquire(&origin).await),
             };
-            let used_before = connection.has_answered();
-            match connection.send(message.clone()).await {
-                Ok(response) => return Ok((connection, response)),
-                // The connection turned out to be closed before the request was put on it. Nothing
-                // was sent, so nothing is repeated by sending it on a new connection. A request
-                // that did leave and got no answer is a failure, and when to try again is for the
-                // engine to decide (docs/download-engine.md, section 15).
-                Err(error) if used_before && error.is_canceled() => {
-                    tracing::debug!("the resting connection had been closed; opening a new one");
-                    drop(connection);
+            let started = Instant::now();
+            let attempt = async {
+                let mut connection = match (resting_now, permit) {
+                    (Some(connection), _) => connection,
+                    (None, Some(permit)) => shared.dialer.open(url, hop, permit).await?,
+                    (None, None) => {
+                        return Err(NetworkError::permanent(
+                            ErrorCode::Internal,
+                            "a connection was to be opened without a permit",
+                        ));
+                    }
+                };
+                let used_before = connection.has_answered();
+                match connection.send(message.clone()).await {
+                    Ok(response) => Ok(Attempt::Answered(Box::new((connection, response)))),
+                    // The connection turned out to be closed before the request was put on it.
+                    // Nothing was sent, so nothing is repeated by sending it on a new connection.
+                    // A request that did leave and got no answer is a failure, and when to try
+                    // again is for the engine to decide (docs/download-engine.md, section 15).
+                    Err(error) if used_before && error.is_canceled() => Ok(Attempt::NotSent),
+                    Err(error) => Err(transport_error(&error, Phase::BeforeHeaders)),
                 }
-                Err(error) => return Err(transport_error(&error, Phase::BeforeHeaders)),
+            };
+            match tokio::time::timeout(shared.stall_timeout, attempt).await {
+                Ok(Ok(Attempt::Answered(answered))) => {
+                    let (connection, response) = *answered;
+                    return Ok((connection, response, started.elapsed()));
+                }
+                Ok(Ok(Attempt::NotSent)) => {
+                    tracing::debug!("the resting connection had been closed; opening a new one");
+                }
+                Ok(Err(failure)) => return Err(failure),
+                // The connection that was waiting for its answer is closed with the wait.
+                Err(_) => {
+                    return Err(NetworkError::transient(
+                        ErrorCode::NetTimeout,
+                        "no answer in time",
+                    ));
+                }
             }
         }
     }
 
+    /// Closes the connection that rests on this line, if one does, and gives its permit back. A
+    /// line that is about to wait, or whose work is done, does this: nothing stays open that
+    /// nobody uses.
+    pub fn close(&self) {
+        self.rest.clear();
+    }
+
+    /// Whether a connection rests on this line, ready for the next request.
+    pub fn has_connection(&self) -> bool {
+        self.rest.is_occupied()
+    }
+
+    /// The class of an address under the rules of this line's session.
+    pub fn class_of(&self, address: std::net::IpAddr) -> AddressClass {
+        self.shared.policy.class_of(address)
+    }
+}
+
+impl std::fmt::Debug for Line {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Line")
+            .field("has_connection", &self.has_connection())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Shared {
     /// The request as the HTTP library takes it: the first line, and every header a download sends
     /// (docs/download-engine.md, section 4.4). This is the one place where a request is built.
     fn message_for(&self, request: &Request) -> Result<http::Request<NoBody>, NetworkError> {
@@ -284,26 +344,112 @@ impl Session {
         }
         Ok(message)
     }
+}
+
+/// The network side of one download.
+pub struct Session {
+    shared: Arc<Shared>,
+    /// The session's own line, for a download that works on one connection.
+    line: Line,
+}
+
+impl Session {
+    /// # Errors
+    ///
+    /// If the TLS set-up cannot be built, or the user agent cannot be sent as a header.
+    pub fn new(config: SessionConfig) -> Result<Self, NetworkError> {
+        let (tls, trust) = trust::client_configuration(config.roots_added_by_tests())?;
+        let expected: Arc<ExpectedHosts> = Arc::default();
+        let log: Arc<ConnectionLog> = Arc::default();
+        let gate = Gate {
+            resolver: Arc::clone(&config.resolver),
+            policy: config.policy.clone(),
+            expected: Arc::clone(&expected),
+            log: Arc::clone(&log),
+        };
+        let user_agent = HeaderValue::from_str(&config.user_agent).map_err(|_| {
+            NetworkError::permanent(ErrorCode::Internal, "the user agent cannot be sent as a header")
+        })?;
+
+        let shared = Arc::new(Shared {
+            dialer: Dialer {
+                connector: Connector::new(gate, tls, config.connect_timeout),
+                policy: config.policy.clone(),
+                log: Arc::clone(&log),
+                connect_timeout: config.connect_timeout,
+            },
+            user_agent,
+            stall_timeout: config.stall_timeout,
+            idle_timeout: config.idle_timeout,
+            policy: config.policy,
+            expected,
+            log,
+            trust,
+            slot: config.connections,
+            requests: AtomicU32::new(0),
+        });
+        Ok(Self {
+            line: Line {
+                shared: Arc::clone(&shared),
+                rest: Arc::default(),
+            },
+            shared,
+        })
+    }
+
+    /// Sends one request on the session's own line. See [`Line::send`].
+    ///
+    /// # Errors
+    ///
+    /// As for [`Line::send`].
+    pub async fn send(&self, request: &Request, hop: Hop) -> Result<Response, NetworkError> {
+        self.line.send(request, hop).await
+    }
+
+    /// The session's own line.
+    pub const fn own_line(&self) -> &Line {
+        &self.line
+    }
+
+    /// One more line: a connection of its own for the same download, under the same rules and in
+    /// the same record.
+    pub fn line(&self) -> Line {
+        Line {
+            shared: Arc::clone(&self.shared),
+            rest: Arc::default(),
+        }
+    }
 
     /// The class of an address under this session's rules.
     pub fn class_of(&self, address: std::net::IpAddr) -> AddressClass {
-        self.policy.class_of(address)
+        self.shared.policy.class_of(address)
     }
 
     /// How many requests this session has sent or tried to send: every one that passed the address
     /// rules, redirects included, whether or not an answer arrived.
     pub fn requests(&self) -> u32 {
-        self.requests.load(Ordering::Relaxed)
+        self.shared.requests.load(Ordering::Relaxed)
     }
 
     /// Every destination this session reached out to so far.
     pub fn connections(&self) -> ConnectionRecord {
-        self.log.snapshot()
+        self.shared.log.snapshot()
+    }
+
+    /// How many connections this session's download has: open now, the most at once, and opened
+    /// in all.
+    pub fn connection_count(&self) -> ConnectionCount {
+        self.shared.slot.connections()
+    }
+
+    /// The place of this session's download among the downloads of the engine.
+    pub fn slot(&self) -> &DownloadSlot {
+        &self.shared.slot
     }
 
     /// Where the certificate authorities this session trusts came from.
-    pub const fn trust(&self) -> &TrustSummary {
-        &self.trust
+    pub fn trust(&self) -> &TrustSummary {
+        &self.shared.trust
     }
 }
 
@@ -311,8 +457,8 @@ impl std::fmt::Debug for Session {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("Session")
-            .field("policy", &self.policy)
-            .field("trust", &self.trust)
+            .field("policy", &self.shared.policy)
+            .field("trust", &self.shared.trust)
             .finish_non_exhaustive()
     }
 }

@@ -1,5 +1,6 @@
 //! The engine against the fault-injection server: every case of docs/phase-4a-plan.md, section
-//! 7.2, and every runtime check of section 8.1.
+//! 7.2, and every runtime check of section 8.1; and, as Phase 4B builds them, the cases of
+//! docs/phase-4b-plan.md, section 7.2.
 //!
 //! Each test runs a real download over the loopback interface. A case passes only if the outcome is
 //! the stated one and, where a file is completed, its SHA-256 equals that of the content the server
@@ -19,5 +20,6 @@ mod failures;
 mod inspect;
 mod privacy;
 mod redirects;
+mod several;
 mod source;
 mod transfer;

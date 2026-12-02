@@ -11,7 +11,7 @@ use crate::checked_url::{CheckedUrl, Scheme, UrlError};
 use crate::error::NetworkError;
 use crate::request::Request;
 use crate::response::Response;
-use crate::session::Session;
+use crate::session::{Line, Session};
 
 /// The most redirects one request may pass through.
 pub const MAX_REDIRECTS: usize = 10;
@@ -38,12 +38,22 @@ pub struct Fetched {
 /// `redirect_invalid` for a redirect without a usable target; `url_blocked` for a target the rules
 /// refuse; otherwise whatever [`Session::send`] reports.
 pub async fn fetch(session: &Session, request: Request) -> Result<Fetched, NetworkError> {
+    fetch_on(session.own_line(), request).await
+}
+
+/// The same on a line of the caller's choice: every hop travels on that line, so the chain never
+/// has more than one connection open.
+///
+/// # Errors
+///
+/// As for [`fetch`].
+pub async fn fetch_on(line: &Line, request: Request) -> Result<Fetched, NetworkError> {
     let mut request = request;
     let mut hop = Hop::First;
     let mut redirected_from: Vec<CheckedUrl> = Vec::new();
 
     loop {
-        let response = session.send(&request, hop).await?;
+        let response = line.send(&request, hop).await?;
         let head = response.head();
         if !head.is_redirect() {
             return Ok(Fetched {
@@ -112,7 +122,7 @@ pub async fn fetch(session: &Session, request: Request) -> Result<Fetched, Netwo
         // address is unknown, the stricter rule applies.
         let from = head
             .remote_address
-            .map_or(AddressClass::Public, |remote| session.class_of(remote.ip()));
+            .map_or(AddressClass::Public, |remote| line.class_of(remote.ip()));
         hop = Hop::RedirectFrom(from);
 
         redirected_from.push(current);

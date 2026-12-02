@@ -24,6 +24,7 @@ mod error;
 mod gate;
 pub mod headers;
 mod log;
+mod manager;
 mod redirect;
 mod request;
 mod resolver;
@@ -43,10 +44,14 @@ pub use checked_url::{
 pub use error::{NetworkError, status_error};
 pub use gate::ResolveFailure;
 pub use log::ConnectionRecord;
-pub use redirect::{Fetched, MAX_REDIRECTS, fetch};
+pub use manager::{
+    Blocked, Ceilings, ConnectionCount, ConnectionManager, DownloadSlot, HostFacts, Limit, Permit,
+    RangeTrust, share,
+};
+pub use redirect::{Fetched, MAX_REDIRECTS, fetch, fetch_on};
 pub use request::{ByteRange, Get, Head, Request};
 pub use resolver::{Resolver, Resolving, SystemResolver};
 pub use response::{Body, Framing, Response, ResponseHead};
-pub use session::{Session, SessionConfig};
+pub use session::{Line, Session, SessionConfig};
 pub use trust::TrustSummary;
 pub use validate::{Accepted, Change, Expectation, Violation, check_partial, compare_validators};

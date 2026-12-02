@@ -28,6 +28,7 @@ use crate::checked_url::{CheckedUrl, Origin, Scheme};
 use crate::error::{NetworkError, Phase, transport_error};
 use crate::gate::refusal_error;
 use crate::log::ConnectionLog;
+use crate::manager::Permit;
 use crate::wire::{self, Connector, Driver, NoBody, Sender};
 
 /// Opens the connections of one session.
@@ -41,14 +42,20 @@ pub(crate) struct Dialer {
 }
 
 impl Dialer {
-    /// Opens a connection to the origin of `url`.
+    /// Opens a connection to the origin of `url`. The permit is the right to have it, and stays
+    /// with it: however this ends, the permit is given back only when no socket is left.
     ///
     /// # Errors
     ///
     /// `url_blocked` if the address rules refuse where the name leads or where the socket ends up;
     /// `tls_error` if the server's certificate is refused; otherwise the classified failure.
-    pub(crate) async fn open(&self, url: &CheckedUrl, hop: Hop) -> Result<Connection, NetworkError> {
-        match tokio::time::timeout(self.connect_timeout, self.open_untimed(url, hop)).await {
+    pub(crate) async fn open(
+        &self,
+        url: &CheckedUrl,
+        hop: Hop,
+        permit: Permit,
+    ) -> Result<Connection, NetworkError> {
+        match tokio::time::timeout(self.connect_timeout, self.open_untimed(url, hop, permit)).await {
             Ok(outcome) => outcome,
             Err(_) => Err(NetworkError::transient(
                 ErrorCode::NetTimeout,
@@ -57,7 +64,16 @@ impl Dialer {
         }
     }
 
-    async fn open_untimed(&self, url: &CheckedUrl, hop: Hop) -> Result<Connection, NetworkError> {
+    async fn open_untimed(
+        &self,
+        url: &CheckedUrl,
+        hop: Hop,
+        permit: Permit,
+    ) -> Result<Connection, NetworkError> {
+        // The permit is the first thing this function holds and so the last it lets go of: every
+        // way out of it, a failure at any stage or being given up in the middle, drops the socket
+        // first.
+        let permit = permit;
         let destination = url.authority_uri().map_err(|problem| {
             NetworkError::permanent(
                 ErrorCode::UrlInvalid,
@@ -106,6 +122,7 @@ impl Dialer {
             peer,
             answers: 0,
             idle_since: Instant::now(),
+            _permit: permit,
         })
     }
 }
@@ -120,6 +137,9 @@ pub(crate) struct Connection {
     /// How many answers began to arrive on it.
     answers: u32,
     idle_since: Instant,
+    /// The right to have this connection. It is the last field, so it is the last to be dropped:
+    /// the permit is given back when the socket is closed, and not a moment before.
+    _permit: Permit,
 }
 
 impl Connection {

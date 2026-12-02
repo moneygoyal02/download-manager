@@ -35,7 +35,9 @@ pub use inspect::Inspection;
 pub use ipc_protocol::{
     AttentionKind, ConflictPolicy, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, RangeSupport,
 };
-pub use network_manager::{ConnectionRecord, RequestOrigin, Resolver, TrustSummary};
+pub use network_manager::{
+    Ceilings, ConnectionCount, ConnectionManager, ConnectionRecord, RequestOrigin, Resolver, TrustSummary,
+};
 pub use placement::PARTIAL_EXTENSION;
 pub use platform_services::OriginMark;
 pub use retry::Backoff;
@@ -47,19 +49,33 @@ pub use types::{
 use coordinator::Coordinator;
 
 /// The download engine: settings, surroundings, and the way to start a download.
+///
+/// An engine has one connection manager, and every download it starts registers there. Copies of
+/// an engine share it: however many downloads run, the engine's ceiling on connections is one.
 #[derive(Debug, Clone)]
 pub struct Engine {
     config: EngineConfig,
     environment: Environment,
+    connections: ConnectionManager,
 }
 
 impl Engine {
-    pub const fn new(config: EngineConfig, environment: Environment) -> Self {
-        Self { config, environment }
+    pub fn new(config: EngineConfig, environment: Environment) -> Self {
+        let connections = ConnectionManager::new(config.ceilings);
+        Self {
+            config,
+            environment,
+            connections,
+        }
     }
 
     pub const fn config(&self) -> &EngineConfig {
         &self.config
+    }
+
+    /// The permits of this engine: how many connections are open, and what its hosts have shown.
+    pub const fn connections(&self) -> &ConnectionManager {
+        &self.connections
     }
 
     /// Starts a download. It runs as a task of the tokio runtime this is called in, so it goes on
@@ -79,6 +95,8 @@ impl Engine {
             self.config.clone(),
             self.environment.clone(),
             request,
+            // All weights are equal until downloads have priorities (Phase 6).
+            self.connections.register(1),
             progress_sender,
             event_sender,
             stop_receiver,
@@ -100,7 +118,7 @@ impl Engine {
     /// `url_invalid` for an address the engine does not accept; otherwise the failure of the
     /// request, or what the server's status means.
     pub async fn inspect(&self, url: &str, origin: RequestOrigin) -> Result<Inspection, Failure> {
-        inspect::inspect(&self.config, &self.environment, url, origin).await
+        inspect::inspect(&self.config, &self.environment, &self.connections, url, origin).await
     }
 }
 
