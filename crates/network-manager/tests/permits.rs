@@ -407,7 +407,11 @@ async fn a_permit_that_rests_on_a_line_is_the_one_its_next_connection_uses() {
     .unwrap();
     assert!(!line.holds_a_permit());
     assert_eq!(manager.open(), 1);
+    // An answer that is let go takes its connection with it, unless all of its small body
+    // had arrived already: then the connection rests on the line. Which of the two it is
+    // depends on a moment, so the line is closed, which gives the permit back either way.
     drop(response);
+    line.close();
     assert_eq!(manager.open(), 0);
     assert_eq!((server.connections(), other.connections()), (1, 1));
     assert_eq!(manager.host(&address.origin(), Instant::now()).open, 0);
