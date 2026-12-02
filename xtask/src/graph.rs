@@ -44,6 +44,8 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
     ),
     ("storage", &["ipc-protocol", "platform-services"]),
     ("service-host", &["ipc-protocol", "platform-services", "storage"]),
+    // The harness runs the engine and nothing else: no storage, no desktop framework.
+    ("dlm-engine", &["platform-services", "download-engine"]),
     // The shell reaches storage only through the engine's front door.
     (
         "dlm-desktop",
@@ -57,7 +59,7 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
 const TEST_SUPPORT: &str = "test-support";
 
 /// Programs that are built from library crates alone, and are judged like one.
-const JUDGED_PROGRAMS: &[&str] = &[];
+const JUDGED_PROGRAMS: &[&str] = &["dlm-engine"];
 
 /// Members with a program that are development tools and never shipped.
 const DEVELOPMENT_TOOLS: &[&str] = &["xtask"];

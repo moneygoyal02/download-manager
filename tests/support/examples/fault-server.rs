@@ -1,0 +1,194 @@
+//! The test server as a program of its own.
+//!
+//! The measurements of the engine need the server in another process, so that what it costs is not
+//! counted as the engine's; and the harness is tried against it by hand and by script. It listens
+//! on the loopback interface only, serves content that is generated and never stored, and ends when
+//! its standard input closes.
+//!
+//! ```text
+//! fault-server serve  [--size <bytes>] [--seed <n>] [--ranges honoured|without-total|ignored] [--tls]
+//! fault-server sha256 [--size <bytes>] [--seed <n>]
+//! fault-server drain  --address <ip:port> [--path <path>]
+//! ```
+//!
+//! `serve` prints one line of JSON that says where it listens, waits for a line on its standard
+//! input, and then prints a second one with what it saw. Its paths:
+//!
+//! | Path | Answer |
+//! |---|---|
+//! | `/status/<code>` | An empty response with that status |
+//! | `/redirect/<n>` | A redirect to `/redirect/<n-1>`, and from `/redirect/0` to the file |
+//! | `/reset` | The file, aborted before its first byte |
+//! | `/slow` | The file at one mebibyte per second |
+//! | anything else | The file, with the range support chosen on the command line |
+
+use std::io::{BufRead, Write};
+use std::net::SocketAddr;
+use std::process::ExitCode;
+use std::time::Instant;
+
+use test_support::sockets::RawClient;
+use test_support::{
+    Content, FileResource, Leaf, Ranges, Reply, Request, TestAuthority, TestServer, Then, TlsVersions, hex,
+};
+
+const DEFAULT_SIZE: u64 = 16 * 1024 * 1024;
+const DEFAULT_SEED: u64 = 2026;
+
+fn main() -> ExitCode {
+    let words: Vec<String> = std::env::args().skip(1).collect();
+    let outcome = match words.first().map(String::as_str) {
+        Some("serve") => serve(&words[1..]),
+        Some("sha256") => sha256(&words[1..]),
+        Some("drain") => drain(&words[1..]),
+        _ => {
+            Err("usage: fault-server serve|sha256|drain [options]; see the top of the source file".to_owned())
+        }
+    };
+    match outcome {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(problem) => {
+            eprintln!("fault-server: {problem}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// The value that follows `--name`, if the option is there.
+fn option<'words>(words: &'words [String], name: &str) -> Option<&'words str> {
+    let position = words.iter().position(|word| word == name)?;
+    words.get(position + 1).map(String::as_str)
+}
+
+fn flag(words: &[String], name: &str) -> bool {
+    words.iter().any(|word| word == name)
+}
+
+fn number(words: &[String], name: &str, default: u64) -> Result<u64, String> {
+    match option(words, name) {
+        None => Ok(default),
+        Some(text) => text
+            .parse()
+            .map_err(|_| format!("`{name} {text}`: a whole number is expected")),
+    }
+}
+
+fn content_of(words: &[String]) -> Result<Content, String> {
+    Ok(Content::new(
+        number(words, "--seed", DEFAULT_SEED)?,
+        number(words, "--size", DEFAULT_SIZE)?,
+    ))
+}
+
+/// What the server answers to one request.
+fn answer(file: &FileResource, request: &Request) -> Reply {
+    let path = request.path();
+    if let Some(code) = path.strip_prefix("/status/") {
+        return Reply::empty(code.parse().unwrap_or(500));
+    }
+    if let Some(hops) = path.strip_prefix("/redirect/") {
+        return match hops.parse::<u32>() {
+            Ok(hops) if hops > 0 => Reply::redirect(302, &format!("/redirect/{}", hops - 1)),
+            _ => Reply::redirect(302, "/file.bin"),
+        };
+    }
+    match path {
+        "/reset" => file.respond(request).cut_after(0, Then::Reset),
+        "/slow" => file.respond(request).throttled(1024 * 1024),
+        _ => file.respond(request),
+    }
+}
+
+fn serve(words: &[String]) -> Result<(), String> {
+    let content = content_of(words)?;
+    let mut file = FileResource::new(content);
+    file.ranges = match option(words, "--ranges") {
+        None | Some("honoured") => Ranges::Honoured,
+        Some("without-total") => Ranges::HonouredWithoutTotal,
+        Some("ignored") => Ranges::Ignored,
+        Some(other) => return Err(format!("`--ranges {other}`: honoured, without-total or ignored")),
+    };
+
+    // With `--tls` the server gets a certificate from an authority that exists only in this
+    // process. Its certificate, never its key, is printed, so that a measurement build of the
+    // harness can be told to trust it for one run.
+    let (server, authority) = if flag(words, "--tls") {
+        let authority = TestAuthority::new("Authority of one fault-server process");
+        let identity = authority.issue(&Leaf::for_names(&["127.0.0.1", "localhost"]));
+        let server = TestServer::start_tls(&identity.tls(TlsVersions::Both), move |request| {
+            answer(&file, request)
+        });
+        (server, Some(hex(&authority.certificate_der())))
+    } else {
+        (TestServer::start(move |request| answer(&file, request)), None)
+    };
+
+    // The digest takes a while for a large file. It is printed with the address, so a caller that
+    // has read the first line knows both.
+    let digest = content.sha256_hex();
+    let authority = authority.map_or_else(|| "null".to_owned(), |der| format!("\"{der}\""));
+    say(&format!(
+        "{{\"address\":\"{}\",\"url\":\"{}\",\"size\":{},\"seed\":{},\"sha256\":\"{digest}\",\"authority_der_hex\":{authority}}}",
+        server.address(),
+        server.url("/file.bin"),
+        content.len(),
+        content.seed(),
+    ));
+
+    // The server runs until a line arrives or the input closes.
+    let mut line = String::new();
+    let _ = std::io::stdin().lock().read_line(&mut line);
+
+    let violations = server.violations();
+    say(&format!(
+        "{{\"requests\":{},\"connections\":{},\"failed_handshakes\":{},\"violations\":{}}}",
+        server.requests().len(),
+        server.connections(),
+        server.failed_handshakes(),
+        violations.len(),
+    ));
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "something other than a GET or a HEAD without a body was received: {violations:?}"
+        ))
+    }
+}
+
+fn sha256(words: &[String]) -> Result<(), String> {
+    let content = content_of(words)?;
+    say(&content.sha256_hex());
+    Ok(())
+}
+
+/// Reads a file from a running server through a plain socket and throws it away: how fast the
+/// server can send when its client does nothing with the bytes.
+fn drain(words: &[String]) -> Result<(), String> {
+    let address: SocketAddr = option(words, "--address")
+        .ok_or("`--address <ip:port>` is required")?
+        .parse()
+        .map_err(|_| "`--address`: an address like 127.0.0.1:8080 is expected".to_owned())?;
+    let path = option(words, "--path").unwrap_or("/file.bin");
+    let failed = |error: std::io::Error| format!("the server could not be read: {error}");
+
+    let started = Instant::now();
+    let mut client = RawClient::connect(address).map_err(failed)?;
+    client
+        .send(format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n").as_bytes())
+        .map_err(failed)?;
+    let head = client.read_head().map_err(failed)?;
+    let bytes = client.discard(u64::MAX).map_err(failed)?;
+    let seconds = started.elapsed().as_secs_f64();
+    say(&format!(
+        "{{\"status\":\"{}\",\"bytes\":{bytes},\"seconds\":{seconds:.6}}}",
+        head.lines().next().unwrap_or_default()
+    ));
+    Ok(())
+}
+
+fn say(line: &str) {
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{line}");
+    let _ = out.flush();
+}

@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "apps/engine",
     "crates/download-engine",
     "crates/ipc-protocol",
     "crates/network-manager",
@@ -21,6 +22,7 @@ rust-version = "1.100"
 publish = false
 
 [workspace.dependencies]
+download-engine = { path = "crates/download-engine" }
 ipc-protocol = { path = "crates/ipc-protocol" }
 network-manager = { path = "crates/network-manager" }
 platform-services = { path = "crates/platform-services" }

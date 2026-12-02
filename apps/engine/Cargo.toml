@@ -1,0 +1,29 @@
+[package]
+name = "dlm-engine"
+description = "Command-line harness of the download engine: a test tool, not the product's command-line client"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "dlm-engine"
+path = "src/main.rs"
+
+[features]
+# A build for measurements over TLS against the test server. It accepts `--trust-root`, which adds
+# one certificate authority for one run. It is never a product build: `cargo xtask
+# check-architecture` judges the plain build, and refuses a program that is built with test hooks.
+measurement = ["download-engine/testing"]
+
+[dependencies]
+download-engine = { workspace = true }
+platform-services = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt", "time"] }
+
+[dev-dependencies]
+test-support = { workspace = true }
+
+[lints]
+workspace = true
