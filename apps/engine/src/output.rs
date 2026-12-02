@@ -140,6 +140,7 @@ impl<W: Write> Printer<W> {
                 "redirects": inspection.redirects,
                 "asked_with_get": inspection.asked_with_get,
                 "requests": inspection.requests,
+                "opened": addresses(&inspection.connections.opened),
                 "connected": addresses(&inspection.connections.connected),
             });
             self.line(&object.to_string());
@@ -382,6 +383,7 @@ fn finished_as_json(finished: &Finished, elapsed: Duration, exit_code: u8) -> Va
             .iter()
             .map(|(host, address)| json!([host, address.to_string()]))
             .collect::<Vec<_>>(),
+        "opened": addresses(&report.connections.opened),
         "connected": addresses(&report.connections.connected),
         "trust": report.trust.as_ref().map(|trust| json!({
             "built_in": trust.built_in,

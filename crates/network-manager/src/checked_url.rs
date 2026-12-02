@@ -211,6 +211,34 @@ impl CheckedUrl {
         self.origin() == other.origin()
     }
 
+    /// What the first line of a request for this address names: the path, and the query if there
+    /// is one, exactly as they are written in the address.
+    pub(crate) fn request_target(&self) -> &str {
+        &self.inner[url::Position::BeforePath..url::Position::AfterQuery]
+    }
+
+    /// The value of the `Host` header: the host as written, an IPv6 address in its brackets, and
+    /// the port unless it is the one the scheme implies.
+    pub(crate) fn host_header(&self) -> String {
+        let host = self.inner.host_str().unwrap_or_default();
+        match self.inner.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host.to_owned(),
+        }
+    }
+
+    /// Scheme, host and port in the form the connector takes: where to connect, and nothing of
+    /// the path or the query.
+    pub(crate) fn authority_uri(&self) -> Result<http::Uri, http::uri::InvalidUri> {
+        format!(
+            "{}://{}:{}",
+            self.scheme().as_str(),
+            self.inner.host_str().unwrap_or_default(),
+            self.port()
+        )
+        .parse()
+    }
+
     /// Resolves `reference`, for example the `Location` of a redirect, against this address and
     /// applies the same rules to the result.
     ///
@@ -352,6 +380,62 @@ mod tests {
             "mailto:someone@example.org",
         ] {
             assert!(matches!(parse(text), Err(UrlError::Scheme(_))), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_request_names_the_path_and_the_query_and_its_host_header_the_host() {
+        let cases = [
+            // (address, first line of the request, Host header, where to connect)
+            ("http://example.org", "/", "example.org", "http://example.org:80"),
+            (
+                "https://Example.ORG/Files/a%20b.zip?token=a/b%3D&x=1#part",
+                "/Files/a%20b.zip?token=a/b%3D&x=1",
+                "example.org",
+                "https://example.org:443",
+            ),
+            (
+                "http://example.org:8080/a?",
+                "/a?",
+                "example.org:8080",
+                "http://example.org:8080",
+            ),
+            // The port a scheme implies is not repeated.
+            (
+                "https://example.org:443/a",
+                "/a",
+                "example.org",
+                "https://example.org:443",
+            ),
+            (
+                "http://127.0.0.1:9000/x",
+                "/x",
+                "127.0.0.1:9000",
+                "http://127.0.0.1:9000",
+            ),
+            // An IPv6 address keeps its brackets wherever a port may follow it.
+            ("http://[::1]:8443/x", "/x", "[::1]:8443", "http://[::1]:8443"),
+            (
+                "https://[2001:db8::7]/",
+                "/",
+                "[2001:db8::7]",
+                "https://[2001:db8::7]:443",
+            ),
+            // Credentials are never part of what is sent in the first line or in `Host`.
+            (
+                "http://user:secret@files.example/a",
+                "/a",
+                "files.example",
+                "http://files.example:80",
+            ),
+        ];
+        for (address, target, host, authority) in cases {
+            let checked = url(address);
+            assert_eq!(checked.request_target(), target, "{address}");
+            assert_eq!(checked.host_header(), host, "{address}");
+            let uri = checked.authority_uri().unwrap();
+            assert_eq!(uri.to_string().trim_end_matches('/'), authority, "{address}");
+            assert_eq!(uri.port_u16(), Some(checked.port()), "{address}");
         }
     }
 

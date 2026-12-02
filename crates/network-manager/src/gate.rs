@@ -2,14 +2,18 @@
 //!
 //! A host name is checked on the resolution that the connection actually uses, not on a separate
 //! lookup beforehand: a name that answers differently the second time cannot slip a private address
-//! past the rules (docs/security.md, section 3, DNS rebinding). The HTTP client is given this gate
-//! as its resolver, so it can only ever connect to an address that passed here. A name the session
+//! past the rules (docs/security.md, section 3, DNS rebinding). The connector is given this gate as
+//! its resolver, so it can only ever connect to an address that passed here. A name the session
 //! did not ask for is refused outright.
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::task::{Context, Poll};
 
+use hyper_util::client::legacy::connect::dns::Name;
 use ipc_protocol::{AttentionKind, ErrorCode};
 
 use crate::address::{AddressPolicy, Hop, Refusal};
@@ -79,7 +83,8 @@ impl ExpectedHosts {
     }
 }
 
-/// The resolver the HTTP client uses: the real lookup, followed by the address rules.
+/// The resolver the connector uses: the real lookup, followed by the address rules.
+#[derive(Clone)]
 pub(crate) struct Gate {
     pub(crate) resolver: Arc<dyn Resolver>,
     pub(crate) policy: AddressPolicy,
@@ -132,20 +137,27 @@ impl Gate {
     }
 }
 
-impl reqwest::dns::Resolve for Gate {
-    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
-        let gate = Self {
-            resolver: Arc::clone(&self.resolver),
-            policy: self.policy.clone(),
-            expected: Arc::clone(&self.expected),
-            log: Arc::clone(&self.log),
-        };
+/// The connector asks for the addresses of a host name through this interface, and connects to
+/// nothing it was not given here.
+impl tower_service::Service<Name> for Gate {
+    type Response = std::vec::IntoIter<SocketAddr>;
+    type Error = ResolveFailure;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, _context: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, name: Name) -> Self::Future {
+        let gate = self.clone();
         Box::pin(async move {
             let addresses = gate.admitted(name.as_str()).await?;
             // Port zero tells the connector to use the port of the address being fetched.
-            let addresses: reqwest::dns::Addrs =
-                Box::new(addresses.into_iter().map(|address| SocketAddr::new(address, 0)));
-            Ok(addresses)
+            let addresses: Vec<SocketAddr> = addresses
+                .into_iter()
+                .map(|address| SocketAddr::new(address, 0))
+                .collect();
+            Ok(addresses.into_iter())
         })
     }
 }

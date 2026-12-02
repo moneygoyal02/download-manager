@@ -53,6 +53,10 @@ const PIECES_PER_SECOND: u64 = 50;
 const SHARED_PIECES_PER_SECOND: u64 = 200;
 /// How long the server waits before it tries again to take its port up.
 const LISTEN_AGAIN_AFTER: Duration = Duration::from_millis(10);
+/// How many turns a question about the record gives away on the server's thread before it is
+/// answered, and how long it waits for them at most.
+const CATCH_UP_TURNS: usize = 3;
+const CATCH_UP_PATIENCE: Duration = Duration::from_secs(5);
 
 /// One request as the server received it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,6 +187,9 @@ pub struct Reply {
     pub delay: Duration,
     /// Close the connection after the response even though it could be kept open.
     pub close: bool,
+    /// Send nothing at all, not even a status line, and abort the connection: what a client sees
+    /// whose request met a connection the server was just closing.
+    pub hang_up: bool,
 }
 
 impl Reply {
@@ -199,7 +206,15 @@ impl Reply {
             surplus: 0,
             delay: Duration::ZERO,
             close: false,
+            hang_up: false,
         }
+    }
+
+    /// No answer: the connection is aborted where a status line would have begun.
+    pub fn hang_up() -> Self {
+        let mut reply = Self::new(0);
+        reply.hang_up = true;
+        reply
     }
 
     /// A response with that status and a declared empty body.
@@ -751,6 +766,8 @@ pub struct TestServer {
     address: std::net::SocketAddr,
     secure: bool,
     shared: Arc<Shared>,
+    /// The server's own runtime, on its own thread.
+    runtime: tokio::runtime::Handle,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -828,6 +845,7 @@ impl TestServer {
                     .enable_all()
                     .build()
                     .expect("the test server needs a runtime");
+                let handle = runtime.handle().clone();
                 runtime.block_on(async move {
                     let listener = match LoopbackListener::bind_at(interface).await {
                         Ok(listener) => listener,
@@ -836,7 +854,7 @@ impl TestServer {
                             return;
                         }
                     };
-                    let _ = ready.send(Ok(listener.address()));
+                    let _ = ready.send(Ok((listener.address(), handle)));
                     tokio::select! {
                         () = accept_connections(listener, acceptor, for_thread) => {}
                         _ = stopped => {}
@@ -846,7 +864,7 @@ impl TestServer {
             })
             .expect("the test server needs a thread");
 
-        let address = address
+        let (address, runtime) = address
             .recv()
             .expect("the test server thread ended before it was listening")
             .expect("the test server could not listen on the loopback interface");
@@ -854,9 +872,38 @@ impl TestServer {
             address,
             secure,
             shared,
+            runtime,
             stop: Some(stop),
             thread: Some(thread),
         }
+    }
+
+    /// The record, once the server has caught up with everything that had reached its sockets.
+    ///
+    /// The server runs on a thread of its own, and a busy machine can keep that thread waiting. A
+    /// test that asks what the server received must not get an answer that is behind the wire: a
+    /// request that the engine sent a moment before it ended has arrived, and belongs to what the
+    /// engine did before it ended. So the question first goes through the server's own queue,
+    /// behind whatever its sockets had already delivered, and is answered after that.
+    fn record(&self) -> MutexGuard<'_, Record> {
+        let on_the_servers_thread = self
+            .thread
+            .as_ref()
+            .is_some_and(|thread| thread.thread().id() == std::thread::current().id());
+        if !on_the_servers_thread {
+            let (caught_up, wait) = std::sync::mpsc::channel::<()>();
+            self.runtime.spawn(async move {
+                // Each turn given away lets the runtime look at its sockets once and run every
+                // task that was woken by what it found there.
+                for _ in 0..CATCH_UP_TURNS {
+                    tokio::task::yield_now().await;
+                }
+                let _ = caught_up.send(());
+            });
+            // A server that is stopping, or whose handler is stuck, answers with what it has.
+            let _ = wait.recv_timeout(CATCH_UP_PATIENCE);
+        }
+        self.shared.record()
     }
 
     pub const fn address(&self) -> std::net::SocketAddr {
@@ -884,33 +931,33 @@ impl TestServer {
 
     /// Every request received so far, in order.
     pub fn requests(&self) -> Vec<Request> {
-        self.shared.record().requests.clone()
+        self.record().requests.clone()
     }
 
     /// How many TCP connections were accepted so far.
     pub fn connections(&self) -> u64 {
-        self.shared.record().connections.len() as u64
+        self.record().connections.len() as u64
     }
 
     /// How many connections are open at this moment.
     pub fn open_connections(&self) -> usize {
-        self.shared.record().open
+        self.record().open
     }
 
     /// The most connections that were open at the same moment.
     pub fn peak_connections(&self) -> usize {
-        self.shared.record().peak
+        self.record().peak
     }
 
     /// Every connection accepted so far, with the time it was opened and the time it ended.
     pub fn connection_log(&self) -> Vec<ConnectionSeen> {
-        self.shared.record().connections.clone()
+        self.record().connections.clone()
     }
 
     /// How many connections the cap on connections turned away after accepting them. Attempts
     /// that were refused because nothing listened never reached the server and are not in it.
     pub fn turned_away(&self) -> u64 {
-        let record = self.shared.record();
+        let record = self.record();
         record
             .connections
             .iter()
@@ -920,25 +967,25 @@ impl TestServer {
 
     /// Every answer so far, in the order the answers were begun.
     pub fn served(&self) -> Vec<Served> {
-        self.shared.record().served.clone()
+        self.record().served.clone()
     }
 
     /// How the generated content that was sent with a success status lies over a file of `length`
     /// bytes: what no answer carried, and what more than one did.
     pub fn content_coverage(&self, length: u64) -> Coverage {
-        let record = self.shared.record();
+        let record = self.record();
         Coverage::of(record.served.iter().filter_map(Served::content), length)
     }
 
     /// How many TLS handshakes failed, which is what a client that rejects the certificate causes.
     pub fn failed_handshakes(&self) -> u64 {
-        self.shared.record().failed_handshakes
+        self.record().failed_handshakes
     }
 
     /// Every request that was not a GET or a HEAD without a body. Reading the list takes over the
     /// duty of checking it: the server then no longer fails the test when it is dropped.
     pub fn violations(&self) -> Vec<String> {
-        let mut record = self.shared.record();
+        let mut record = self.record();
         record.violations_were_read = true;
         record.violations.clone()
     }
@@ -1312,6 +1359,9 @@ async fn send(
     let delay = reply.delay + shared.limits.answer_delay;
     if !delay.is_zero() && !outlasts(connection, delay).await {
         return Ok(After::Close);
+    }
+    if reply.hang_up {
+        return Ok(After::Reset);
     }
 
     let payload_length = reply.payload.len();

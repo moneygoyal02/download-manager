@@ -18,6 +18,9 @@ pub struct ConnectionRecord {
     pub requested: Vec<String>,
     /// Every address a host name resolved to and that the address rules let through.
     pub resolved: Vec<(String, IpAddr)>,
+    /// The remote address of every connection that was opened, written down at the moment it
+    /// existed and before anything was sent on it. Whether an answer ever came is not asked here.
+    pub opened: Vec<SocketAddr>,
     /// The remote address of every connection a response arrived on.
     pub connected: Vec<SocketAddr>,
 }
@@ -28,6 +31,7 @@ impl ConnectionRecord {
         self.resolved
             .iter()
             .map(|(_, address)| *address)
+            .chain(self.opened.iter().map(SocketAddr::ip))
             .chain(self.connected.iter().map(SocketAddr::ip))
             .collect()
     }
@@ -66,6 +70,13 @@ impl ConnectionLog {
         }
     }
 
+    pub(crate) fn opened(&self, address: SocketAddr) {
+        let mut record = self.lock();
+        if !record.opened.contains(&address) {
+            record.opened.push(address);
+        }
+    }
+
     pub(crate) fn connected(&self, address: SocketAddr) {
         let mut record = self.lock();
         if !record.connected.contains(&address) {
@@ -90,14 +101,31 @@ mod tests {
         log.requested("mirror.test", 443);
         let loopback: IpAddr = "127.0.0.1".parse().unwrap();
         log.resolved("files.test", &[loopback, loopback]);
+        log.opened(SocketAddr::new(loopback, 8080));
+        log.opened(SocketAddr::new(loopback, 8080));
         log.connected(SocketAddr::new(loopback, 8080));
         log.connected(SocketAddr::new(loopback, 8080));
 
         let record = log.snapshot();
         assert_eq!(record.requested, ["files.test:8080", "mirror.test:443"]);
         assert_eq!(record.resolved, [("files.test".to_owned(), loopback)]);
+        assert_eq!(record.opened, [SocketAddr::new(loopback, 8080)]);
         assert_eq!(record.connected, [SocketAddr::new(loopback, 8080)]);
         assert_eq!(record.addresses().into_iter().collect::<Vec<_>>(), [loopback]);
+    }
+
+    #[test]
+    fn a_connection_that_was_opened_and_never_answered_is_in_the_record() {
+        let log = ConnectionLog::default();
+        let silent: SocketAddr = "192.0.2.9:443".parse().unwrap();
+        log.requested("192.0.2.9", 443);
+        log.opened(silent);
+
+        let record = log.snapshot();
+        assert_eq!(record.opened, [silent]);
+        assert!(record.connected.is_empty());
+        // Its address counts among those the record names.
+        assert!(record.addresses().contains(&silent.ip()));
     }
 
     #[test]

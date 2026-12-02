@@ -4,9 +4,10 @@
 //! scratch workspace that uses the same lint levels and the same `clippy.toml` as this repository,
 //! puts one violation in each file, runs the linter, and requires the expected refusal for each.
 //!
-//! One of the scratch crates depends on the runtime and on the HTTP client, in the versions this
-//! repository is locked to, so that the restrictions on their sockets and on uploads are proved
-//! as well. Nothing is fetched for it: it is built from what cargo has already downloaded.
+//! One of the scratch crates depends on the runtime, on the HTTP library and on rustls, in the
+//! versions this repository is locked to, so that the restrictions on their sockets, on uploads, on
+//! a second way to a connection and on the certificate check are proved as well. Nothing is fetched
+//! for it: it is built from what cargo has already downloaded.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
@@ -78,7 +79,7 @@ const PROBES: &[Probe] = &[
     },
 ];
 
-/// Violations that need the runtime or the HTTP client to be written at all.
+/// Violations that need the runtime, the HTTP library or rustls to be written at all.
 const NETWORK_PROBES: &[Probe] = &[
     Probe {
         file: "runtime_connection",
@@ -108,67 +109,91 @@ const NETWORK_PROBES: &[Probe] = &[
         file: "upload_post",
         lint: "clippy::disallowed_methods",
         what: "building a POST request",
-        source: "pub fn probe(client: &reqwest::Client) {\n    let _ = client.post(\"http://127.0.0.1/\");\n}\n",
+        source: "pub fn probe() {\n    let _ = http::Request::post(\"http://127.0.0.1/\");\n}\n",
     },
     Probe {
         file: "upload_put",
         lint: "clippy::disallowed_methods",
         what: "building a PUT request",
-        source: "pub fn probe(client: &reqwest::Client) {\n    let _ = client.put(\"http://127.0.0.1/\");\n}\n",
+        source: "pub fn probe() {\n    let _ = http::Request::put(\"http://127.0.0.1/\");\n}\n",
     },
     Probe {
         file: "upload_patch",
         lint: "clippy::disallowed_methods",
         what: "building a PATCH request",
-        source: "pub fn probe(client: &reqwest::Client) {\n    let _ = client.patch(\"http://127.0.0.1/\");\n}\n",
+        source: "pub fn probe() {\n    let _ = http::Request::patch(\"http://127.0.0.1/\");\n}\n",
     },
     Probe {
         file: "remote_delete",
         lint: "clippy::disallowed_methods",
         what: "building a DELETE request",
-        source: "pub fn probe(client: &reqwest::Client) {\n    let _ = client.delete(\"http://127.0.0.1/\");\n}\n",
+        source: "pub fn probe() {\n    let _ = http::Request::delete(\"http://127.0.0.1/\");\n}\n",
+    },
+    Probe {
+        file: "options_request",
+        lint: "clippy::disallowed_methods",
+        what: "building an OPTIONS request",
+        source: "pub fn probe() {\n    let _ = http::Request::options(\"http://127.0.0.1/\");\n}\n",
+    },
+    Probe {
+        file: "connect_request",
+        lint: "clippy::disallowed_methods",
+        what: "building a CONNECT request",
+        source: "pub fn probe() {\n    let _ = http::Request::connect(\"http://127.0.0.1/\");\n}\n",
+    },
+    Probe {
+        file: "trace_request",
+        lint: "clippy::disallowed_methods",
+        what: "building a TRACE request",
+        source: "pub fn probe() {\n    let _ = http::Request::trace(\"http://127.0.0.1/\");\n}\n",
     },
     Probe {
         file: "any_method",
         lint: "clippy::disallowed_methods",
         what: "building a request with a method of the caller's choice",
-        source: "pub fn probe(client: &reqwest::Client) {\n    let _ = client.request(reqwest::Method::POST, \"http://127.0.0.1/\");\n}\n",
+        source: "pub fn probe() {\n    let _ = http::Request::builder().method(\"POST\");\n}\n",
     },
     Probe {
-        file: "request_body",
+        file: "changed_method",
         lint: "clippy::disallowed_methods",
-        what: "attaching a body to a request",
-        source: "pub fn probe(client: &reqwest::Client) {\n    let _ = client.get(\"http://127.0.0.1/\").body(\"file content\");\n}\n",
+        what: "changing the method of a request that was built",
+        source: "pub fn probe(request: &mut http::Request<()>) {\n    *request.method_mut() = http::Method::POST;\n}\n",
     },
     Probe {
         file: "prebuilt_request",
         lint: "clippy::disallowed_methods",
-        what: "sending a request that was built outside the two permitted calls",
-        source: "pub async fn probe(client: &reqwest::Client, request: reqwest::Request) {\n    let _ = client.execute(request).await;\n}\n",
+        what: "putting a request together outside the two permitted calls",
+        source: "pub fn probe(parts: http::request::Parts) {\n    let _ = http::Request::from_parts(parts, ());\n}\n",
     },
     Probe {
-        file: "skip_certificate_check",
-        lint: "clippy::disallowed_methods",
-        what: "switching the certificate check off",
-        source: "pub fn probe(builder: reqwest::ClientBuilder) {\n    let _ = builder.tls_danger_accept_invalid_certs(true);\n}\n",
+        file: "request_body",
+        lint: "clippy::disallowed_types",
+        what: "a request body that holds bytes",
+        source: "pub fn probe() {\n    let content: &[u8] = b\"file content\";\n    let _ = http_body_util::Full::new(content);\n}\n",
     },
     Probe {
-        file: "skip_certificate_check_old_name",
-        lint: "clippy::disallowed_methods",
-        what: "switching the certificate check off under the method's older name",
-        source: "pub fn probe(builder: reqwest::ClientBuilder) {\n    let _ = builder.danger_accept_invalid_certs(true);\n}\n",
+        file: "streamed_request_body",
+        lint: "clippy::disallowed_types",
+        what: "a request body that is fed from a stream",
+        source: "pub fn probe<S>(stream: S) {\n    let _ = http_body_util::StreamBody::new(stream);\n}\n",
     },
     Probe {
-        file: "skip_host_name_check",
+        file: "second_handshake",
         lint: "clippy::disallowed_methods",
-        what: "accepting a certificate that is not valid for the host",
-        source: "pub fn probe(builder: reqwest::ClientBuilder) {\n    let _ = builder.tls_danger_accept_invalid_hostnames(true);\n}\n",
+        what: "handing a connection to the HTTP library outside the one permitted place",
+        source: "pub async fn probe<T>(io: T)\nwhere\n    T: hyper::rt::Read + hyper::rt::Write + Unpin,\n{\n    let _ = hyper::client::conn::http1::handshake::<T, http_body_util::Empty<&[u8]>>(io).await;\n}\n",
     },
     Probe {
-        file: "skip_host_name_check_old_name",
+        file: "second_handshake_through_the_builder",
         lint: "clippy::disallowed_methods",
-        what: "accepting a certificate that is not valid for the host under the method's older name",
-        source: "pub fn probe(builder: reqwest::ClientBuilder) {\n    let _ = builder.danger_accept_invalid_hostnames(true);\n}\n",
+        what: "handing a connection to the HTTP library through its builder, outside the one permitted place",
+        source: "pub async fn probe<T>(io: T)\nwhere\n    T: hyper::rt::Read + hyper::rt::Write + Unpin,\n{\n    let builder = hyper::client::conn::http1::Builder::new();\n    let _ = builder.handshake::<T, http_body_util::Empty<&[u8]>>(io).await;\n}\n",
+    },
+    Probe {
+        file: "pooled_client",
+        lint: "clippy::disallowed_types",
+        what: "the HTTP library's client with a connection pool of its own",
+        source: "pub fn probe(client: &hyper_util::client::legacy::Client<(), String>) -> usize {\n    std::mem::size_of_val(client)\n}\n",
     },
     Probe {
         file: "replace_certificate_verifier",
@@ -184,14 +209,19 @@ const NETWORK_PROBES: &[Probe] = &[
     },
 ];
 
-/// The libraries the network probes are written against. Their versions come from the lockfile.
+/// The libraries the network probes are written against, with the features this repository builds
+/// them with. Their versions come from the lockfile.
 const NETWORK_PROBE_LIBRARIES: &[(&str, &str)] = &[
     ("tokio", "default-features = false, features = [\"net\"]"),
-    // With the TLS feature this repository uses: the switches that turn certificate checks off
-    // exist only with it.
+    ("http", ""),
+    ("http-body-util", ""),
     (
-        "reqwest",
-        "default-features = false, features = [\"rustls-no-provider\"]",
+        "hyper",
+        "default-features = false, features = [\"client\", \"http1\"]",
+    ),
+    (
+        "hyper-util",
+        "default-features = false, features = [\"client-legacy\", \"http1\", \"tokio\"]",
     ),
     ("rustls", "default-features = false, features = [\"std\"]"),
 ];
@@ -279,7 +309,12 @@ fn write_scratch_workspace(workspace: &Workspace, scratch: &Path) -> Result<(), 
     network_manifest.push_str("\n[dependencies]\n");
     for (name, options) in NETWORK_PROBE_LIBRARIES {
         let version = locked_version(workspace, name)?;
-        network_manifest.push_str(&format!("{name} = {{ version = \"={version}\", {options} }}\n"));
+        let line = if options.is_empty() {
+            format!("{name} = {{ version = \"={version}\" }}\n")
+        } else {
+            format!("{name} = {{ version = \"={version}\", {options} }}\n")
+        };
+        network_manifest.push_str(&line);
     }
     write(&scratch.join("network").join("Cargo.toml"), &network_manifest)?;
     let mut library = String::new();

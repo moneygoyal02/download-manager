@@ -15,15 +15,20 @@ testing = []
 [dependencies]
 bytes = { workspace = true }
 flate2 = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
 httpdate = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
 ipc-protocol = { workspace = true }
-reqwest = { workspace = true }
 rustls = { workspace = true }
 rustls-native-certs = { workspace = true }
 thiserror = { workspace = true }
-# `net` is for looking up host names. This is the only product crate that may enable it.
-# `rt` is for giving the HTTP client's own tasks a turn before a request (see `Session::send`).
-tokio = { workspace = true, features = ["net", "rt"] }
+# `net` is for sockets and for looking up host names. This is the only product crate that may
+# enable it. `time` is for the timeouts of a connection.
+tokio = { workspace = true, features = ["net", "time"] }
+tokio-rustls = { workspace = true }
+tower-service = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
 webpki-roots = { workspace = true }

@@ -36,17 +36,21 @@ bytes = "1.12.2"
 directories = "6.0.0"
 # gzip and deflate, decoded in pure Rust. No C library is built.
 flate2 = { version = "1.1.11", default-features = false, features = ["rust_backend"] }
+# HTTP/1.1 over connections the engine opens and owns itself (docs/roadmap.md, D24): the types of
+# requests and responses, a request body that cannot hold a byte, the protocol, and the connector
+# that opens a socket. Only `network-manager` may depend on these (architecture.md, section 4,
+# rule 7). hyper is built as a client for HTTP/1.1 and nothing else: no server, no HTTP/2.
+http = "1.5.0"
+http-body-util = "0.1.5"
 httpdate = "1.0.3"
+hyper = { version = "1.13.0", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["client-legacy", "http1", "tokio"] }
 # Used only by the development tool `xtask`, to read the import tables of built programs.
 object = { version = "0.41.0", default-features = false, features = ["read", "std"] }
 # Property tests. Its process-forking features stay off: tests must not start programs.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 # Certificates for the test server, made in memory. Used by `test-support` only.
 rcgen = "0.14.10"
-# The HTTP client. Only `network-manager` may depend on it (architecture.md, section 4, rule 7).
-# Default features are off: no cookies, no automatic decompression, no HTTP/2, no system proxy
-# lookup. `rustls-no-provider` selects rustls without choosing a second cryptography library.
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 # TLS 1.2 and 1.3 with `ring` as the only cryptography provider.
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
@@ -64,8 +68,11 @@ thiserror = "2.0.21"
 # Tokio is declared without features; each crate names the ones it needs. Only `network-manager`
 # and the test server in `test-support` may enable `net` (xtask/src/graph.rs checks this).
 tokio = { version = "1.54.1", default-features = false }
-# TLS for the test server. Used by `test-support` only.
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+# Joins rustls to a socket: for the engine's connections in `network-manager`, and for the test
+# server in `test-support`.
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12"] }
+# The interface through which the connector asks the engine's gate for the addresses of a host.
+tower-service = "0.3.3"
 tracing = "0.1.44"
 tracing-appender = "0.2.5"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std", "registry"] }

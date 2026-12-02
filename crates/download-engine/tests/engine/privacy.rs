@@ -482,9 +482,37 @@ fn a_record_that_names_only_its_servers_passes_the_check() {
             "nowhere.test:9".to_owned(),
         ],
         resolved: vec![("files.test".to_owned(), test_server_address().ip())],
+        opened: vec![test_server_address(), over_ipv6],
         connected: vec![test_server_address(), over_ipv6],
     };
     assert_reached_only(&record, &BTreeSet::from([test_server_address(), over_ipv6]));
+}
+
+#[test]
+#[should_panic(expected = "opened a connection to 127.0.0.1:9,")]
+fn a_connection_that_was_opened_to_another_address_fails_the_check() {
+    // The connection exists and nothing was answered on it: it is among the opened ones only.
+    let record = ConnectionRecord {
+        requested: vec!["127.0.0.1:8080".to_owned()],
+        resolved: Vec::new(),
+        opened: vec![test_server_address(), SocketAddr::from(([127, 0, 0, 1], 9))],
+        connected: vec![test_server_address()],
+    };
+    assert_reached_only(&record, &only_the_test_server());
+}
+
+#[test]
+#[should_panic(
+    expected = "an answer came from 127.0.0.1:8080, on a connection the record does not say was opened"
+)]
+fn an_answer_on_a_connection_that_was_never_opened_fails_the_check() {
+    let record = ConnectionRecord {
+        requested: vec!["127.0.0.1:8080".to_owned()],
+        resolved: Vec::new(),
+        opened: Vec::new(),
+        connected: vec![test_server_address()],
+    };
+    assert_reached_only(&record, &only_the_test_server());
 }
 
 #[test]
@@ -494,6 +522,7 @@ fn a_destination_that_was_tried_and_never_answered_fails_the_check() {
     let record = ConnectionRecord {
         requested: vec!["127.0.0.1:8080".to_owned(), "127.0.0.1:9".to_owned()],
         resolved: Vec::new(),
+        opened: vec![test_server_address()],
         connected: vec![test_server_address()],
     };
     assert_reached_only(&record, &only_the_test_server());
@@ -505,6 +534,7 @@ fn an_answer_from_another_address_fails_the_check() {
     let record = ConnectionRecord {
         requested: vec!["127.0.0.1:8080".to_owned()],
         resolved: Vec::new(),
+        opened: vec![test_server_address(), SocketAddr::from(([127, 0, 0, 1], 9))],
         connected: vec![test_server_address(), SocketAddr::from(([127, 0, 0, 1], 9))],
     };
     assert_reached_only(&record, &only_the_test_server());
@@ -516,6 +546,7 @@ fn a_name_that_led_to_another_address_fails_the_check() {
     let record = ConnectionRecord {
         requested: vec!["files.test:8080".to_owned()],
         resolved: vec![("files.test".to_owned(), "192.0.2.7".parse().unwrap())],
+        opened: Vec::new(),
         connected: Vec::new(),
     };
     assert_reached_only(&record, &only_the_test_server());
@@ -527,6 +558,7 @@ fn a_name_asked_for_on_another_port_fails_the_check() {
     let record = ConnectionRecord {
         requested: vec!["files.test:9".to_owned()],
         resolved: vec![("files.test".to_owned(), test_server_address().ip())],
+        opened: Vec::new(),
         connected: Vec::new(),
     };
     assert_reached_only(&record, &only_the_test_server());

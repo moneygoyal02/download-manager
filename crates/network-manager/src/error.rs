@@ -63,8 +63,10 @@ pub(crate) enum Phase {
     Body,
 }
 
-/// Sorts a failure of the HTTP client into a code.
-pub(crate) fn transport_error(error: &reqwest::Error, phase: Phase) -> NetworkError {
+/// Sorts a failure of a connection into a code: one that the connector, the TLS handshake or the
+/// HTTP library reported. The timeouts the network layer sets itself never come through here;
+/// they are named where they fire.
+pub(crate) fn transport_error(error: &(dyn Error + 'static), phase: Phase) -> NetworkError {
     if let Some(failure) = find::<ResolveFailure>(error) {
         return failure.to_network_error();
     }
@@ -76,13 +78,6 @@ pub(crate) fn transport_error(error: &reqwest::Error, phase: Phase) -> NetworkEr
             // certificate problem.
             NetworkError::transient(ErrorCode::NetReset, format!("the secure connection broke: {tls}"))
         };
-    }
-    if error.is_timeout() {
-        let detail = match phase {
-            Phase::BeforeHeaders => "no answer in time",
-            Phase::Body => "no bytes arrived for too long",
-        };
-        return NetworkError::transient(ErrorCode::NetTimeout, detail);
     }
     if let Some(io) = find::<std::io::Error>(error) {
         use std::io::ErrorKind;
@@ -101,7 +96,6 @@ pub(crate) fn transport_error(error: &reqwest::Error, phase: Phase) -> NetworkEr
         };
     }
     let detail = match phase {
-        Phase::BeforeHeaders if error.is_connect() => "the connection could not be made",
         Phase::BeforeHeaders => "the request failed before an answer arrived",
         Phase::Body => "the body ended before its declared length",
     };

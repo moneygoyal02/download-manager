@@ -322,18 +322,31 @@ pub fn assert_talked_only_to(connections: &ConnectionRecord, servers: &[&TestSer
 
 /// The engine's own record of where it reached out names `allowed` and nothing else.
 ///
-/// The record has three parts, and each is compared:
+/// The record has four parts, and each is compared:
 ///
 /// - `connected`: where answers really came from;
+/// - `opened`: every connection that existed, written down the moment it did, answered or not
+///   (since Phase 4B, when the engine began to open its connections itself);
 /// - `resolved`: every address a host name led to and the address rules let through;
 /// - `requested`: every destination a request was sent towards. This is the part that shows a
-///   connection which was tried and never answered.
+///   connection which was tried and could not be made.
 #[track_caller]
 pub fn assert_reached_only(connections: &ConnectionRecord, allowed: &BTreeSet<SocketAddr>) {
     for connected in &connections.connected {
         assert!(
             allowed.contains(connected),
             "the engine connected to {connected}, which is not expected ({allowed:?})"
+        );
+        assert!(
+            connections.opened.contains(connected),
+            "an answer came from {connected}, on a connection the record does not say was opened ({:?})",
+            connections.opened
+        );
+    }
+    for opened in &connections.opened {
+        assert!(
+            allowed.contains(opened),
+            "the engine opened a connection to {opened}, which is not expected ({allowed:?})"
         );
     }
     let allowed_addresses: BTreeSet<IpAddr> = allowed.iter().map(SocketAddr::ip).collect();

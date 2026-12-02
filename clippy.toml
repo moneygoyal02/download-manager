@@ -5,8 +5,9 @@ allow-unwrap-in-tests = true
 # Sockets, name resolution and HTTP belong to `network-manager` only. Starting another program
 # belongs to `platform-services`, `media-manager` and `ffmpeg-worker` only. The few files that need
 # an exception say so with an `allow` attribute, and `cargo xtask check-architecture` compares those
-# attributes with a short list (xtask/src/sources.rs): the resolver in `network-manager`, the
-# loopback sockets of the test server, and the development tool `xtask`, which starts cargo.
+# attributes with a short list (xtask/src/sources.rs): the resolver and the one file that opens
+# connections in `network-manager`, the loopback sockets of the test server, and the development
+# tool `xtask`, which starts cargo.
 # `cargo xtask check-architecture` also writes one deliberate violation of each entry below and
 # requires that the linter refuses it (xtask/src/selftest.rs).
 #
@@ -22,35 +23,38 @@ disallowed-types = [
     { path = "tokio::net::UdpSocket", reason = "outbound connections belong to network-manager", allow-invalid = true },
     { path = "tokio::process::Command", reason = "only platform-services and the media crates may start programs", allow-invalid = true },
     # The engine downloads and does nothing else: no request of its making has a body
-    # (docs/architecture.md, section 18.1, PR-3).
-    { path = "reqwest::Body", reason = "requests have no body: the engine only downloads", allow-invalid = true },
+    # (docs/architecture.md, section 18.1, PR-3). The body type of every request is fixed where
+    # a connection is handed to the HTTP library (network-manager, wire.rs) to one that cannot hold
+    # a byte. These are the body types of the library that could.
+    { path = "http_body_util::Full", reason = "requests have no body: the engine only downloads", allow-invalid = true },
+    { path = "http_body_util::StreamBody", reason = "requests have no body: the engine only downloads", allow-invalid = true },
+    # A connection is opened by the engine and owned by whoever uses it (docs/roadmap.md, D24).
+    # The library's client with a pool of its own decides such things by itself.
+    { path = "hyper_util::client::legacy::Client", reason = "connections are opened and owned by network-manager: there is no pool", allow-invalid = true },
 ]
 
 disallowed-methods = [
     { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "name resolution belongs to network-manager's resolver" },
     { path = "tokio::net::lookup_host", reason = "name resolution belongs to network-manager's resolver", allow-invalid = true },
-    # Inside `network-manager` too, a request is a GET or a HEAD and is built in one place.
-    { path = "reqwest::Client::post", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
-    { path = "reqwest::Client::put", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
-    { path = "reqwest::Client::patch", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
-    { path = "reqwest::Client::delete", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
-    { path = "reqwest::Client::request", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
-    { path = "reqwest::Client::execute", reason = "requests are built by Client::get and Client::head only", allow-invalid = true },
-    { path = "reqwest::Request::new", reason = "requests are built by Client::get and Client::head only", allow-invalid = true },
-    { path = "reqwest::Request::method_mut", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
-    { path = "reqwest::Request::body_mut", reason = "requests have no body: the engine only downloads", allow-invalid = true },
-    { path = "reqwest::RequestBuilder::body", reason = "requests have no body: the engine only downloads", allow-invalid = true },
-    { path = "reqwest::RequestBuilder::form", reason = "requests have no body: the engine only downloads", allow-invalid = true },
-    { path = "reqwest::RequestBuilder::json", reason = "requests have no body: the engine only downloads", allow-invalid = true },
-    { path = "reqwest::RequestBuilder::multipart", reason = "requests have no body: the engine only downloads", allow-invalid = true },
-    { path = "reqwest::RequestBuilder::from_parts", reason = "requests are built by Client::get and Client::head only", allow-invalid = true },
+    # Inside `network-manager` too, a request is a GET or a HEAD and is built in one place
+    # (session.rs), from the two calls that remain: `http::Request::get` and `http::Request::head`.
+    { path = "http::Request::post", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
+    { path = "http::Request::put", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
+    { path = "http::Request::patch", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
+    { path = "http::Request::delete", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
+    { path = "http::Request::options", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
+    { path = "http::Request::connect", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
+    { path = "http::Request::trace", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
+    { path = "http::request::Builder::method", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
+    { path = "http::Request::method_mut", reason = "the engine only downloads: GET and HEAD", allow-invalid = true },
+    { path = "http::Request::from_parts", reason = "requests are built by Request::get and Request::head only", allow-invalid = true },
+    # A connection is handed to the HTTP library in one place (network-manager, wire.rs), which
+    # fixes the body type of its requests to one that cannot hold a byte.
+    { path = "hyper::client::conn::http1::handshake", reason = "a connection is handed to the HTTP library in network-manager's wire.rs only", allow-invalid = true },
+    { path = "hyper::client::conn::http1::Builder::handshake", reason = "a connection is handed to the HTTP library in network-manager's wire.rs only", allow-invalid = true },
     # A server's certificate is always checked, by rustls itself and against the lists of
-    # docs/roadmap.md, D19. Nothing can switch the check off or put another one in its place
-    # (docs/security.md, section 3).
-    { path = "reqwest::ClientBuilder::tls_danger_accept_invalid_certs", reason = "certificates are always checked: there is no bypass", allow-invalid = true },
-    { path = "reqwest::ClientBuilder::danger_accept_invalid_certs", reason = "certificates are always checked: there is no bypass", allow-invalid = true },
-    { path = "reqwest::ClientBuilder::tls_danger_accept_invalid_hostnames", reason = "a certificate must be valid for the host: there is no bypass", allow-invalid = true },
-    { path = "reqwest::ClientBuilder::danger_accept_invalid_hostnames", reason = "a certificate must be valid for the host: there is no bypass", allow-invalid = true },
+    # docs/roadmap.md, D19. Nothing can put another check in its place or switch it off: these two
+    # calls are the only way into the part of rustls that could (docs/security.md, section 3).
     { path = "rustls::ConfigBuilder::dangerous", reason = "the certificate verifier is rustls' own and is not replaced", allow-invalid = true },
     { path = "rustls::ClientConfig::dangerous", reason = "the certificate verifier is rustls' own and is not replaced", allow-invalid = true },
 ]

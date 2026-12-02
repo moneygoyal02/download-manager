@@ -146,7 +146,7 @@ pub fn compare_validators(recorded: &Validators, received: &Validators) -> Optio
 mod tests {
     use std::time::Duration;
 
-    use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+    use http::header::{HeaderMap, HeaderName, HeaderValue};
 
     use super::*;
     use crate::checked_url::parse;

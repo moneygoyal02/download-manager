@@ -131,6 +131,16 @@ const EXCEPTIONS: &[Exception] = &[
         reason: "the one place where a host name is looked up; the address rules are applied to the result before any connection",
     },
     Exception {
+        path: "crates/network-manager/src/wire.rs",
+        lint: "clippy::disallowed_types",
+        reason: "the one file of the product that names a socket: every connection of the engine is opened here, to an address that passed the address rules, and nothing here listens",
+    },
+    Exception {
+        path: "crates/network-manager/src/wire.rs",
+        lint: "clippy::disallowed_methods",
+        reason: "the one place where a connection is handed to the HTTP library, with a request body type that cannot hold a byte",
+    },
+    Exception {
         path: "tests/support/src/sockets.rs",
         lint: "clippy::disallowed_types",
         reason: "the test server and the catch-all listener: loopback sockets for tests, never part of a product build",

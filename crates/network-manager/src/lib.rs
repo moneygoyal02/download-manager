@@ -11,11 +11,14 @@
 //! - a [`Response`] is read through the header readers in [`headers`], and [`check_partial`] decides
 //!   whether an answer to a range request may be written to disk.
 //!
-//! The HTTP client itself is private to this crate. No other crate can build a request of another
-//! kind, attach a body, or reach a host the rules refuse.
+//! The HTTP library is private to this crate. A connection is opened in one file (`wire.rs`), with
+//! a body type that cannot hold a byte, and a request is built in one function
+//! (`Session::message_for`). No other crate can build a request of another kind, attach a body, or
+//! reach a host the rules refuse.
 
 mod address;
 mod checked_url;
+mod connection;
 mod decode;
 mod error;
 mod gate;
@@ -30,6 +33,7 @@ mod session;
 pub mod testing;
 mod trust;
 mod validate;
+mod wire;
 
 pub use address::{AddressClass, AddressPolicy, Hop, Refusal, RequestOrigin, classify};
 pub use checked_url::{

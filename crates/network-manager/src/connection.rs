@@ -1,0 +1,236 @@
+//! A connection the engine owns.
+//!
+//! Until Phase 4B the HTTP client kept connections in a pool of its own and decided by itself
+//! whether a request travelled on an old one or opened a new one. Now a connection is a value: it
+//! exists because the engine opened it here, it carries one request at a time, and it is closed the
+//! moment its value is dropped (docs/roadmap.md, D24). Nothing runs in the background for it. The
+//! HTTP library's half of the connection is polled by whoever uses the connection, so a connection
+//! that nobody uses does nothing and reads nothing.
+//!
+//! The address rules are applied twice on the way to a connection: by the gate, on the addresses
+//! a host name resolves to, and here, on the address the socket is really connected to, before a
+//! byte is sent on it.
+
+use std::future::Future;
+use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use hyper::body::{Body as _, Incoming};
+use ipc_protocol::ErrorCode;
+use rustls::pki_types::ServerName;
+
+use crate::address::{AddressPolicy, Hop};
+use crate::checked_url::{CheckedUrl, Origin, Scheme};
+use crate::error::{NetworkError, Phase, transport_error};
+use crate::gate::refusal_error;
+use crate::log::ConnectionLog;
+use crate::wire::{self, Connector, Driver, NoBody, Sender};
+
+/// Opens the connections of one session.
+pub(crate) struct Dialer {
+    pub(crate) connector: Connector,
+    pub(crate) policy: AddressPolicy,
+    pub(crate) log: Arc<ConnectionLog>,
+    /// How long opening a connection may take, from the lookup of the name to the end of the TLS
+    /// handshake.
+    pub(crate) connect_timeout: Duration,
+}
+
+impl Dialer {
+    /// Opens a connection to the origin of `url`.
+    ///
+    /// # Errors
+    ///
+    /// `url_blocked` if the address rules refuse where the name leads or where the socket ends up;
+    /// `tls_error` if the server's certificate is refused; otherwise the classified failure.
+    pub(crate) async fn open(&self, url: &CheckedUrl, hop: Hop) -> Result<Connection, NetworkError> {
+        match tokio::time::timeout(self.connect_timeout, self.open_untimed(url, hop)).await {
+            Ok(outcome) => outcome,
+            Err(_) => Err(NetworkError::transient(
+                ErrorCode::NetTimeout,
+                "the connection could not be made in time",
+            )),
+        }
+    }
+
+    async fn open_untimed(&self, url: &CheckedUrl, hop: Hop) -> Result<Connection, NetworkError> {
+        let destination = url.authority_uri().map_err(|problem| {
+            NetworkError::permanent(
+                ErrorCode::UrlInvalid,
+                format!("{url} cannot be connected to: {problem}"),
+            )
+        })?;
+        let socket = self
+            .connector
+            .socket(destination)
+            .await
+            .map_err(|failure| transport_error(failure.as_ref(), Phase::BeforeHeaders))?;
+        let peer = socket
+            .peer()
+            .map_err(|error| transport_error(&error, Phase::BeforeHeaders))?;
+
+        // The second look, at the address the socket is really connected to. Nothing has been
+        // sent yet, and nothing is if the rules refuse it.
+        self.policy
+            .judge(peer.ip(), hop)
+            .map_err(|refusal| refusal_error(refusal, format!("{url} is at {}: {refusal}", peer.ip())))?;
+        // From this moment the connection exists, whether or not anything is ever answered on it.
+        self.log.opened(peer);
+
+        let stream = match url.scheme() {
+            Scheme::Http => socket.plain(),
+            Scheme::Https => {
+                let name = ServerName::try_from(url.host()).map_err(|_| {
+                    NetworkError::permanent(
+                        ErrorCode::UrlInvalid,
+                        format!("{url} names a host no certificate can be checked against"),
+                    )
+                })?;
+                self.connector
+                    .secure(socket, name)
+                    .await
+                    .map_err(|error| transport_error(&error, Phase::BeforeHeaders))?
+            }
+        };
+        let (sender, driver) = wire::handshake(stream)
+            .await
+            .map_err(|error| transport_error(&error, Phase::BeforeHeaders))?;
+        Ok(Connection {
+            sender,
+            driver: Some(driver),
+            origin: url.origin(),
+            peer,
+            answers: 0,
+            idle_since: Instant::now(),
+        })
+    }
+}
+
+/// One connection to a server, speaking HTTP/1.1. Dropping it closes it.
+pub(crate) struct Connection {
+    sender: Sender,
+    /// The HTTP library's half. `None` once the connection has ended.
+    driver: Option<Driver>,
+    origin: Origin,
+    peer: SocketAddr,
+    /// How many answers began to arrive on it.
+    answers: u32,
+    idle_since: Instant,
+}
+
+impl Connection {
+    pub(crate) const fn origin(&self) -> &Origin {
+        &self.origin
+    }
+
+    /// The address the connection really goes to.
+    pub(crate) const fn peer(&self) -> SocketAddr {
+        self.peer
+    }
+
+    /// Whether an answer has arrived on this connection before.
+    pub(crate) const fn has_answered(&self) -> bool {
+        self.answers > 0
+    }
+
+    /// How long ago the last answer on it ended.
+    pub(crate) fn idle_for(&self) -> Duration {
+        self.idle_since.elapsed()
+    }
+
+    /// Notes that an answer was taken to its end just now.
+    pub(crate) fn rests(&mut self) {
+        self.idle_since = Instant::now();
+    }
+
+    /// Whether another request can be sent on it: the answer before was taken to its end and the
+    /// server has not closed the connection, as far as can be told without waiting.
+    pub(crate) fn is_usable(&mut self) -> bool {
+        let mut context = Context::from_waker(Waker::noop());
+        // The first turn lets the library notice that the answer before has ended, or that the
+        // server has closed; the second lets it say so.
+        for _ in 0..2 {
+            drive(&mut self.driver, &mut context);
+            if self.driver.is_none() {
+                return false;
+            }
+            match self.sender.poll_ready(&mut context) {
+                Poll::Ready(Ok(())) => return true,
+                Poll::Ready(Err(_)) => return false,
+                Poll::Pending => {}
+            }
+        }
+        false
+    }
+
+    /// Sends a request and waits for the head of its answer.
+    pub(crate) async fn send(
+        &mut self,
+        request: http::Request<NoBody>,
+    ) -> hyper::Result<http::Response<Incoming>> {
+        let mut answer = std::pin::pin!(self.sender.send_request(request));
+        let driver = &mut self.driver;
+        let response = std::future::poll_fn(|context| {
+            // The library writes the request and reads the answer only while it is polled.
+            drive(driver, context);
+            answer.as_mut().poll(context)
+        })
+        .await?;
+        self.answers += 1;
+        Ok(response)
+    }
+
+    /// The next piece of the body of an answer on this connection. `None` at the end of the body.
+    pub(crate) fn poll_data(
+        &mut self,
+        incoming: &mut Incoming,
+        context: &mut Context<'_>,
+    ) -> Poll<Option<hyper::Result<Bytes>>> {
+        // Asked first, the body says that it wants more; the library then reads from the socket;
+        // asked again, the body has what was read.
+        let mut driven = false;
+        loop {
+            match Pin::new(&mut *incoming).poll_frame(context) {
+                Poll::Ready(Some(Ok(frame))) => {
+                    // Trailers are not part of the file.
+                    if let Ok(data) = frame.into_data() {
+                        return Poll::Ready(Some(Ok(data)));
+                    }
+                }
+                Poll::Ready(Some(Err(error))) => return Poll::Ready(Some(Err(error))),
+                Poll::Ready(None) => return Poll::Ready(None),
+                Poll::Pending if driven => return Poll::Pending,
+                Poll::Pending => {
+                    drive(&mut self.driver, context);
+                    driven = true;
+                }
+            }
+        }
+    }
+}
+
+impl std::fmt::Debug for Connection {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Connection")
+            .field("origin", &self.origin)
+            .field("peer", &self.peer)
+            .field("answers", &self.answers)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Gives the HTTP library's half of a connection a turn. When that half reports that the
+/// connection is over, it is dropped, and the socket with it; what ended it reaches the caller
+/// through the request or the body that was waiting.
+fn drive(driver: &mut Option<Driver>, context: &mut Context<'_>) {
+    if let Some(running) = driver
+        && Pin::new(running).poll(context).is_ready()
+    {
+        *driver = None;
+    }
+}

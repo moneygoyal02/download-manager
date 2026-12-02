@@ -530,6 +530,41 @@ fn the_record_says_which_bytes_each_answer_carried() {
 }
 
 #[test]
+fn a_server_can_hang_up_on_a_request_without_a_word() {
+    let file = FileResource::new(Content::new(115, 1_000));
+    let server = TestServer::start(move |request| {
+        if request.index == 1 {
+            Reply::hang_up()
+        } else {
+            file.respond(request)
+        }
+    });
+    let mut client = RawClient::connect(server.address()).unwrap();
+
+    // The first request is answered and the connection stays open.
+    client.send(&get("/file", "Range: bytes=0-9\r\n")).unwrap();
+    client.read_head().unwrap();
+    client.read_exact(10).unwrap();
+
+    // The second gets nothing: no status line, no byte, and the connection is gone.
+    client.send(&get("/file", "Range: bytes=10-19\r\n")).unwrap();
+    match client.read_until_closed() {
+        Ok(bytes) => assert!(bytes.is_empty(), "{bytes:?}"),
+        Err(error) => assert!(
+            matches!(
+                error.kind(),
+                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+            ),
+            "{error:?}"
+        ),
+    }
+    // The request was received and is in the record; no answer to it is.
+    assert_eq!(server.requests().len(), 2);
+    assert_eq!(server.served().len(), 1);
+    assert!(eventually(Duration::from_secs(5), || server.open_connections() == 0));
+}
+
+#[test]
 fn a_server_on_several_threads_serves_every_connection_correctly() {
     let content = Content::new(114, 2 * MIB);
     let file = FileResource::new(content);

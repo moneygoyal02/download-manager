@@ -1,13 +1,17 @@
 //! A response: what its headers say, and its body as a stream of bytes.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use bytes::Bytes;
+use http::header::{self, HeaderMap, HeaderName, HeaderValue};
+use hyper::body::{Body as _, Incoming};
 use ipc_protocol::ErrorCode;
-use reqwest::header::{self, HeaderMap, HeaderName};
 
 use crate::checked_url::CheckedUrl;
+use crate::connection::Connection;
 use crate::decode::{DecodeError, Decoder};
 use crate::error::{NetworkError, Phase, transport_error};
 use crate::headers::{
@@ -15,6 +19,7 @@ use crate::headers::{
     accepts_byte_ranges, file_name_from_content_disposition, media_type, parse_content_encoding,
     parse_content_length, parse_content_range,
 };
+use crate::session::Rest;
 
 /// How the end of a body is marked, as far as the headers say.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,7 +70,7 @@ impl ResponseHead {
         headers: &HeaderMap,
         time_to_headers: Duration,
     ) -> Self {
-        let first = |name: HeaderName| headers.get(name).map(reqwest::header::HeaderValue::as_bytes);
+        let first = |name: HeaderName| headers.get(name).map(HeaderValue::as_bytes);
         let content_length = first(header::CONTENT_LENGTH).and_then(parse_content_length);
         let chunked = headers.get_all(header::TRANSFER_ENCODING).iter().any(|value| {
             String::from_utf8_lossy(value.as_bytes())
@@ -94,7 +99,7 @@ impl ResponseHead {
                 headers
                     .get_all(header::CONTENT_ENCODING)
                     .iter()
-                    .map(reqwest::header::HeaderValue::as_bytes),
+                    .map(HeaderValue::as_bytes),
             ),
             proposed_name: first(header::CONTENT_DISPOSITION).and_then(file_name_from_content_disposition),
             claims_ranges: headers
@@ -126,10 +131,7 @@ fn single<'headers>(
     name: HeaderName,
     shown: &'static str,
 ) -> Option<Result<&'headers [u8], HeaderError>> {
-    let mut values = headers
-        .get_all(name)
-        .iter()
-        .map(reqwest::header::HeaderValue::as_bytes);
+    let mut values = headers.get_all(name).iter().map(HeaderValue::as_bytes);
     let first = values.next()?;
     if values.any(|other| other != first) {
         return Some(Err(HeaderError::new(
@@ -140,22 +142,124 @@ fn single<'headers>(
     Some(Ok(first))
 }
 
+/// How much of an answer that nobody wants is read and thrown away, if it has already arrived, so
+/// that its connection can be used again.
+const DISCARD_AT_MOST: usize = 64 * 1024;
+
+/// A connection in the middle of an answer: the head has arrived, the body has not been taken to
+/// its end.
+struct Exchange {
+    /// `None` once the connection has gone to its rest, or has failed and was closed.
+    connection: Option<Connection>,
+    incoming: Incoming,
+    /// Where the connection goes when the body has been taken to its end.
+    rest: Arc<Rest>,
+    /// How long the body may deliver nothing.
+    stall_timeout: Duration,
+}
+
+impl Exchange {
+    /// The next piece of the body, or `None` at its end. At the end the connection is free for the
+    /// next request; when the body fails, the connection is closed with it.
+    async fn next(&mut self) -> Result<Option<Bytes>, NetworkError> {
+        let Some(connection) = &mut self.connection else {
+            return Ok(None);
+        };
+        let incoming = &mut self.incoming;
+        let piece = std::future::poll_fn(|context| connection.poll_data(incoming, context));
+        let outcome = tokio::time::timeout(self.stall_timeout, piece).await;
+        match outcome {
+            Ok(Some(Ok(bytes))) => Ok(Some(bytes)),
+            Ok(Some(Err(error))) => {
+                self.connection = None;
+                Err(transport_error(&error, Phase::Body))
+            }
+            Ok(None) => {
+                self.finish();
+                Ok(None)
+            }
+            Err(_) => {
+                self.connection = None;
+                Err(NetworkError::transient(
+                    ErrorCode::NetTimeout,
+                    "no bytes arrived for too long",
+                ))
+            }
+        }
+    }
+
+    /// The body has been taken to its end: the connection can carry the next request.
+    fn finish(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            self.rest.keep(connection);
+        }
+    }
+}
+
+impl Drop for Exchange {
+    /// An answer that is let go before its end takes its connection with it: leaving the rest
+    /// unread is only possible by closing. There is one exception, the one the HTTP library made
+    /// when it kept the connections itself. If all that is left of the body has arrived already
+    /// and is small, as the few lines under an error status are, it is thrown away here and the
+    /// connection stays. Nothing is waited for.
+    fn drop(&mut self) {
+        let Some(mut connection) = self.connection.take() else {
+            return;
+        };
+        let mut context = Context::from_waker(Waker::noop());
+        let mut discarded = 0_usize;
+        while discarded <= DISCARD_AT_MOST {
+            match connection.poll_data(&mut self.incoming, &mut context) {
+                Poll::Ready(Some(Ok(piece))) => discarded += piece.len(),
+                Poll::Ready(None) => {
+                    self.rest.keep(connection);
+                    return;
+                }
+                Poll::Ready(Some(Err(_))) | Poll::Pending => return,
+            }
+        }
+    }
+}
+
 /// A response whose headers have arrived and whose body has not been read yet.
 pub struct Response {
     head: ResponseHead,
-    inner: reqwest::Response,
+    /// `None` when the answer has no body: its connection is free again already.
+    exchange: Option<Exchange>,
 }
 
 impl Response {
-    pub(crate) fn new(inner: reqwest::Response, url: CheckedUrl, time_to_headers: Duration) -> Self {
+    pub(crate) fn new(
+        parts: &http::response::Parts,
+        incoming: Incoming,
+        connection: Connection,
+        rest: Arc<Rest>,
+        url: CheckedUrl,
+        time_to_headers: Duration,
+        stall_timeout: Duration,
+    ) -> Self {
         let head = ResponseHead::from_headers(
-            inner.status().as_u16(),
+            parts.status.as_u16(),
             url,
-            inner.remote_addr(),
-            inner.headers(),
+            Some(connection.peer()),
+            &parts.headers,
             time_to_headers,
         );
-        Self { head, inner }
+        let mut exchange = Exchange {
+            connection: Some(connection),
+            incoming,
+            rest,
+            stall_timeout,
+        };
+        // An answer without a body is at its end when its head has arrived. Its connection is
+        // free even if nobody ever asks for the body.
+        let exchange = if exchange.incoming.is_end_stream() {
+            exchange.finish();
+            None
+        } else {
+            Some(exchange)
+        };
+        Self { head, exchange }
     }
 
     pub const fn head(&self) -> &ResponseHead {
@@ -164,7 +268,7 @@ impl Response {
 
     /// The body exactly as it arrives.
     pub fn into_body(self) -> Body {
-        Body::new(self.inner, None)
+        Body::new(self.exchange, None)
     }
 
     /// The body with its content encoding undone.
@@ -184,7 +288,7 @@ impl Response {
                 ));
             }
         };
-        Ok(Body::new(self.inner, decoder))
+        Ok(Body::new(self.exchange, decoder))
     }
 }
 
@@ -199,22 +303,48 @@ impl std::fmt::Debug for Response {
 
 /// The body of a response, read piece by piece into buffers the caller owns.
 pub struct Body {
-    inner: reqwest::Response,
+    /// The connection the body arrives on. `None` once the body has been taken to its end, when
+    /// the connection is free for the next request.
+    exchange: Option<Exchange>,
     /// What arrived from the network and has not been handed out yet.
     pending: Bytes,
     decoder: Option<Decoder>,
     received: u64,
-    ended: bool,
+    /// What ended the body before its end, if something did. It is reported again to whoever asks
+    /// again: a body that failed never looks as if it had ended.
+    failure: Option<NetworkError>,
 }
 
 impl Body {
-    fn new(inner: reqwest::Response, decoder: Option<Decoder>) -> Self {
+    fn new(exchange: Option<Exchange>, decoder: Option<Decoder>) -> Self {
         Self {
-            inner,
+            exchange,
             pending: Bytes::new(),
             decoder,
             received: 0,
-            ended: false,
+            failure: None,
+        }
+    }
+
+    /// The next piece from the network, or `None` at the end of the body. At the end the
+    /// connection is handed back for the next request.
+    async fn next_piece(&mut self) -> Result<Option<Bytes>, NetworkError> {
+        if let Some(failure) = &self.failure {
+            return Err(failure.clone());
+        }
+        let Some(exchange) = &mut self.exchange else {
+            return Ok(None);
+        };
+        match exchange.next().await {
+            Ok(Some(piece)) => Ok(Some(piece)),
+            Ok(None) => {
+                self.exchange = None;
+                Ok(None)
+            }
+            Err(failure) => {
+                self.failure = Some(failure.clone());
+                Err(failure)
+            }
         }
     }
 
@@ -248,7 +378,7 @@ impl Body {
                 }
                 continue;
             }
-            if self.ended {
+            if self.exchange.is_none() {
                 // An encoded body may still hold output that needed no further input.
                 if let Some(decoder) = &mut self.decoder {
                     let progress = decoder.decode(&[], buffer).map_err(decode_error)?;
@@ -264,13 +394,9 @@ impl Body {
                 }
                 return Ok(0);
             }
-            match self.inner.chunk().await {
-                Ok(Some(chunk)) => {
-                    self.received += chunk.len() as u64;
-                    self.pending = chunk;
-                }
-                Ok(None) => self.ended = true,
-                Err(error) => return Err(transport_error(&error, Phase::Body)),
+            if let Some(piece) = self.next_piece().await? {
+                self.received += piece.len() as u64;
+                self.pending = piece;
             }
         }
     }
@@ -287,7 +413,7 @@ impl Body {
         if !self.pending.is_empty() {
             return false;
         }
-        matches!(self.inner.chunk().await, Ok(None))
+        matches!(self.next_piece().await, Ok(None))
     }
 }
 
@@ -301,8 +427,6 @@ fn decode_error(error: DecodeError) -> NetworkError {
 
 #[cfg(test)]
 mod tests {
-    use reqwest::header::HeaderValue;
-
     use super::*;
     use crate::checked_url::parse;
 
