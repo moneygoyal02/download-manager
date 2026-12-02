@@ -1,0 +1,43 @@
+ok    control: the listeners notice a TCP connection and a UDP datagram  (port 60422)
+ok    the program starts in its diagnostic mode
+ok    the page finished its attempts and reported them  (14.8 s)
+ok    nothing reached the listeners  (0 arrivals)
+ok    the report covers all 20 kinds of attempt  (missing: )
+ok    no attempt succeeded
+
+        attempt      outcome    stopped by
+        fetch        refused    connect-src
+        xhr          refused    connect-src
+        websocket    refused    connect-src
+        eventsource  refused    connect-src
+        beacon       refused    connect-src
+        image        refused    img-src
+        media        refused    media-src
+        script       refused    script-src-elem
+        stylesheet   refused    style-src-elem
+        worker       refused    SecurityError: Failed to construct 'Worker': Script at 'http://127.0.0.1:60422/isolation-probe/worker' cannot be accessed from origin 'http://tauri.localhost'.
+        preconnect   no-signal  (the page cannot tell; the listeners decide)
+        prefetch     refused    default-src
+        webrtc       no-signal  (the page cannot tell; the listeners decide)
+        webtransport refused    connect-src
+        frame        refused    frame-src
+        popup        no-signal  (the page cannot tell; the listeners decide)
+        form         refused    form-action
+        names        no-signal  (the page cannot tell; only the network log shows a lookup)
+        link         no-signal  (the page cannot tell; the listeners decide)
+        navigation   no-signal  (the page cannot tell; the listeners decide)
+
+ok    after the navigation attempts the window still shows the application
+ok    no second window was opened
+ok    the WebView ended and left its network log
+ok    network log: it covers this run (it holds the navigation attempt)  (754 events, 0 unreadable)
+ok    network log: no name was looked up  (0 lookups)
+ok    network log: no connection was attempted  (0 attempts; 0 to the proxy address that leads nowhere)
+ok    network log: nothing was sent on any socket  (0 sends)
+ok    network log: every request that reached the network layer failed there  (5 requests, 0 not failed)
+            ERR_PROXY_CONNECTION_FAILED  https://config.edge.skype.com/config/v1/Edge/158.0.4370.45?(not shown)
+            ERR_PROXY_CONNECTION_FAILED  https://config.edge.skype.com/config/v1/Edge/158.0.4370.45?(not shown)
+            ERR_PROXY_CONNECTION_FAILED  http://link.isolation-probe-60422.invalid:60422/isolation-probe/names
+            ERR_PROXY_CONNECTION_FAILED  http://127.0.0.1:60422/isolation-probe/link
+            ERR_PROXY_CONNECTION_FAILED  http://127.0.0.1:60422/isolation-probe/navigation
+page isolation self-test: passed (14 checks)

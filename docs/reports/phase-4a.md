@@ -611,8 +611,17 @@ Data added at closing, in `docs/reports/data/phase-4a/`:
 | `engine-runs.csv`, `engine-summary.json` | Four more rows, the held transfers of section 9.1, and their summary. The summary also holds the target as it is judged now |
 | `engine-audit-closing.txt`, `engine-harness-test-closing.txt`, `engine-network-closing.json` | The audit, the harness test and the socket readings of the closing build. The files without `closing` in their names are those of the report as delivered |
 
-### 9.4 Still open from section 8.1
+### 9.4 The last items of section 8.1
 
-The owner's instance of the desktop program, started at 08:55, was still running when the phase was closed. So the renamed file `target\release\dlm-desktop.in-use-20261202-134634.exe` is still in use by it, and the smoke test and the isolation self-test of the rebuilt desktop program have still not been repeated. Both follow when that instance has quit. Nothing in Phase 4A changed the desktop program's own source, and the rebuilt program passes its audit against the unchanged baseline.
+When the phase was closed, the owner's instance of the desktop program, started at 08:55, was still running. So the renamed file `target\release\dlm-desktop.in-use-20261202-134634.exe` was still in use by it, and the smoke test and the isolation self-test of the rebuilt desktop program had not been repeated.
+
+Later the same day the owner reported having quit that instance and approved the tests and the deletion. The instance was in fact still in the tray: by its default setting, closing the window leaves the program running. I ended it with the program's own `--quit`, which closed it cleanly: exit code 0, no process left, no write-ahead log left. Then, on the rebuilt program, `dlm-desktop.exe`, 11,567,616 bytes, SHA-256 `a19a7c2bfced200c9f5bab2751f6ff5219730201d4173bb8de7402dba0d32ae7`:
+
+| Test | Result | Output |
+|---|---|---|
+| Smoke test | **26 of 26 checks pass** | `data/phase-4a/desktop-smoke-test-closing.txt` |
+| Page isolation self-test, with the WebView's own network log | **14 of 14 checks pass.** Nothing reached the listeners. In the network log: no name looked up, no connection attempted, nothing sent on any socket; five requests reached the network layer and all five failed there | `data/phase-4a/desktop-isolation-closing.txt` |
+
+The renamed file is deleted. Nothing of section 8.1 is open any more.
 
 Next is Phase 4B. Its plan comes first, and no code for it is written until the owner has approved the plan.
