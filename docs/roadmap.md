@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | Phases 1 and 2 approved on 2026-12-01. Phase 3 closed on 2026-12-02, verified on Windows only (`reports/phase-3.md`). Phase 4A was approved on 2026-12-02 (`phase-4a-plan.md`, decisions D19 to D21) and is in progress |
-| Revision | 7 (2026-12-02); history in section 9 |
+| Status | Phases 1 and 2 approved on 2026-12-01. Phase 3 closed on 2026-12-02, verified on Windows only (`reports/phase-3.md`). Phase 4A was approved on 2026-12-02 (`phase-4a-plan.md`, decisions D19 to D21), built the same day and delivered with its report (`reports/phase-4a.md`), verified on Windows only. **It is not closed:** one of its exit criteria, the memory target, was not met as it is written and waits for the owner (D22). A second question, D23, should be answered before Phase 4B is planned |
+| Revision | 8 (2026-12-02); history in section 9 |
 
 ## 1. Repository and environment inspection
 
@@ -58,11 +58,15 @@ Decisions made by the project owner on 2026-12-01, in two reviews.
 | D19 | Which certificate authorities the engine trusts | **Decided 2026-12-02** | The system's list of authorities together with Mozilla's list compiled into the program (option 2 of `phase-4a-plan.md` §2.1). rustls checks certificates itself, so nothing but the download's source is contacted. Known costs, accepted with it: no revocation check; the built-in list is as old as the release; an authority removed from the system's list stays trusted if it is on the built-in one; a server that sends an incomplete certificate chain fails. The licence of the built-in list, CDLA-Permissive-2.0, is accepted for the package `webpki-roots` used unmodified and is added to the policy (section 2.3) |
 | D20 | One check against a real site | **Approved 2026-12-02** | One download by hand with the harness, after the engine's tests pass, from the address the owner named: `https://cdimage.ubuntu.com/ubuntu-mini-iso/releases/noble/release/ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso`. It is the only connection to a public address in Phase 4A besides cargo fetching crates. The outcome and the connection log are reported |
 | D21 | Phase 4A plan | **Approved 2026-12-02** | `phase-4a-plan.md`, with the twelve differences from the approved design listed in its §2.3. The documents they touch were brought into line the same day |
+| D22 | The target "memory independent of file size" | **Open**, raised 2026-12-02 | Measured in Phase 4A: peak private memory of the harness was 7.2 MiB for a 256 MiB transfer and 20.2 MiB for an 8 GiB one (medians of three runs each). The difference, 13.1 MiB, is above the 8 MiB of `performance.md` §1, so the target is not met as written. The file size is not the cause: the blocks of the 16 MiB buffer pool are allocated when first needed, the short transfer used 3 to 5 of them and the long one all 16; a 2 GiB and an 8 GiB transfer, both with the pool in full use, differ by less than 0.5 MiB. Options: **A** keep the engine as built and restate the target as a ceiling that does not depend on file size; **B** allocate the whole pool at the start of every download, which meets the text and costs up to 13 MiB more for downloads that never need it; **C** a smaller pool. Recommended: A. Details in `reports/phase-4a.md` §7.1. Neither the target nor the engine was changed |
+| D23 | The referrer: on the later requests of a download, and along a redirect to another origin | **Open**, raised 2026-12-02 | As approved (`phase-4a-plan.md` §4.2), the referrer is sent only in the one retry after a `403` at the start. A server that demands it with every request then refuses the second span, and the download stops as `url_expired` with its partial file kept. Proposal: once a server has shown that it needs the referrer, the same cut-down value goes with the later requests of that download to that origin. This widens the approved table of headers, so it is the owner's decision. A second point belongs with it: as built, that one retry carries the cut-down referrer along its redirects, also to another origin, which is then told the origin of the page the link was found on, as it would be by a browser. The stricter alternative drops the referrer at the first redirect to another origin. Details in `reports/phase-4a.md` §7.2 |
 
 ### 2.1 Still open
 
 | Item | Must be settled by | Reason |
 |---|---|---|
+| The memory target (D22) | Before Phase 4A is closed | Meeting it is an exit criterion of the phase |
+| The referrer (D23) | Before the Phase 4B plan is approved | 4B adds connections, and every one of them sends requests of its own. From Phase 7 the browser supplies a referrer with most captured downloads |
 | Page isolation on macOS and Linux | Before either system is called supported | The measures that cut the WebView off from the network exist for WebView2 only. WebKit needs its own, and the isolation self-test must pass on each system |
 | Branding (D2) | Before Phase 7 starts, and before any build leaves this machine | Phase 7 is the first time identifiers are registered outside the app's own folders: native-messaging host names and extension ids |
 | Project licence (D9) | Before the repository or any build is shared with anyone else | The licence file, the dependency policy and tool distribution depend on it |
@@ -76,7 +80,7 @@ Decisions made by the project owner on 2026-12-01, in two reviews.
 |---|---|
 | Display name | `Download Manager (dev)` |
 | Application identifier | `dev.dlm.placeholder` |
-| Binary names | `dlm-desktop`; later `dlm-engine`, `dlm-bridge`, `dlm` |
+| Binary names | `dlm-desktop`; `dlm-engine` (since Phase 4A, as the engine's command-line harness); later `dlm-bridge`, `dlm` |
 | Repository name | `download-manager` |
 
 - Each placeholder is defined in one place, and a CI check lists every occurrence, so a rename is one contained change.
@@ -122,7 +126,7 @@ Each phase ends with the report in section 6 and does not start until the previo
 | 1 Research | Feature inventory, expected behaviour, challenges, platform differences | Done: `feature-spec.md` approved |
 | 2 Architecture | System, engine, IPC, database, security, platform abstractions | Done: documents approved with the conditions in section 2 |
 | 3 Foundation and shell skeleton | See `phase-3-plan.md` | See `phase-3-plan.md` §6 |
-| 4A Reliable HTTP/HTTPS | See `phase-4a-plan.md`. Single-connection transfers: probe, metadata, redirects, URL policy, response validation, bounded write path, consecutive request spans on one connection, sequential mode, retries and the error table, CLI harness, fault-injection server | Every non-segmented case in `architecture.md` §13 "Engine integration" passes; memory-flatness test passes; hashes match in every test; baseline for S2 (one connection) and S6 recorded |
+| 4A Reliable HTTP/HTTPS | See `phase-4a-plan.md`. Single-connection transfers: probe, metadata, redirects, URL policy, response validation, bounded write path, consecutive request spans on one connection, sequential mode, retries and the error table, CLI harness, fault-injection server | Every non-segmented case in `architecture.md` §13 "Engine integration" passes; memory-flatness test passes; hashes match in every test; baseline for S2 (one connection) and S6 recorded. **State on 2026-12-02:** delivered, verified on Windows (`reports/phase-4a.md`). All of this holds except the memory-flatness figure as it is written, which is with the owner (D22) |
 | 4B Adaptive segmentation | Segment map, work stealing over the request spans built in 4A, connection manager, proxies, adaptive controller, resource modes, allocation strategies and the sequential fallback | Segmented tests and controller scenarios pass; the filesystem matrix in `download-engine.md` §8.5 has run, and every filesystem either passes segmented mode or demonstrably falls back with a correct file; untested rows are listed as untested; S2 (eight connections), S3 and S4 recorded |
 | 4C Pause, resume, crash recovery | Checkpoint ordering, `downloads` and `segments` persistence, resume revalidation, start-up recovery | Kill-and-restart loop of at least 200 random kill points produces correct files; changed-source and pause/resume tests pass |
 | 5A Local persistence | Full schema, list queries, event history, retention, backups, attention flows, migrations | Every state survives restart; migration tests pass; S5 and the engine side of S12 recorded |
@@ -141,9 +145,9 @@ A platform counts as verified for a phase only when that phase's builds and test
 
 | Platform | Verified by | State |
 |---|---|---|
-| Windows | The development machine and the Windows CI job | Phase 3 complete: all checks, the smoke test, the page isolation self-test and the measurements have run on the development machine, and the owner confirmed the visual checklist (`reports/phase-3.md`). CI has not run |
-| Linux | The Linux CI job | Not built, not run. The workflow file exists. The page is not yet cut off from the network on this system, and the import baselines for it have not been recorded |
-| macOS | The macOS CI job; manual checks need a Mac | Not built, not run. As for Linux |
+| Windows | The development machine and the Windows CI job | Phase 3 complete: all checks, the smoke test, the page isolation self-test and the measurements have run on the development machine, and the owner confirmed the visual checklist (`reports/phase-3.md`). Phase 4A delivered: all checks, 568 Rust tests, the audit of `dlm-engine`, the harness and socket scripts, the measurements and one verified download from a public site have run on the development machine (`reports/phase-4a.md`); closing it waits for D22. CI has not run |
+| Linux | The Linux CI job | Not built, not run. The workflow file exists. The page is not yet cut off from the network on this system, and the import baselines for it have not been recorded. The engine's tests in a network namespace without a route to the outside are written into the workflow and have not run |
+| macOS | The macOS CI job; manual checks need a Mac | Not built, not run. As for Linux, with the system's sandbox in place of the namespace. The origin mark of a finished file exists on Windows only |
 
 Every phase report states, per platform: built, tests passed, or not run. Until the GitHub repository exists, macOS and Linux are reported as not run.
 
@@ -164,21 +168,21 @@ A feature is reported as complete only when its engine behaviour exists and is t
 
 | Criterion (brief §25) | Phase | Evidence required | State |
 |---|---|---|---|
-| Desktop app works on all targeted platforms | 3–12 | CI green on three OSes; manual checklist per OS | Not started |
-| Native engine downloads actual files | 4A | Integration tests with hash checks | Not started |
+| Desktop app works on all targeted platforms | 3–12 | CI green on three OSes; manual checklist per OS | The shell of Phase 3 works on Windows. Nothing built or run on macOS or Linux |
+| Native engine downloads actual files | 4A | Integration tests with hash checks | Holds on Windows for the harness `dlm-engine`: 133 tests run the engine against a fault-injection server, with a hash check wherever a file is completed, and one download from a public site was verified against its published SHA-256 (`reports/phase-4a.md`). The desktop program cannot download yet (5B). Linux and macOS not run |
 | Multi-segment downloading works where supported | 4B | Segmented tests; S3; filesystem matrix | Not started |
 | Pause and resume work | 4C | Pause, resume and revalidation tests | Not started |
 | Downloads survive frontend closure | 5B, 7 | End-to-end tests | Not started |
 | State recovers after restart | 4C, 5A | Kill-and-restart loop | Not started |
 | Browser extensions communicate correctly | 7 | Capture tests per browser | Not started |
 | Queues and scheduling work | 6 | Queue and schedule tests | Not started |
-| Resource consumption is benchmarked | 3–10 | Measurements in every phase report; Phase 10 benchmark report | Phase 3 baseline of the empty shell recorded on Windows |
+| Resource consumption is benchmarked | 3–10 | Measurements in every phase report; Phase 10 benchmark report | Recorded on Windows: the Phase 3 baseline of the empty shell, and the Phase 4A baseline of one connection (S2 with one connection, the same over TLS, S6) |
 | Media management works for authorised sources | 8 | Media tests | Not started |
 | FFmpeg operates independently | 9 | Worker tests; S10 | Not started |
-| Files pass integrity checks | 4A–4C | Hash equality across all transfer tests | Not started |
+| Files pass integrity checks | 4A–4C | Hash equality across all transfer tests | 4A: holds in every transfer test and in all 14 measured runs, on Windows. 4B and 4C not started |
 | Security tests pass | 11 | `security.md` §14 | Not started |
 | Installers are generated | 12 | CI artefacts | Not started |
-| Documentation is complete | 12 | All documents current, plus `installation.md` | Phases 1–2 approved; Phase 3 report written |
+| Documentation is complete | 12 | All documents current, plus `installation.md` | Phases 1–2 approved; Phase 3 and Phase 4A reports written |
 
 ## 8. Coverage of the brief
 
@@ -200,7 +204,7 @@ A feature is reported as complete only when its engine behaviour exists and is t
 | §19 Resource monitoring | `architecture.md` §12 |
 | §20 Testing, §21 Acceptance criteria | `architecture.md` §13; `performance.md` |
 | §22 Repository structure | `architecture.md` §4 |
-| §23 Phases, §24 Workflow, §25 Definition of Done | This document; `phase-3-plan.md` |
+| §23 Phases, §24 Workflow, §25 Definition of Done | This document; `phase-3-plan.md`; `phase-4a-plan.md` |
 | Owner's privacy and resource requirements (2026-12-01) | `architecture.md` §18; `security.md` §12 |
 
 ## 9. Revision history
@@ -214,3 +218,4 @@ A feature is reported as complete only when its engine behaviour exists and is t
 | 5 | 2026-12-02 | Phase 3 built and tested on Windows; D16 and D17 recorded as decided; two open items added: the system WebView's own connection on Windows, and page isolation on macOS and Linux |
 | 6 | 2026-12-02 | Phase 3 closed: the owner confirmed the visual checklist and decided D18 (accept the system WebView's own connection and disclose it; investigate operating-system isolation at Phase 7). Phase 4A plan written; its open decision on certificate authorities added to section 2.1 |
 | 7 | 2026-12-02 | Phase 4A plan approved. D19 (trusted certificate authorities: the system's list plus a built-in one; CDLA-Permissive-2.0 accepted for it), D20 (one check against a real site) and D21 (the plan and its differences from the design) recorded. Request spans moved from 4B to 4A, proxies placed in 4B |
+| 8 | 2026-12-02 | Phase 4A built, tested and measured on Windows and delivered with its report. Two open decisions recorded: D22, the memory target, which was not met as it is written, and D23, where the referrer may travel. `dlm-engine` exists as the engine's harness. Platform table and Definition of Done tracker brought up to date |

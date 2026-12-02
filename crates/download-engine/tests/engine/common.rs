@@ -300,7 +300,7 @@ pub fn spans_of(length: u64) -> Vec<Option<(u64, Option<u64>)>> {
 
 /// The privacy checks every test makes (docs/phase-4a-plan.md, section 8.1, layer 4):
 ///
-/// - the engine connected to these servers and to nothing else;
+/// - the engine reached out to these servers and to nothing else, whether or not it was answered;
 /// - the servers received nothing but GET and HEAD requests without a body;
 /// - every request carried the headers of the table in section 4.2 and no others.
 #[track_caller]
@@ -312,22 +312,58 @@ pub fn assert_private(report: &Report, servers: &[&TestServer]) {
 #[track_caller]
 pub fn assert_talked_only_to(connections: &ConnectionRecord, servers: &[&TestServer]) {
     let allowed: BTreeSet<SocketAddr> = servers.iter().map(|server| server.address()).collect();
+    assert_reached_only(connections, &allowed);
+    for server in servers {
+        server.assert_downloads_only();
+        assert_headers_are_the_documented_ones(server);
+    }
+}
+
+/// The engine's own record of where it reached out names `allowed` and nothing else.
+///
+/// The record has three parts, and each is compared:
+///
+/// - `connected`: where answers really came from;
+/// - `resolved`: every address a host name led to and the address rules let through;
+/// - `requested`: every destination a request was sent towards. This is the part that shows a
+///   connection which was tried and never answered.
+#[track_caller]
+pub fn assert_reached_only(connections: &ConnectionRecord, allowed: &BTreeSet<SocketAddr>) {
     for connected in &connections.connected {
         assert!(
             allowed.contains(connected),
-            "the engine connected to {connected}, which is not a test server ({allowed:?})"
+            "the engine connected to {connected}, which is not expected ({allowed:?})"
         );
     }
     let allowed_addresses: BTreeSet<IpAddr> = allowed.iter().map(SocketAddr::ip).collect();
     for address in connections.addresses() {
         assert!(
             allowed_addresses.contains(&address),
-            "the engine's record names {address}, which is not a test server ({allowed_addresses:?})"
+            "the engine's record names {address}, which is not expected ({allowed_addresses:?})"
         );
     }
-    for server in servers {
-        server.assert_downloads_only();
-        assert_headers_are_the_documented_ones(server);
+    let allowed_ports: BTreeSet<u16> = allowed.iter().map(SocketAddr::port).collect();
+    for destination in &connections.requested {
+        if let Ok(address) = destination.parse::<SocketAddr>() {
+            // An address written into the URL: a connection to exactly this was tried.
+            assert!(
+                allowed.contains(&address),
+                "the engine sent a request towards {address}, which is not expected ({allowed:?})"
+            );
+            continue;
+        }
+        // A name. A connection can only have been tried to the addresses it led to, which are
+        // compared above, and on the port that was asked for.
+        let (name, port) = destination
+            .rsplit_once(':')
+            .expect("a destination is written as host:port");
+        if connections.resolved.iter().any(|(host, _)| host == name) {
+            let port: u16 = port.parse().expect("a port is a number");
+            assert!(
+                allowed_ports.contains(&port),
+                "the engine sent a request towards {destination}, which is not expected ({allowed:?})"
+            );
+        }
     }
 }
 

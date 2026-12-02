@@ -11,7 +11,10 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 /// What one session did on the network.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ConnectionRecord {
-    /// Every destination a request was made for, as `host:port`, in order and without repetition.
+    /// Every destination a request was sent towards, as `host:port`, in order and without
+    /// repetition. An address that the address rules refused is not here: nothing was sent to
+    /// it. A destination that never answered is here and not in `connected`. An IPv6 address
+    /// stands in brackets, so that every entry with an address reads back as one.
     pub requested: Vec<String>,
     /// Every address a host name resolved to and that the address rules let through.
     pub resolved: Vec<(String, IpAddr)>,
@@ -41,7 +44,12 @@ impl ConnectionLog {
     }
 
     pub(crate) fn requested(&self, host: &str, port: u16) {
-        let destination = format!("{host}:{port}");
+        // Only an IPv6 address contains a colon.
+        let destination = if host.contains(':') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
         let mut record = self.lock();
         if !record.requested.contains(&destination) {
             record.requested.push(destination);
@@ -90,5 +98,22 @@ mod tests {
         assert_eq!(record.resolved, [("files.test".to_owned(), loopback)]);
         assert_eq!(record.connected, [SocketAddr::new(loopback, 8080)]);
         assert_eq!(record.addresses().into_iter().collect::<Vec<_>>(), [loopback]);
+    }
+
+    #[test]
+    fn a_destination_given_as_an_address_reads_back_as_one() {
+        let log = ConnectionLog::default();
+        log.requested("127.0.0.1", 8080);
+        log.requested("::1", 8443);
+        log.requested("2001:db8::7", 443);
+
+        let record = log.snapshot();
+        assert_eq!(
+            record.requested,
+            ["127.0.0.1:8080", "[::1]:8443", "[2001:db8::7]:443"]
+        );
+        for destination in &record.requested {
+            assert!(destination.parse::<SocketAddr>().is_ok(), "{destination}");
+        }
     }
 }

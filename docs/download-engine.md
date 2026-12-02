@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Phase | 2 — Architecture (built in Phases 4–6, tuned in Phase 10) |
-| Status | Approved by the project owner on 2026-12-01, on condition that the partial-file strategy is tested across filesystems and keeps a reliable fallback (sections 8.3 and 8.5). Amended on 2026-12-02 with the decisions taken for Phase 4A (`roadmap.md`, D19 and D21): sections 4.1, 12, 15 and 18. Phase 4A is building the single-connection part; nothing has been measured yet |
+| Status | Approved by the project owner on 2026-12-01, on condition that the partial-file strategy is tested across filesystems and keeps a reliable fallback (sections 8.3 and 8.5). Amended on 2026-12-02 with the decisions taken for Phase 4A (`roadmap.md`, D19 and D21): sections 4.1, 12, 15 and 18. Amended again the same day with what building Phase 4A settled: sections 4.1, 6.1, 7, 8.1, 10, 12, 15 and 16, each marked "as built in Phase 4A". The single-connection part exists and was measured on Windows (`reports/phase-4a.md`). Two points wait for the owner: `roadmap.md`, D22 and D23 |
 | Crates | `download-engine`, `network-manager`, `segment-manager`, `resource-manager` |
 | Brief sections | §5, §6, §13, §21 |
 
@@ -108,7 +108,7 @@ No separate round trip is spent on discovery, which also protects single-use lin
 | `200` | Range ignored or unsupported | The same body is streamed as a sequential download. Marked not resumable |
 | `206` with missing, malformed or mismatching `Content-Range` | Unreliable server | Abort the body without writing; retry once without `Range`; treat as not range-capable |
 | `416` at offset 0 | Empty file, or broken range handling | `bytes */0` completes an empty file; otherwise retry once without `Range` |
-| `Content-Encoding` other than identity | Byte offsets do not describe the stored file | No segmentation. Sequential, decoded as a browser would save it, not resumable. gzip and deflate are decoded; Brotli, zstd and anything unknown end in `encoding_unsupported` until a need for them is shown. One exception, which browsers make as well: a gzip file that a server labels with both a gzip content type and a gzip content encoding is saved as it arrives |
+| `Content-Encoding` other than identity | Byte offsets do not describe the stored file | No segmentation. Sequential, decoded as a browser would save it, not resumable. gzip and deflate are decoded; Brotli, zstd and anything unknown end in `encoding_unsupported` until a need for them is shown. One exception, which browsers make as well: a gzip file that a server also labels as gzip-encoded is saved as it arrives. As built in Phase 4A, the file is taken to be one when its content type is a gzip type (`application/gzip`, `application/x-gzip`, `application/x-gunzip`) or its name ends in `.gz` or `.tgz`. Without the second rule an archive served as `application/x-tar` with `Content-Encoding: x-gzip`, a common server default, would be unpacked and its published checksum would never match |
 | `3xx` | Redirect | Followed under the redirect policy in `security.md` |
 | `4xx` / `5xx` | Error | Section 15 |
 
@@ -155,6 +155,8 @@ Reasons:
 - Each request returns its own status, giving a clean signal for throttling (`429`, `503`) and for changed sources.
 - Request overhead stays near 2 % of transfer time even when the server is slow to respond.
 
+As built in Phase 4A: while no rate has been measured, a span is the shortest one, 1 MiB. The first reading of the rate exists after 250 ms, so a fast transfer begins with a run of 1 MiB requests. Measured on the loopback interface at about 400 MiB/s: 105 to 126 requests for a 2 GiB file, where about ten would do at the longest span. From a public site at 7 MiB/s: 4 requests for 98 MiB. On a real connection the run is a handful of requests; it is a candidate for tuning in Phase 10.
+
 ### 6.2 Dynamic segmentation by work stealing
 
 A download begins as one segment $[0, T-1]$ on one connection. Whenever a connection needs work (it is new, or it finished its segment):
@@ -188,6 +190,20 @@ Resume and follow-up requests carry `If-Range` when a strong validator exists, s
 
 **Mirror exception.** Some load-balanced hosts return a different ETag from each backend for identical content. If connections disagree on ETag while size and `Last-Modified` agree, the ETag is ignored for that download, identity drops to `weak`, and the event is logged.
 
+**What follows a response that fails these checks** (as built in Phase 4A). Nothing of it is written, and the body of a response that is not used is not read. The same span is asked for again, at most twice, with the waits of section 15. If the server still sends nothing usable, what happens depends on what has been kept:
+
+- Nothing of the file is on disk yet: the download goes on as one sequential stream (section 6.3).
+- Part of the file is on disk: the download stops in `needs_attention` with `range_invalid`, and the user decides. Partial data is not discarded to try another way without asking (section 10).
+
+A `416` to a follow-up request is read by the length it reports:
+
+| The server reports | While | Conclusion |
+|---|---|---|
+| A length equal to what has arrived | The total was unknown | The file is complete, `size_verified` |
+| No length | The total was unknown | The file ends here, `unverified` |
+| A length below what has arrived, or different from the recorded total | Either | `source_changed` |
+| Anything else | The request was inside the file | A range the server refused: handled as a failed check, above |
+
 ## 8. Write path
 
 ```text
@@ -200,6 +216,7 @@ network chunk -> limiter -> pooled block -> bounded write queue -> writer thread
 - A worker that cannot obtain a block waits. While it waits it does not read its socket, so TCP flow control slows the sender. This single mechanism bounds memory regardless of file size, connection count or disk speed.
 - There is one user-space copy per byte (network chunk into block). TLS decryption is expected to dominate CPU cost, so removing this copy is not planned unless profiling shows it matters.
 - A partly filled block is flushed when its request ends, at a checkpoint, on pause, or after 1 s without data.
+- As built in Phase 4A, a block is allocated when it is first needed and then kept until the download ends. A download whose disk keeps up never holds the whole budget. Measured on Windows: peak private memory of the harness is about 4 MiB plus 1 MiB for each block in use, and 20.4 MiB at most with all 16 blocks in use, for 2 GiB and for 8 GiB alike (`reports/phase-4a.md` §6). Whether the pool should be allocated whole at the start instead is decision D22 in `roadmap.md`.
 
 ### 8.2 Writers
 
@@ -279,7 +296,7 @@ Consequences:
 3. **Weak or absent validators.** Before continuing, the last 64 KiB before one or two cursors are fetched again and compared with the bytes on disk. A mismatch is treated as a changed source or a damaged partial file.
 4. **Outcomes.**
    - Match: continue the incomplete ranges only.
-   - Changed source: the generation is incremented and the download restarts from zero into a fresh partial file. This is automatic by default and logged; a setting switches it to ask first.
+   - Changed source: the generation is incremented and the download restarts from zero into a fresh partial file. This is automatic by default and logged; a setting switches it to ask first. As built in Phase 4A, a download starts over by itself at most three times; a file that has changed again after that waits for the user (`needs_attention`, `source_changed`).
    - Server no longer honours ranges: retry a limited number of times, then ask before discarding partial data.
 
 Data is never appended to a file whose source may have changed.
@@ -307,7 +324,8 @@ A computed hash with nothing to compare against is shown as a computed value, no
 - **Fair share**: with several active downloads the global budget is divided by priority weight, $cap_d = \max\bigl(1, \lfloor C_{global} \cdot w_d / \sum w \rfloor\bigr)$. A download above its share shrinks at request boundaries; nothing is aborted.
 - **Per-host memory** (in memory, expiring): a connection ceiling learned from `429`/`503` or refused connections, recent TTFB, and whether the host handled ranges correctly.
 - **Reuse**: keep-alive pooling. Idle connections are closed after 30 s, and the pool is emptied when the last download for a host ends.
-- **Timeouts**: connect 15 s; no overall timeout; a read stall of 30 s without bytes replaces the connection; an optional low-speed threshold does the same.
+- **Timeouts**: connect 15 s; no overall timeout; a read stall of 30 s without bytes replaces the connection; an optional low-speed threshold does the same. As built in Phase 4A, the stall timeout also bounds the wait for the headers of a response; the low-speed threshold is not built yet.
+- **Counting connections exactly** (found in Phase 4A). The HTTP library hands a finished connection back to its pool from a task of its own. A request that is sent before that task has run finds the pool empty and opens a second connection. The session therefore yields once before every request. On a runtime with one asynchronous thread that closes the gap completely, and the harness runs on one. On several threads a spare connection stays possible in a rare interleaving: none was seen in 8,000 spans on four threads, and none is ruled out. Phase 4B's permits must count connections exactly, so its plan has to choose between a connector layer of the project's own and using the HTTP library one level lower.
 - **HTTP version**: Phase 4A speaks HTTP/1.1 only. Segmented transfers use HTTP/1.1, one TCP connection per segment. HTTP/2 streams share a single TCP connection, and with it one congestion window and any per-connection rate limit, so segmenting over them gains little. HTTP/2 is a fallback for servers that refuse HTTP/1.1. HTTP/3 is not in v1.
 - **TLS**: rustls checks certificates itself, against the operating system's list of authorities together with Mozilla's list compiled into the program (`roadmap.md`, D19). No other host is contacted while a certificate is checked: there is no revocation lookup and no fetching of missing certificates, so a server that sends an incomplete chain fails. TLS 1.2 and 1.3 only. Certificate errors are never bypassed.
 - **Proxies**: system proxy by default; manual HTTP(S) or SOCKS5 with credentials held in the OS keychain. Built in Phase 4B. Until then every connection is direct, and proxy settings and proxy environment variables are ignored.
@@ -393,7 +411,7 @@ Each bucket uses virtual scheduling instead of a refill timer. With rate $r$ and
 | `416` | `range_invalid` or `source_changed` | Compare the reported length with the record | Restart |
 | `429`, `503` | `http_429`, `http_503` | Honour `Retry-After` (capped at 1 h), halve connections, remember a host ceiling | Retry now |
 | `500`, `502`, `504` | `http_5xx` | Backoff retry | Retry now |
-| `200` to a range request, bad `Content-Range`, wrong length | `range_invalid` | Abort without writing; retry; then sequential mode or restart | Restart from zero |
+| `200` to a range request, bad `Content-Range`, wrong length | `range_invalid` | Abort without writing; retry twice; then sequential mode if nothing has been kept, otherwise `needs_attention` (section 7) | Restart from zero |
 | Validators or size changed | `source_changed` | Restart in a new generation, or ask (setting) | Restart, keep old partial |
 | Disk full | `disk_full` | Pause every download on that volume; no retry loop | Free space and resume, change folder |
 | Permission denied, read-only | `fs_permission` | Fail | Choose another folder |
@@ -403,7 +421,9 @@ Each bucket uses virtual scheduling instead of a refill timer. With rate $r$ and
 | Partial file inconsistent with its record | `part_corrupt` | Restart the download | Restart |
 | Digest differs from the reference | `hash_mismatch` | Kept as a partial file | Download again, keep anyway |
 
-Backoff is $\min(60\,\text{s},\ 1\,\text{s} \cdot 2^k)$ with ±20 % jitter. Eight consecutive failures without progress on a segment move the download to `waiting_retry` with a longer delay (up to 10 min); any progress resets the counters. A configurable total attempt limit ends in `failed` with the last error preserved.
+Backoff is $\min(60\,\text{s},\ 1\,\text{s} \cdot 2^k)$ with ±20 % jitter. Eight consecutive failures without progress on a segment move the download to `waiting_retry` with a longer delay (up to 10 min); any progress resets the counters. A configurable attempt limit ends in `failed` with the last error preserved.
+
+As built in Phase 4A, the attempt limit counts failures in a row without progress, 30 by default, and not failures in total: a long download over a poor connection is not ended while it still advances. Progress means bytes that will not have to be fetched again. A stream that cannot be continued starts from zero after every failure, so it never has progress and every one of its failures counts.
 
 Cases the table does not name, settled for Phase 4A:
 
@@ -416,6 +436,19 @@ Cases the table does not name, settled for Phase 4A:
 | Any other status | `http_error`, with the number | `408` and `425` are retried like a timeout. Other `5xx` are retried like `500`, except `501` and `505`. Everything else fails |
 | More bytes than an optional size cap allows | `size_limit` | Stop; the partial file is kept |
 | A refused connection | `net_reset` | Backoff retry |
+
+Settled while building Phase 4A:
+
+| Condition | Code | Automatic behaviour |
+|---|---|---|
+| An address that delivered data and now answers with a redirect | `url_expired` | Treated like `403` or `410` after data: the redirects are walked again from the original address, once |
+| `404` after data arrived | `http_404` | Fail; the partial file is kept |
+| A file that changes again after three automatic restarts | `source_changed` | `needs_attention` |
+| A response that keeps failing the checks of section 7 while part of the file is on disk | `range_invalid` | `needs_attention`; it is reported as the kind `source_changed`, because the vocabulary has no kind of its own for it |
+
+The referrer in the retry after a `403` is cut down the way browsers cut it by default: the whole address of the page when it has the same origin as the download, only the origin for another origin, and nothing from an `https` page to an `http` download. It travels with that one request and with the redirects it leads through, not with the requests that follow (`security.md` §3). A redirect to another origin therefore tells that origin the origin of the page, as a browser would. Whether the referrer should stay for the rest of the download, and whether it should follow a redirect to another origin, is decision D23 in `roadmap.md`.
+
+Known gap: an expired address that answers `200` with a web page instead of a refusal looks like a changed file. The download starts over and saves the page. Telling the two apart by the change of media type is proposed for Phase 4C, where expiry is handled across restarts.
 
 ## 16. Resource modes
 
@@ -436,7 +469,7 @@ Cases the table does not name, settled for Phase 4A:
 | Media jobs / threads per job | 1 / 1 | 1 / half the cores | 2 / cores − 1 |
 
 - Users may lower any ceiling in any mode and raise them in Performance up to 32 per download and 64 global.
-- Thread counts are fixed and small: async workers = min(4, logical cores), parked when idle; blocking pool of at most 8 threads with a 10 s keep-alive. Modes change permits, not threads, so switching mode needs no restart.
+- Thread counts are fixed and small: async workers = min(4, logical cores), parked when idle; blocking pool of at most 8 threads with a 10 s keep-alive. Modes change permits, not threads, so switching mode needs no restart. As built in Phase 4A, the harness runs one download on one asynchronous thread, for the reason given in section 12; it had 7 threads at most in every measured run. The count for an engine with several downloads is settled in Phase 4B.
 - When the window is hidden or minimised the UI unsubscribes: progress events, statistics sampling and thumbnail work stop. Transfers are unaffected.
 
 ## 17. Timers and wake-ups
@@ -476,6 +509,7 @@ Downloaded files are never opened or executed automatically.
 - Close-delimited HTTP bodies without a length cannot be distinguished from truncated ones; such files are reported as `unverified`.
 - Single-use URLs can be consumed by the browser's own first request before hand-off. The fallback is to let the browser finish that download.
 - On filesystems without sparse-file support, transfers are sequential in v1.
+- As built in Phase 4A, the referrer is sent with one request only. A server that demands it with every request delivers the first span and refuses the next; the download then waits for the user as `url_expired`, with the partial file kept. Decision D23 in `roadmap.md` is whether to change that.
 
 ## 20. Test hooks
 

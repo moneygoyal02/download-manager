@@ -141,7 +141,6 @@ impl Session {
         tokio::task::yield_now().await;
 
         let url = request.url();
-        self.log.requested(&url.host(), url.port());
         match url.literal_address() {
             // An address written into the URL never reaches the resolver, so it is judged here.
             Some(address) => {
@@ -152,6 +151,9 @@ impl Session {
             // A name is judged by the gate, on the addresses the connection will really use.
             None => self.expected.expect(&url.host(), hop),
         }
+        // Written down only now, and before anything is sent: an address that the rules refuse is
+        // not reached out to, and one that is tried and never answers still is.
+        self.log.requested(&url.host(), url.port());
 
         let mut builder = match request {
             Request::Get(_) => self.client.get(url.as_str()),

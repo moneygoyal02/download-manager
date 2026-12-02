@@ -69,9 +69,13 @@ try {
     Add-Check $checks "the final object names the outcome, the size and the integrity level" `
         ((Get-Field $run.Last "outcome") -eq "completed" -and (Get-Field $run.Last "bytes") -eq $size -and
         (Get-Field $run.Last "integrity") -eq "size_verified")
+    # `connected` is where answers came from; `requested` is everything a request was sent
+    # towards, answered or not. Both must name the test server alone.
     $connected = @(Get-Field $run.Last "connected")
-    Add-Check $checks "the harness connected to the test server and to nothing else" `
-        ($connected.Count -eq 1 -and $connected[0] -eq $server.Info.address) ($connected -join ", ")
+    $requested = @(Get-Field $run.Last "requested")
+    Add-Check $checks "the harness reached out to the test server and to nothing else" `
+        ($connected.Count -eq 1 -and $connected[0] -eq $server.Info.address -and
+        $requested.Count -eq 1 -and $requested[0] -eq $server.Info.address) ($requested -join ", ")
     Add-Check $checks "the folder holds the finished file and nothing else" `
         (@(Get-ChildItem -LiteralPath $run.Folder -Force).Count -eq 1)
 

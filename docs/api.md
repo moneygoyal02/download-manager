@@ -166,7 +166,7 @@ Progress is sent as compact rows of `[id, bytes_done, bytes_per_second, connecti
 | Transfer | The codes in `download-engine.md` §15, including the ones added there for Phase 4A: `redirect_limit`, `redirect_invalid`, `encoding_unsupported`, `http_error`, `size_limit` |
 | Internal | `internal` (with a correlation id that appears in the log) |
 
-Phase 3 implements `protocol_unsupported`, `handshake_required`, `bad_request`, `unknown_method`, `forbidden_for_role`, `engine_unavailable` and `internal`. The others arrive with the features that need them. Phase 4A adds the transfer codes and `url_invalid`, `url_blocked` and `path_invalid` as types; no method uses them on the wire before Phase 4C.
+Phase 3 implements `protocol_unsupported`, `handshake_required`, `bad_request`, `unknown_method`, `forbidden_for_role`, `engine_unavailable` and `internal`. The others arrive with the features that need them. Phase 4A adds the transfer codes and `url_invalid`, `url_blocked` and `path_invalid` as types; no method uses them on the wire before Phase 4C. As built, Phase 4A also defines the vocabulary those methods will carry, in `crates/ipc-protocol/src/downloads.rs` and generated into `packages/protocol`: the download states of `download-engine.md` §3, what a download in `needs_attention` is waiting for (`url_expired`, `credentials`, `file_exists`, `disk_full`, `source_changed`, `private_target`), range support, identity strength, the conflict policies and the integrity levels. The harness prints these same names.
 
 ## 2. Native-messaging protocol
 

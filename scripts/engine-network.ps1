@@ -101,12 +101,17 @@ try {
     Add-Check $checks "never more than one connection at once" ($mostAtOnce -eq 1) "most at once: $mostAtOnce"
     Add-Check $checks "the process never listened on a TCP port" ($listening.Count -eq 0) (($listening | Sort-Object -Unique) -join ", ")
     Add-Check $checks "the process never had a UDP socket" ($datagram.Count -eq 0) (($datagram | Sort-Object -Unique) -join ", ")
+    # What the engine itself wrote down: where answers came from, and everything a request was
+    # sent towards, answered or not.
     $reported = @()
+    $asked = @()
     if ($null -ne $last) {
         $reported = @($last.connected)
+        $asked = @($last.requested)
     }
     Add-Check $checks "what the engine wrote down agrees with what Windows showed" `
-        ($reported.Count -eq 1 -and $reported[0] -eq $serverAddress) ($reported -join ", ")
+        ($reported.Count -eq 1 -and $reported[0] -eq $serverAddress -and
+        $asked.Count -eq 1 -and $asked[0] -eq $serverAddress) ($reported -join ", ")
     Add-Check $checks "the server saw one connection and only GET requests without a body" `
         ($null -ne $summary -and $summary.connections -eq 1 -and $summary.violations -eq 0) `
         "connections: $($summary.connections), requests: $($summary.requests)"
@@ -128,6 +133,7 @@ try {
             listening_sockets    = @($listening | Sort-Object -Unique)
             udp_sockets          = @($datagram | Sort-Object -Unique)
             engine_reported      = $reported
+            engine_requested     = $asked
             server_connections   = $summary.connections
             server_requests      = $summary.requests
             checks_passed        = $checks.Passed

@@ -218,6 +218,8 @@ async fn link_local_addresses_are_refused_before_anything_is_sent() {
 
         assert_eq!(run.failure().code, ErrorCode::UrlBlocked, "{url}");
         assert!(run.report.connections.connected.is_empty());
+        // The record names no address at all: a refused one was never reached out to.
+        assert_private(&run.report, &[]);
         assert!(lab.clock.waits().is_empty());
     }
     assert!(lab.files().is_empty());
@@ -240,6 +242,7 @@ async fn a_captured_address_in_the_local_network_waits_for_the_user() {
     assert!(server.requests().is_empty());
     assert_eq!(server.connections(), 0);
     assert!(lab.files().is_empty());
+    assert_private(&run.report, &[&server]);
 }
 
 #[tokio::test]
@@ -258,6 +261,7 @@ async fn an_address_that_is_no_http_address_is_refused_at_once() {
         assert_eq!(run.failure().code, ErrorCode::UrlInvalid, "{url:?}");
         assert_eq!(run.report.requests, 0);
         assert!(run.report.connections.requested.is_empty());
+        assert_private(&run.report, &[]);
     }
     let too_long = format!("http://files.test/{}", "a".repeat(17 * 1024));
     assert_eq!(lab.fetch(&too_long).await.failure().code, ErrorCode::UrlInvalid);

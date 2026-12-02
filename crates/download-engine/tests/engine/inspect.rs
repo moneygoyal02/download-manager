@@ -1,6 +1,6 @@
 //! The advisory preflight (docs/phase-4a-plan.md, section 7.2: Missing HEAD).
 
-use crate::common::{Lab, assert_talked_only_to, file_server};
+use crate::common::{Lab, assert_headers_are_the_documented_ones, assert_talked_only_to, file_server};
 use download_engine::{ErrorCode, IdentityStrength, RangeSupport, RequestOrigin};
 use test_support::{Content, FileResource, Ranges, Reply, TestServer};
 
@@ -230,6 +230,10 @@ async fn failures_are_reported_with_their_codes_and_not_retried() {
             .unwrap_err();
         assert_eq!(failure.code, code, "{status}");
         assert_eq!(server.requests().len(), 1, "{status}");
+        // A preflight that fails returns no record of its connections. What it sent is checked
+        // where it arrived.
+        server.assert_downloads_only();
+        assert_headers_are_the_documented_ones(&server);
     }
     // A refusal of the HEAD that the GET repeats is the server's answer.
     let server = TestServer::start(|_request| Reply::empty(403));
@@ -240,6 +244,8 @@ async fn failures_are_reported_with_their_codes_and_not_retried() {
         .unwrap_err();
     assert_eq!(failure.code, ErrorCode::Http403);
     assert_eq!(server.requests().len(), 2);
+    server.assert_downloads_only();
+    assert_headers_are_the_documented_ones(&server);
 
     for (url, code) in [
         ("ftp://files.test/file.bin", ErrorCode::UrlInvalid),
@@ -267,4 +273,6 @@ async fn a_captured_link_into_the_local_network_is_not_inspected() {
 
     assert_eq!(failure.code, ErrorCode::UrlBlocked);
     assert!(server.requests().is_empty());
+    // Not even a connection was opened to it.
+    assert_eq!(server.connections(), 0);
 }

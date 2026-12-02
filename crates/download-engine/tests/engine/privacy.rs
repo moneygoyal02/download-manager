@@ -2,15 +2,16 @@
 //! 8.1, layer 4).
 //!
 //! Every other test of the engine already checks, through `assert_private`, that the engine
-//! connected to its test servers only, that it sent nothing but GET and HEAD requests without a
+//! reached out to its test servers only, that it sent nothing but GET and HEAD requests without a
 //! body, and that it sent no header outside the documented table. The tests here look closer: at
 //! each header and when it appears, at values that must reach the source and nobody else, and at
 //! values that must not leave the machine at all.
 
 use std::collections::BTreeSet;
+use std::net::SocketAddr;
 
-use crate::common::{Lab, assert_file_is, assert_private, file_server};
-use download_engine::{ErrorCode, RequestOrigin};
+use crate::common::{Lab, assert_file_is, assert_private, assert_reached_only, file_server};
+use download_engine::{ConnectionRecord, ErrorCode, RequestOrigin};
 use test_support::{
     CatchAll, Content, FileResource, Leaf, Reply, Request, TestAuthority, TestServer, TlsVersions,
 };
@@ -210,7 +211,7 @@ async fn the_values_of_a_download_reach_its_source_and_nothing_else() {
 }
 
 #[tokio::test]
-async fn a_third_party_that_a_download_is_redirected_to_learns_nothing_about_it() {
+async fn a_third_party_that_a_download_is_redirected_to_is_told_no_more_than_a_browser_would_tell_it() {
     // The source sends the download on to another origin, which only listens.
     let third_party = CatchAll::start();
     let target = third_party.url("/landing/page");
@@ -249,8 +250,31 @@ async fn a_third_party_that_a_download_is_redirected_to_learns_nothing_about_it(
     assert!(at_source[1].header("authorization").is_some());
     assert_eq!(at_source[1].header("referer"), Some("http://pages.test/"));
 
-    // The third party received none of it: no credentials in any form, nothing of the address the
-    // download started from, no file name.
+    // The third party was told what a browser would tell it, and no more. This is every line it
+    // received after the request for its own address.
+    let mut lines: Vec<String> = received
+        .split("\r\n")
+        .skip(1)
+        .filter(|line| !line.is_empty())
+        .map(str::to_lowercase)
+        .collect();
+    lines.sort();
+    assert_eq!(
+        lines,
+        [
+            "accept-encoding: identity".to_owned(),
+            "accept: */*".to_owned(),
+            format!("host: {}", third_party.address()),
+            "range: bytes=0-65535".to_owned(),
+            // The retry that carries the referrer was redirected here, so the referrer came along:
+            // cut down, as for any other origin, to the origin of the page the link was found on.
+            "referer: http://pages.test/".to_owned(),
+            concat!("user-agent: dlm/", env!("CARGO_PKG_VERSION")).to_owned(),
+        ]
+    );
+
+    // It received nothing else of the download: no credentials in any form, nothing of the
+    // address the download started from, no file name, and not which page the link was on.
     let encoded = base64(format!("{CANARY_USER}:{CANARY_PASSWORD}").as_bytes());
     for secret in [
         CANARY_USER,
@@ -271,6 +295,16 @@ async fn a_third_party_that_a_download_is_redirected_to_learns_nothing_about_it(
     }
     assert!(!lab.files().iter().any(|name| name.contains(CANARY_NAME)));
     source.assert_downloads_only();
+
+    // The engine's own record names two places and no third: the source, which answered, and
+    // the address the source sent it on to, which was tried and never answered.
+    let record = &run.report.connections;
+    assert_eq!(record.connected, [source.address()]);
+    assert_eq!(
+        record.requested,
+        [source.address().to_string(), third_party.address().to_string()]
+    );
+    assert_reached_only(record, &BTreeSet::from([source.address(), third_party.address()]));
 }
 
 #[tokio::test]
@@ -331,6 +365,7 @@ async fn a_captured_download_sends_what_a_typed_one_sends() {
         request.origin = origin;
         let run = lab.run(request).await;
         assert_file_is(&run.completed().path, content);
+        assert_private(&run.report, &[&server]);
         let last = server.requests().pop().unwrap();
         seen.push(last.headers.into_iter().collect());
     }
@@ -406,4 +441,82 @@ fn the_base64_helper_agrees_with_known_values() {
     assert_eq!(base64(b"fo"), "Zm8=");
     assert_eq!(base64(b"foo"), "Zm9v");
     assert_eq!(base64(b"reader:s3cret"), "cmVhZGVyOnMzY3JldA==");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The check itself
+// ---------------------------------------------------------------------------------------------
+//
+// A check that cannot fail proves nothing. These hand `assert_reached_only` a record of the kind
+// the engine would write if it had reached out to something it should not have, and require that
+// the check fails with the right complaint.
+
+fn test_server_address() -> SocketAddr {
+    SocketAddr::from(([127, 0, 0, 1], 8080))
+}
+
+fn only_the_test_server() -> BTreeSet<SocketAddr> {
+    BTreeSet::from([test_server_address()])
+}
+
+#[test]
+fn a_record_that_names_only_its_servers_passes_the_check() {
+    let over_ipv6 = SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 8443));
+    let record = ConnectionRecord {
+        requested: vec![
+            "127.0.0.1:8080".to_owned(),
+            "[::1]:8443".to_owned(),
+            "files.test:8080".to_owned(),
+            // A name that led nowhere: nothing can have been sent to it.
+            "nowhere.test:9".to_owned(),
+        ],
+        resolved: vec![("files.test".to_owned(), test_server_address().ip())],
+        connected: vec![test_server_address(), over_ipv6],
+    };
+    assert_reached_only(&record, &BTreeSet::from([test_server_address(), over_ipv6]));
+}
+
+#[test]
+#[should_panic(expected = "sent a request towards 127.0.0.1:9,")]
+fn a_destination_that_was_tried_and_never_answered_fails_the_check() {
+    // Nothing answered there, so the address is among the requested destinations and nowhere else.
+    let record = ConnectionRecord {
+        requested: vec!["127.0.0.1:8080".to_owned(), "127.0.0.1:9".to_owned()],
+        resolved: Vec::new(),
+        connected: vec![test_server_address()],
+    };
+    assert_reached_only(&record, &only_the_test_server());
+}
+
+#[test]
+#[should_panic(expected = "connected to 127.0.0.1:9,")]
+fn an_answer_from_another_address_fails_the_check() {
+    let record = ConnectionRecord {
+        requested: vec!["127.0.0.1:8080".to_owned()],
+        resolved: Vec::new(),
+        connected: vec![test_server_address(), SocketAddr::from(([127, 0, 0, 1], 9))],
+    };
+    assert_reached_only(&record, &only_the_test_server());
+}
+
+#[test]
+#[should_panic(expected = "names 192.0.2.7,")]
+fn a_name_that_led_to_another_address_fails_the_check() {
+    let record = ConnectionRecord {
+        requested: vec!["files.test:8080".to_owned()],
+        resolved: vec![("files.test".to_owned(), "192.0.2.7".parse().unwrap())],
+        connected: Vec::new(),
+    };
+    assert_reached_only(&record, &only_the_test_server());
+}
+
+#[test]
+#[should_panic(expected = "sent a request towards files.test:9,")]
+fn a_name_asked_for_on_another_port_fails_the_check() {
+    let record = ConnectionRecord {
+        requested: vec!["files.test:9".to_owned()],
+        resolved: vec![("files.test".to_owned(), test_server_address().ip())],
+        connected: Vec::new(),
+    };
+    assert_reached_only(&record, &only_the_test_server());
 }

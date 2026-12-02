@@ -3,10 +3,10 @@
 | | |
 |---|---|
 | Phase | 2 — Architecture |
-| Status | Approved by the project owner on 2026-12-01, with the conditions recorded in `roadmap.md` §2. No code exists yet |
-| Revision | 3 (2026-12-01): privacy enforcement layers (section 18.3). Revision 2 added the owner's decisions and section 18 |
+| Status | Approved by the project owner on 2026-12-01, with the conditions recorded in `roadmap.md` §2. Built so far, and verified on Windows only: the foundation and shell of Phase 3 and the single-connection engine of Phase 4A (`reports/`) |
+| Revision | 4 (2026-12-02): what Phases 3 and 4A put in place (sections 4, 13 and 18.3). Revision 3 (2026-12-01) added the privacy enforcement layers of section 18.3; revision 2 the owner's decisions and section 18 |
 | Working title | `dlm` (placeholder until the owner confirms branding; see `roadmap.md` §2.2) |
-| Companion documents | `feature-spec.md`, `download-engine.md`, `api.md`, `database.md`, `security.md`, `performance.md`, `roadmap.md`, `phase-3-plan.md` |
+| Companion documents | `feature-spec.md`, `download-engine.md`, `api.md`, `database.md`, `security.md`, `performance.md`, `roadmap.md`, `phase-3-plan.md`, `phase-4a-plan.md` |
 
 ## 1. Goals and constraints
 
@@ -147,7 +147,7 @@ download-manager/
 └── README.md
 ```
 
-Crates and packages are created when their first real code is written. No empty placeholders are added for later phases.
+Crates and packages are created when their first real code is written. No empty placeholders are added for later phases. After Phase 4A these exist: `apps/desktop`, `apps/engine`, `crates/ipc-protocol`, `crates/platform-services`, `crates/storage`, `crates/service-host`, `crates/network-manager`, `crates/segment-manager`, `crates/download-engine`, `packages/protocol`, `tests/support`, and the development tool `xtask`.
 
 Additions to the structure suggested in the brief, and why:
 
@@ -400,6 +400,14 @@ The fault-injection server generates content from the byte offset, so any range 
 
 A passing run on one OS is never taken as evidence for another: the engine suite runs on each.
 
+State after Phase 4A, on Windows only (`reports/phase-4a.md`):
+
+- The unit and engine-integration layers exist for single-connection transfers: 133 engine cases against the fault-injection server, and every case that completes a file compares its SHA-256 with the generator's. The segmented, crash-recovery and filesystem layers belong to Phases 4B and 4C.
+- Fuzz targets wait for the Linux CI; property tests of the parsers, the name sanitiser and the range arithmetic stand in for them (`phase-4a-plan.md` §2.3, item 12).
+- The large-file layer has run by hand, as the 2 GiB and 8 GiB measurements of the report. It is not a nightly job yet, because no CI has run.
+- Disk faults are injected through the file-sink interface. The real size-limited volume is a Linux job.
+- Nothing has run on Linux or macOS.
+
 ## 14. Build, CI, packaging and licensing
 
 - **Tooling.** Cargo workspace and pnpm workspace in one repository. Toolchain pinned with `rust-toolchain.toml`. `rustfmt`, `clippy` with warnings denied, ESLint with accessibility rules, Prettier, TypeScript in strict mode.
@@ -522,7 +530,9 @@ Lists of banned package names are the weakest control and are kept only as a bac
 | Socket, DNS and HTTP types can be used only inside `network-manager` | Lint configuration that rejects those types and functions everywhere else. An exception can be granted only to a file named in a short list that the checks compare against | First-party code cannot open a connection anywhere else |
 | Another program can be started only from `platform-services`, `media-manager` and `ffmpeg-worker` | The same lint, applied to process-starting types | No crate can hand data to an external program such as a command-line HTTP client |
 | `unsafe` code is forbidden outside `platform-services` | A compiler setting that cannot be switched off inside a crate | Operating-system networking calls cannot be made around the lint |
-| The HTTP client type is private to `network-manager`, whose public functions can express only a GET or a HEAD with no body | Rust visibility, and a request type with exactly two variants | No other crate can write an upload request |
+| The HTTP client type is private to `network-manager`, whose public functions can express only a GET or a HEAD with no body | Rust visibility, and a request type with exactly two variants. Inside the crate, every other request method and every way of attaching a body is refused by lint (Phase 4A) | No other crate can write an upload request, and the network crate itself cannot either |
+| A certificate check cannot be switched off or replaced (Phase 4A) | Lint bans, in every crate, on the HTTP library's calls that accept an invalid certificate or host name and on rustls' entry points for replacing its verifier | No code path accepts a certificate that fails the check |
+| No program is built with a test hook (Phase 4A) | The features that let a test trust its own certificate authority, treat a loopback address as public or wrap the partial file are refused in the dependency graph of every program | A product build cannot be made to trust a test certificate |
 | `storage` accepts typed metadata only and does not depend on any crate that handles file content | Its public functions and its dependency list | File content cannot be handed to the database layer |
 | Every database column that takes outside input has a size limit | Table constraints (`database.md` §3.1) | The database cannot hold file content even by mistake |
 | SQLite cannot load extension libraries | A compile-time option, checked by a `storage` test and visible in the built-program audit | The storage layer contains no code that loads a library into the process |
@@ -543,7 +553,7 @@ The third measure is a setting in the WebView's own profile, written before the 
 
 #### Layer 2 — Rules on the resolved dependency graph
 
-- Built on its own, no first-party crate other than `network-manager` may pull in a network-capable library. This is computed from the resolved graph for each crate, not read from a manifest.
+- Built on its own, no first-party crate other than `network-manager` may pull in a network-capable library. This is computed from the resolved graph for each crate, not read from a manifest. Since Phase 4A every other library crate is judged with `network-manager`'s subtree left out, and each library crate is also compiled on its own, so that it cannot lean on a feature that another crate switched on.
 - The check is a closed list, not a list of forbidden names. Each library crate may be built only from third-party crates that were reviewed and recorded in `xtask/baselines/library-dependencies.txt`, for every feature and every platform. Where a crate's features decide what it can do (`tokio`, `windows-sys`), the reviewed features are recorded too. An unknown crate fails the check whatever it is.
 - Network-capable libraries that arrive only through the desktop framework are listed with the reason for each, per system the shell is built for, in `xtask/baselines/shell-network-libraries.txt`. Tokio's features are recorded there as well. A change fails the check until it has been reviewed.
 - The shell's configuration is checked against the reviewed one: the content-security policy directive by directive, the single capability, the absence of configured windows and plugins. The capability file must grant exactly the shell's own commands. One source file may create the window, and it must start the WebView through the function that isolates it.
@@ -553,6 +563,8 @@ The third measure is a setting in the WebView's own profile, written before the 
 
 Each built executable is scanned for the operating-system networking functions it imports, and the result is compared with a recorded baseline for that program. The bridge must import none. The engine may use sockets but not the system HTTP stacks. Any new import fails the check until it has been reviewed. This examines what was actually built, whatever the manifests say.
 
+As recorded for `dlm-engine` on Windows in Phase 4A (`xtask/baselines/imports/engine.windows-x86_64.txt`): 18 socket functions, none of them `listen` or `accept`, so no socket of the program can receive a connection; 14 functions of the system's certificate library, seven that read the list of trusted authorities and seven that belong to Windows' own verifier, which the HTTP library links and the engine never calls (a runtime test shows that nothing is contacted while a certificate is checked); no function that starts a program. Eight libraries are refused for every program whatever a baseline says: Windows' HTTP stacks (WinHTTP, WinINet, URLMon, HTTP.sys, Web Services, WebSocket, MsQuic) and the library with which Windows fetches certificates and revocation lists. The desktop program's baseline did not change: it still imports no networking function.
+
 The baseline also records every library the program is linked against, and the imports that start another program or load code at run time. Those last two are the routes an import table cannot follow, so they are listed with their reasons and left to the runtime tests.
 
 #### Layer 4 — Runtime network tests
@@ -560,11 +572,14 @@ The baseline also records every library the program is linked against, and the i
 | Test | Shows | Runs |
 |---|---|---|
 | Method check: every test server fails the suite if it receives anything other than a GET or a HEAD without a body | Nothing is uploaded (PR-3) | Every engine test, each OS |
-| Connection log: the engine's connector records each address it connects to, and each test asserts that the set equals the test server's addresses | Direct transfer with no third party (PR-2, PR-6) | Every engine test, each OS |
+| Connection record: the network layer writes down every destination a request is sent towards, every address a host name led to, and the address every answer came from. Each test that gets the record back compares all three parts with its test servers; a connection that was tried and never answered is in the first part. As built in Phase 4A the record is kept by the session, at the point where a request is handed to the HTTP library, and not by a connector of the project's own | Direct transfer with no third party (PR-2, PR-6) | Every engine test, each OS |
 | No-route run: the whole engine suite runs in a network namespace that has only a loopback interface, with every connection attempt traced | No hidden destination and no cloud dependency (PR-6, PR-7) | Linux |
 | Sandboxed run: the same suite with the operating system's sandbox denying non-local network access | The same | macOS |
 | Process-tree capture: every connection made by the application's processes during idle and during a test download | The same, including the shell and the system WebView | Windows. Sampling without elevation on the development machine; a complete capture needs elevation and runs in CI, or locally only with the owner's approval |
-| Canary values: unique strings placed in the URL, file name, local path and cookie of a test download, with the test server and a catch-all listener recording everything they receive | Those values reach the source server and nothing else (PR-6) | With the no-route and sandboxed runs |
+| Canary values: unique strings placed in the URL, the credentials, the referrer, the file name and the local folder of a test download, with the test server and a catch-all listener recording everything they receive. Cookies join them when the engine can send one (Phase 7) | The address and the credentials reach the source and nothing else; the file name, the folder and the names of the user and the machine go nowhere (PR-6) | Every run of the engine's tests, each OS. Windows so far |
+| Header table: the names of all headers the test server receives are compared with the documented table (`phase-4a-plan.md` §4.2) | Nothing is sent that is not listed (PR-6) | Every engine test, each OS. Windows so far |
+| Certificate check: a test certificate names a revocation list, a revocation responder and an issuer address that all point at a catch-all listener, once in a certificate that is accepted and once in one that is refused | Checking a certificate contacts nobody (PR-2, PR-6) | Every run of the engine's tests |
+| Sockets of the running harness: Windows is asked about once a second which connections, listening sockets and datagram sockets `dlm-engine` has while it downloads (`scripts\engine-network.ps1`) | Seen from outside the program: every connection goes to the source, and it listens on nothing (PR-2, PR-10) | Windows. Sampling: a connection shorter than a second can be missed |
 | Page isolation self-test: inside the real WebView the page tries twenty ways of causing a request against listeners on the loopback interface, for TCP and for UDP: fetch, XMLHttpRequest, WebSocket, EventSource, beacon, image, media, script, style sheet, worker, connection and fetch hints, a peer connection, WebTransport, frame, pop-up, form, a link, a navigation, and one attempt that uses names instead of addresses. The listeners must see nothing at all. In a second run the WebView's own network log is read as well, which also shows a name lookup: no lookup, no connection attempt, nothing sent | The page cannot transmit (PR-6) | Every platform the shell runs on. Windows so far |
 | Idle silence: no listening socket and no connection from the application's own process during ten idle minutes in each window state. The WebView's processes are sampled the same way and reported separately | No background traffic (PR-9, PR-10) | Every platform |
 | Database content scan: byte sequences sampled from each downloaded file are searched for in the database and its journal, and database growth is held under a fixed bound | File content never enters SQLite (PR-5) | Every engine test that completes a download |
@@ -575,7 +590,7 @@ The baseline also records every library the program is linked against, and the i
 | Phase | Added |
 |---|---|
 | 3 | Layer 1 for the crates that exist; layer 2; the layer 3 baseline for the shell; the page isolation self-test and idle silence on Windows |
-| 4A | Request type, connection log, method check, canary values; the no-route and sandboxed runs once CI exists. The engine does not open the database in this phase, so there is nothing for the content scan to read; instead the dependency rules keep the engine crates away from `storage`, and a test checks that a download creates no file but its own |
+| 4A | Request type, connection log, method check, canary values; the no-route and sandboxed runs once CI exists. The engine does not open the database in this phase, so there is nothing for the content scan to read; instead the dependency rules keep the engine crates away from `storage`, and a test checks that a download creates no file but its own. **In place and passing on Windows since 2026-12-02** (`reports/phase-4a.md` §5.3), together with what the build added: the header table, the certificate-check test, the lint bans on every way round a certificate check, the rule against test hooks in programs, the audit baseline of `dlm-engine` and the socket readings of the running harness. The no-route and sandboxed runs are written into the workflow and have not run |
 | 4C | Database content scan, from the first phase in which the engine writes to the database |
 | 7 | Bridge audit with an empty allow-list; extension policy |
 | 8, 9 | The process-start restriction exercised by the media tools; FFmpeg run without network protocols |

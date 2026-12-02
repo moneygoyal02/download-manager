@@ -201,6 +201,7 @@ async fn the_name_the_user_chose_wins_and_is_made_safe_too() {
 
         assert_eq!(run.completed().path, lab.path().join(expected), "{chosen}");
         assert_eq!(lab.files(), [expected]);
+        assert_private(&run.report, &[&server]);
         // Nothing appeared next to the destination folder.
         assert!(!lab.path().parent().unwrap().join("outside_.bin").exists());
     }
@@ -378,6 +379,7 @@ async fn a_destination_that_is_no_folder_is_refused_before_anything_is_sent() {
             destination.display()
         );
         assert_eq!(run.report.requests, 0);
+        assert_private(&run.report, &[&server]);
     }
     assert!(server.requests().is_empty());
     assert_eq!(lab.files(), ["a-file"]);
@@ -751,6 +753,7 @@ async fn a_download_can_be_stopped_while_it_waits_to_retry() {
     );
     assert_eq!(server.requests().len(), 1);
     assert!(lab.files().is_empty());
+    assert_private(&finished.report, &[&server]);
 }
 
 #[tokio::test]

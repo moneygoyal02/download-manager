@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Phase | 2 — Architecture (controls built with each feature; audit in Phase 11) |
-| Status | Approved by the project owner on 2026-12-01. Section 12 carries the owner's privacy requirements |
+| Status | Approved by the project owner on 2026-12-01. Section 12 carries the owner's privacy requirements. Amended on 2026-12-02 with decision D19 (section 3) and, after Phase 4A was built, with how its controls are held in place (sections 3, 12 and 14) |
 | Brief sections | §8, §17 |
 
 ## 1. Scope and assumptions
@@ -27,7 +27,7 @@ Assumed trustworthy: the operating system, the browser itself, and software alre
 
 | Threat | Control |
 |---|---|
-| Malicious or malformed URL | Scheme allow-list (`http`, `https`); strict parse; length limit; credentials in the URL are removed and stored encrypted |
+| Malicious or malformed URL | Scheme allow-list (`http`, `https`); strict parse; length limit; credentials in the URL are removed and stored encrypted. As built in Phase 4A they are taken out of the address and held in memory only; nothing is stored before Phase 4C |
 | Local file access through a crafted URL (`file:`, UNC paths, custom schemes) | Rejected by the scheme allow-list at every entry point and at every redirect hop |
 | Server-side request forgery against local or private services | Address policy in section 4, applied to the address actually connected to |
 | Redirect abuse | At most 10 hops; every hop re-validated; no `https` → `http` downgrade when credentials or cookies are attached; credentials and cookies dropped on cross-origin redirects |
@@ -36,7 +36,8 @@ Assumed trustworthy: the operating system, the browser itself, and software alre
 | Path traversal, writing outside the chosen folder | The server never supplies directories; the final path must resolve inside the destination folder |
 | Symlink and junction attacks | Exclusive create, no link following on the final path component, destination re-checked at rename time |
 | Overwriting existing files | Rename without replace unless the user chose overwrite |
-| Tampered content in transit | TLS validation by rustls against the operating system's list of authorities together with a built-in copy of Mozilla's list (`roadmap.md`, D19); TLS 1.2 and 1.3 only; no bypass option. Nothing is contacted to check a certificate, so revoked certificates are not detected |
+| Tampered content in transit | TLS validation by rustls against the operating system's list of authorities together with a built-in copy of Mozilla's list (`roadmap.md`, D19); TLS 1.2 and 1.3 only; no bypass option. Nothing is contacted to check a certificate, so revoked certificates are not detected. Since Phase 4A the absence of a bypass is enforced and not only promised: the calls that would accept an invalid certificate or a wrong host name, or put another verifier in rustls' place, are refused by lint in every crate, and `cargo xtask check-architecture` writes a deliberate violation of each and requires the refusal |
+| Telling a server which page a link was found on | The referrer is sent only when a server refuses the first request without it, and only in that one retry. Its value is cut down as browsers cut it by default: the whole address of the page for the same origin, the origin alone for another origin, nothing from an `https` page to an `http` download. If that one retry is redirected, the cut-down value goes along, as it would in a browser: another origin that the download is redirected to is then told the origin of the page, and never its path or its query (tested). Decision D23 in `roadmap.md` is whether the referrer may stay for the later requests of the same download, and whether it should go along to another origin at all |
 | Corrupt or substituted content | Integrity levels in `download-engine.md` §11 |
 | Endless or oversized responses | Free-space reserve, optional per-download size cap, bounded buffers |
 | Executing downloads | Nothing is opened automatically. Opening is always a user action, with a warning for executable types. Files carry the OS origin mark |
@@ -144,6 +145,7 @@ The project owner's privacy requirements are binding. They are listed with their
 - **No project servers.** There is no backend. File contents, partial files, URLs, file names, local paths, cookies, credentials and history are never sent to the project or to any analytics, telemetry or crash-reporting service, because no such component exists and CI rejects dependencies that would add one.
 - **A closed list of outbound connections.** The complete list is in `architecture.md` §18.2: the user's own downloads, a proxy the user configured, media sites the user submitted, tool installation the user asked for, and update checks only if enabled. Only one crate is able to open an outbound connection.
 - **Transfers are downloads only.** The network layer can build GET and HEAD requests without a body and nothing else.
+- **What a download sends is a closed list.** Every header the engine can send is in the table of `phase-4a-plan.md` §4.2, and a test compares the names the test server receives with that table. A cookie that a server sets is neither stored nor returned. Nothing in a request names the machine, the user, the destination folder or the name the user chose for the file.
 - **Local state only.** The database, logs, thumbnails and partial files stay on the user's machine. The application never copies or synchronises them anywhere.
 - **Logs** are local, size-capped and rotated. URLs are logged without query strings or credentials. A diagnostics export produces a local file the user may choose to share; nothing is sent automatically.
 - **The extension** makes no network requests of its own and talks only to the local bridge. It does not observe browsing unless the user enables media detection, and then only for the active tab, in memory.
@@ -165,7 +167,7 @@ The project owner's privacy requirements are binding. They are listed with their
 | Paths | Traversal attempts, links planted in the destination, reserved names, long paths, on each OS |
 | IPC | Connection attempt as another user (where CI allows), oversized frames, methods outside the role, missing handshake, flooding |
 | Bridge | Fuzzed frames, oversized messages, unknown extension id, rate limit |
-| TLS | Self-signed, expired and wrong-host certificates against a local test server |
+| TLS | Self-signed, expired and wrong-host certificates against a local test server. In place since Phase 4A, with a certificate from an unknown authority as a fourth case, and a test that nothing is contacted while a certificate is checked |
 | Secrets | Database inspected for plaintext after captured-cookie downloads |
 | Tools | Option injection through URLs and names; refusal of playlist-style local inputs |
 | Dependencies | Audit jobs green; licences within policy |

@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | **Approved by the owner on 2026-12-02 and in progress.** Section 14 records the answers. Sections 1 to 13 are the plan as it was approved |
-| Revision | 2 (2026-12-02): the owner's answers recorded in section 14. Revision 1 was the plan as presented |
+| Status | **Approved by the owner on 2026-12-02, carried out the same day and delivered with `reports/phase-4a.md`.** Not closed: one exit criterion, the memory target, is with the owner (section 15, and D22 in `roadmap.md`). Section 14 records the owner's answers and section 15 the outcome. Sections 1 to 13 are the plan as it was approved |
+| Revision | 3 (2026-12-02): the outcome recorded in section 15. Revision 2 recorded the owner's answers in section 14; revision 1 was the plan as presented |
 | Builds on | `roadmap.md` §4 (row 4A), `download-engine.md`, `security.md`, `architecture.md` §4, §13 and §18 |
 
 ## 1. Scope, conditions and order
@@ -529,3 +529,56 @@ Nothing below is changed before the owner has answered; the approved design stay
 | 2.3, the plan and its twelve differences | Approved | `roadmap.md` D21 |
 
 The documents and the licence list of section 13 were brought into line on the same day, before any engine code was written. One detail was added to `download-engine.md` §4.1 while doing so, because "decoded as a browser would save it" requires it: a gzip file that a server labels with both a gzip content type and a gzip content encoding is saved as it arrives, as browsers do.
+
+## 15. Outcome (2026-12-02)
+
+Sections 1 to 14 stand as they were approved. This section records how the phase ended. The full account, with every result and measurement, is `reports/phase-4a.md`.
+
+### 15.1 The exit criteria of section 10 as they stand
+
+- [x] Steps 1 to 12 are done and committed locally. Steps 3 and 4 share one commit.
+- [x] Format, lints, all Rust tests, the interface checks, the architecture check and the licence check pass on Windows.
+- [x] Every case of section 7.2 passes: every non-segmented "Engine integration" case of `architecture.md` §13. Two rows of that table are built as the design says and not as the table words them (15.2, items 2 and 3).
+- [x] In every test that completes a download, the SHA-256 of the file equals the generator's.
+- [ ] **The memory target of section 9 is not met as it is written.** Peak private memory was 7.2 MiB for 256 MiB and 20.2 MiB for 8 GiB, a difference of 13.1 MiB where the target says less than 8 MiB. The cause is how many blocks of the buffer pool a transfer comes to use, not its size. With the owner as decision D22 (`roadmap.md`).
+- [x] S2 with one connection and S6 are recorded, with their conditions.
+- [x] Every privacy check of section 8.1 passes, and section 8.2 is reported as it stands.
+- [x] `dlm-engine.exe` matches its reviewed baseline, and the desktop program's baseline is unchanged: it still imports no networking function.
+- [x] The dependency licences have been listed from the resolved graph and reviewed.
+- [x] The phase report is delivered.
+
+Not claimed, as section 10 says: the CI workflow has not run, and Linux and macOS are "not run".
+
+### 15.2 Where the build differs from sections 1 to 13
+
+The reasons are in `reports/phase-4a.md` §1.3, under the same numbers.
+
+| # | Subject | Sections 1 to 13 say | Built |
+|---|---|---|---|
+| 1 | A gzip file labelled as gzip-encoded | Saved as it arrives when the content type is a gzip type (section 14) | Also when the name ends in `.gz` or `.tgz` |
+| 2 | A response that fails the range checks after part of the file is kept | "One retry without `Range`, then sequential mode or `range_invalid`" (7.2) | The same span is asked for again twice; then the download waits for the user with `range_invalid`. Sequential mode by itself only while nothing has been kept |
+| 3 | A part that runs beyond the requested end | Listed in 7.2 among the answers of which nothing is written | Accepted and cut at the requested end, as `download-engine.md` §7 says |
+| 4 | The value of `Referer` | The referrer (4.2) | Cut down as browsers cut it by default: the whole page for the same origin, the origin alone for another one, nothing from `https` to `http`. It goes along the redirects of that one retry, so another origin that the retry is redirected to is told the origin of the page |
+| 5 | The attempt limit | "At the attempt limit" (7.2) | Counts failures in a row without progress, 30 by default; `--max-attempts` sets it |
+| 6 | A file that keeps changing | Restart in a new generation (4.1) | Three restarts by itself, then it waits for the user |
+| 7 | A `416` without a size while the total is unknown | Not named | The end of the file, reported as unverified |
+| 8 | An address that delivered data and then answers with a redirect | Not named | Treated as expired: walked again from the original address, once |
+| 9 | The stall timeout | 30 s without bytes (4.3) | Also bounds the wait for the headers of a response |
+| 10 | Threads of the harness | Asynchronous workers: $\min(4,\ \text{logical cores})$ (4.3) | One asynchronous thread, and at most 8 blocking ones. 7 threads at most in every measured run |
+| 11 | The policy `skip` | Not in the list of exit codes (4.5) | State `stopped`, exit code 0 |
+| 12 | A download nobody holds any more | Not named | Stops, keeping its partial file |
+| 13 | A name that is too long | Limited to 255 bytes, preserving the extension (`security.md` §5) | A double extension such as `.tar.gz` is kept whole |
+| 14 | The application's folder for partial files | `%LOCALAPPDATA%\dev.dlm.placeholder\partials` (3.3) | `%LOCALAPPDATA%\dev.dlm.placeholder\data\partials`, beside the database |
+| 15 | Options of the harness | The list of 4.5 | Three more: `--partials-dir`; `--events none`; and, in the build for measurements only, `--trust-root` |
+| 16 | Scripts | `engine-measure.ps1`, `engine-network.ps1` (section 5) | Also `engine-common.ps1` and `engine-harness-test.ps1`, which checks the built program's exit codes |
+| 17 | Order of commits | Each step ends with a commit (section 5) | Steps 3 and 4, the two halves of `network-manager`, are one commit |
+| 18 | Third-party crates in the engine's graph | 104 on Windows, 102 on Linux, 105 on macOS; 123 with tests (6.2) | 116, 114 and 117; 136 with tests. Every planned crate is there. The twelve more are crates the workspace already had, which the engine uses through `ipc-protocol` and `platform-services` and for its own JSON output; the trial manifest did not contain them |
+| 19 | Disk writes of the measurements | About 41 GiB (section 9) | About 45 GiB: the session of section 9, and trial runs of the script before it |
+
+No version of a direct dependency differs from section 6.1. One crate behind them does: the trial had resolved `http` 1.6.0 as a second version beside the 1.5.0 that was already locked; the workspace's lockfile kept the one it had, so 16 crates are new to the lockfile where 6.2 says 17.
+
+### 15.3 Stop conditions of section 11
+
+Conditions 1 to 5 and 7 did not occur. Nothing was installed, no command ran elevated, no system setting was changed, no dependency beyond section 6 was added, nothing was written outside the locations of section 3, no privacy check failed, and the engine connected to the test servers and, once, to the address of decision D20. Free space on C: was 145 GiB before the measurements and 153 GiB when this section was written; while they ran, at most 8 GiB more was in use.
+
+Condition 6 occurred: the memory criterion could have been met only by changing the target, or by changing the engine so that every download takes its whole pool at the start. I did neither, and the question is with the owner as D22.

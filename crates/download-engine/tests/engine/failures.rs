@@ -4,10 +4,14 @@
 //! The waits between attempts come from a clock that writes them down and returns at once, so they
 //! are asserted exactly and take no time.
 
+use std::collections::BTreeSet;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::common::{KIB, Lab, SPAN, assert_file_is, assert_private, file_server, ranges_of};
+use crate::common::{
+    KIB, Lab, SPAN, assert_file_is, assert_private, assert_reached_only, file_server, ranges_of,
+};
 use download_engine::testing::{Hooks, SinkWrapper};
 use download_engine::{AttentionKind, DownloadState, ErrorCode, Event, IntegrityLevel, TransferMode};
 use segment_manager::testing::Faulty;
@@ -139,7 +143,8 @@ async fn a_reset_before_any_byte_of_the_answer_is_retried_too() {
 #[tokio::test]
 async fn a_refused_connection_is_retried_with_growing_waits_and_fails_at_the_limit() {
     // Nothing listens on this port.
-    let url = format!("http://127.0.0.1:{}/file.bin", unused_port().unwrap());
+    let closed = SocketAddr::from(([127, 0, 0, 1], unused_port().unwrap()));
+    let url = format!("http://{closed}/file.bin");
     let mut lab = Lab::new();
     // Windows takes about two seconds to report each refused connection, so the row is kept short.
     lab.config.max_attempts = Some(2);
@@ -160,9 +165,10 @@ async fn a_refused_connection_is_retried_with_growing_waits_and_fails_at_the_lim
     );
     assert_eq!(run.report.file_name, None);
     assert!(lab.files().is_empty());
-    // Nothing answered, so no connection was made anywhere.
+    // Nothing answered. The engine tried that one address, three times, and no other.
     assert!(run.report.connections.connected.is_empty());
-    assert_private(&run.report, &[]);
+    assert_eq!(run.report.connections.requested, [closed.to_string()]);
+    assert_reached_only(&run.report.connections, &BTreeSet::from([closed]));
 }
 
 #[tokio::test]
@@ -214,6 +220,8 @@ async fn with_a_limit_of_zero_retries_the_first_failure_ends_the_download() {
     assert_eq!(run.failure().code, ErrorCode::NetDns);
     assert!(lab.clock.waits().is_empty());
     assert_eq!(run.report.requests, 1);
+    // The name led nowhere, so the engine connected to nothing.
+    assert_private(&run.report, &[]);
 }
 
 #[tokio::test]

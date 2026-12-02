@@ -1,4 +1,4 @@
-program: C:\download-manager\target\release\dlm-engine.exe (4230144 bytes, built 0 min ago)
+program: C:\download-manager\target\release\dlm-engine.exe (4230656 bytes, built 0 min ago)
 ok    the system's own HTTP stacks are not linked
         17 libraries looked at
 ok    imports match the reviewed baseline

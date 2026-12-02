@@ -1,13 +1,13 @@
 {
-    "measured_at":  "2026-12-02T14:12:08",
+    "measured_at":  "2026-12-02T15:10:00",
     "profile":  "release",
-    "download_seconds":  22.4,
-    "readings":  39,
-    "readings_with_a_connection":  39,
+    "download_seconds":  25.1,
+    "readings":  24,
+    "readings_with_a_connection":  24,
     "remote_endpoints":  [
-                             "127.0.0.1:54363"
+                             "127.0.0.1:55186"
                          ],
-    "test_server":  "127.0.0.1:54363",
+    "test_server":  "127.0.0.1:55186",
     "most_connections_at_once":  1,
     "listening_sockets":  [
 
@@ -16,8 +16,11 @@
 
                     ],
     "engine_reported":  [
-                            "127.0.0.1:54363"
+                            "127.0.0.1:55186"
                         ],
+    "engine_requested":  [
+                             "127.0.0.1:55186"
+                         ],
     "server_connections":  1,
     "server_requests":  4,
     "checks_passed":  9,

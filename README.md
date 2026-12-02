@@ -23,15 +23,27 @@ One thing on screen is not the application's own code. The window is drawn by th
 
 ## Status
 
-**Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phase 4A, the first part of the download engine, was approved the same day and is being built as planned in [docs/phase-4a-plan.md](docs/phase-4a-plan.md).** Phases 1 and 2 were approved on 2026-12-01. What exists is the foundation the engine will plug into, and a window around it: the message protocol, per-user paths, the SQLite settings store, the command router, a desktop shell with a tray icon, and an interface that offers two settings and a diagnostics panel. **There is no download engine yet: the program cannot download anything.** What was built, every test result, the measurements and the owner's review are in [docs/reports/phase-3.md](docs/reports/phase-3.md).
+**Phase 4A, the first part of the download engine, was built, tested and measured on Windows and delivered on 2026-12-02. It is not closed: one of its targets was not met as it is written, and that decision is with the owner ([docs/reports/phase-4a.md](docs/reports/phase-4a.md), section 7.1).** Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phases 1 and 2 were approved on 2026-12-01.
+
+What exists:
+
+- **A download engine for one file over one connection**, as Rust crates and a command-line harness, `dlm-engine`. It fetches over HTTP and HTTPS, checks every response before a byte of it is written, continues after an interruption where the server allows it, starts over when the file on the server changed, keeps its memory bounded whatever the file size, verifies the size or a SHA-256 the user supplies, and never replaces an existing file unless told to. Every result, the measurements and one verified download from a public site are in [docs/reports/phase-4a.md](docs/reports/phase-4a.md).
+- **The desktop program of Phase 3**: the message protocol, per-user paths, the SQLite settings store, the command router, a desktop shell with a tray icon, and an interface that offers two settings and a diagnostics panel ([docs/reports/phase-3.md](docs/reports/phase-3.md)).
+
+What does not exist yet:
+
+- **The desktop program cannot download anything.** The engine is not connected to it; that happens in Phases 4C and 5B. The program was rebuilt and still contains no networking code.
+- More than one connection per download, and everything that depends on it (Phase 4B).
+- Pause, resume after the program has ended, and stored download state (Phase 4C).
+- Queues, scheduling, browser integration and media handling (Phases 6 to 9).
 
 | Item | State |
 |---|---|
 | Name, identifier, publisher | Placeholders until the owner confirms branding |
 | Licence | Not decided. This repository grants no licence |
 | Repository | Local only for now. Not published |
-| Windows | Builds, starts and passes its tests on the development machine, including the smoke test and the page isolation self-test in the real WebView. The owner confirmed the visual checks. CI has not run |
-| macOS, Linux | Not built and not run. The page is not yet cut off from the network there. Counted as supported only after builds and tests have passed on each |
+| Windows | The desktop program builds, starts and passes its tests on the development machine, including the smoke test and the page isolation self-test in the real WebView; the owner confirmed the visual checks. The engine and its harness pass their tests, the audit of the built program and the scripts below. CI has not run |
+| macOS, Linux | Not built and not run, the engine included. The page is not yet cut off from the network there. Counted as supported only after builds and tests have passed on each |
 
 ## Working on it
 
@@ -44,13 +56,27 @@ Requirements: Rust 1.100.1 (pinned in `rust-toolchain.toml`), Node.js 22 and pnp
 | `cargo xtask check-architecture` | Dependency rules, source rules, the shell's configuration, placeholder list, and a self-test that the restrictions reject what they should |
 | `cargo xtask audit-binary engine-tests` | Compares what the engine-side program imports from the operating system with its reviewed baseline |
 | `cargo xtask audit-binary desktop` | The same for the desktop program as last built |
+| `cargo xtask audit-binary engine` | The same for `dlm-engine` as last built: sockets are expected, the system's own HTTP stacks must be absent |
+| `cargo build --release --package dlm-engine` | Release build of the harness: `target/release/dlm-engine` |
 | `cargo xtask licenses` | Checks every third-party licence against the policy |
 | `cargo xtask gen-types` / `check-types` | Regenerates or verifies the TypeScript types generated from the protocol |
 | `pnpm install`, then `pnpm typecheck`, `pnpm lint`, `pnpm test` | Interface checks |
 | `pnpm build` | Release build of the desktop program: `target/release/dlm-desktop` |
 | `pnpm dev` | Development build with the interface served from this machine and reloaded on change |
 
-On Windows, four scripts work on the built program. None needs elevation; the first three open its window.
+The harness downloads one file and reports what happened. It is a test tool for the engine, not the application's command-line client, which comes in Phase 5A.
+
+```text
+dlm-engine download <url> --dir <folder> [--name <file name>] [--sha256 <hex>]
+                          [--on-conflict ask|rename|overwrite|skip] [--referrer <url>]
+                          [--max-bytes <n>] [--max-attempts <n>] [--events text|json|none]
+                          [--partials-dir <folder>]
+dlm-engine inspect <url> [--events text|json]
+```
+
+Exit codes: `0` completed (or skipped, when that policy was chosen), `1` failed, `2` wrong usage, `3` a decision is needed (the file exists, the address expired, credentials are required), `4` the checksum did not match. It connects to the source of the download, and to wherever that source redirects it, and to nothing else. Its final report lists every address it connected to.
+
+On Windows, seven scripts work on the built programs. None needs elevation. The first three open the desktop program's window; the last three run `dlm-engine` against a test server on this machine and put their files below `target\tmp`.
 
 | Script | What it does |
 |---|---|
@@ -58,13 +84,17 @@ On Windows, four scripts work on the built program. None needs elevation; the fi
 | `scripts\isolation-test.ps1 [-NetworkLog]` | Proves in the real WebView that the page cannot reach the network |
 | `scripts\measure.ps1` | Start-up times, and what the program uses while idle; about 40 minutes |
 | `scripts\clean-dev-data.ps1 [-Remove]` | Lists or removes what the development build has stored |
+| `scripts\engine-harness-test.ps1 [-Profile release]` | Every kind of outcome of the built harness: exit codes, the file's SHA-256, what is left behind |
+| `scripts\engine-network.ps1 [-Profile release]` | Asks Windows which sockets the running harness has: every connection goes to the source, and it listens on nothing |
+| `scripts\engine-measure.ps1 [-OutputFolder <folder>]` | Throughput, processor time, memory, threads and bytes written for one connection; about five minutes, and about 41 GiB of disk writes. Without `-OutputFolder` the results replace the ones in `docs\reports\data\phase-4a` |
 
 ## Documents
 
 | Document | Contents |
 |---|---|
 | [docs/roadmap.md](docs/roadmap.md) | Environment inspection, decision record, implementation order, phases with exit criteria, Definition of Done tracker |
-| [docs/phase-4a-plan.md](docs/phase-4a-plan.md) | The current phase as approved: scope, the owner's decisions, dependencies and licences, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
+| [docs/reports/phase-4a.md](docs/reports/phase-4a.md) | The Phase 4A report: what the engine does, where the build differs from the plan, tests and results, privacy checks, measurements, the two questions for the owner |
+| [docs/phase-4a-plan.md](docs/phase-4a-plan.md) | Phase 4A as approved, and its outcome: scope, the owner's decisions, dependencies and licences, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
 | [docs/phase-3-plan.md](docs/phase-3-plan.md) | Phase 3 as planned: owner conditions, installations, work breakdown, dependencies, tests, exit criteria, measurements, privacy checks, commitments, and what happened along the way |
 | [docs/reports/phase-3.md](docs/reports/phase-3.md) | The Phase 3 report: what was built, tests and results, measurements, known issues, remaining tasks |
 | [docs/feature-spec.md](docs/feature-spec.md) | Feature inventory, expected behaviour, challenges, platform differences, stated limits |

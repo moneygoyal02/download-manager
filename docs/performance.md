@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Phase | 2 — Architecture (first baseline in Phase 3, engine baseline in Phase 4, report in Phase 10) |
-| Status | Plan approved by the project owner on 2026-12-01. **This document contains no results.** The first measurements, of the empty shell on Windows, are in `reports/phase-3.md` §6. Nothing about the engine has been measured, because there is no engine yet |
+| Status | Plan approved by the project owner on 2026-12-01. **This document contains no results.** The first measurements, of the empty shell on Windows, are in `reports/phase-3.md` §6. The first measurements of the engine are in `reports/phase-4a.md` §6: one connection on the loopback interface, on Windows (S2 with one connection, the same over TLS, S6, and the comparison of a 256 MiB with an 8 GiB transfer). One target of section 1, "memory independent of file size", was **not met as it is written**: the two transfers differed by 13.1 MiB. The target stands here unchanged and waits for the owner's decision D22 in `roadmap.md` |
 | Brief sections | §6, §19, §20, §21 |
 
 ## 1. Targets and how each is measured

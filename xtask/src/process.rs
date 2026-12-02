@@ -26,6 +26,11 @@ pub fn run(
     for candidate in candidates(program) {
         let mut command = Command::new(&candidate);
         command.args(arguments).current_dir(directory);
+        for (name, _) in std::env::vars_os() {
+            if name.to_str().is_some_and(describes_this_tool) {
+                command.env_remove(&name);
+            }
+        }
         for (name, value) in environment {
             command.env(name, value);
         }
@@ -57,6 +62,27 @@ pub fn run_checked(program: &str, arguments: &[&str], directory: &Path) -> Resul
     }
 }
 
+/// Whether an environment variable is one that cargo sets for the program it runs, which here is
+/// this tool: its manifest folder, its package name and version, and so on.
+///
+/// A cargo that this tool starts would inherit them and take them for the surroundings of the
+/// crates it builds. Build scripts that watch such a variable would then run again whenever a
+/// build through this tool follows a build by hand, or the other way round, and everything that
+/// depends on them would be compiled and linked again: `ring` watches `CARGO_MANIFEST_DIR`, so
+/// the audit of the harness used to examine a program that it had just linked anew. Without
+/// these variables a build is the same build whoever asked for it.
+///
+/// Cargo's own settings stay: `CARGO` (which cargo to run), `CARGO_HOME`, `CARGO_TARGET_DIR` and
+/// the rest are the user's, not this tool's.
+fn describes_this_tool(name: &str) -> bool {
+    name.starts_with("CARGO_PKG_")
+        || name.starts_with("CARGO_MANIFEST_")
+        || matches!(
+            name,
+            "CARGO_CRATE_NAME" | "CARGO_BIN_NAME" | "CARGO_PRIMARY_PACKAGE"
+        )
+}
+
 /// The names to try for `program`, in order.
 fn candidates(program: &str) -> Vec<String> {
     match program {
@@ -66,5 +92,47 @@ fn candidates(program: &str) -> Vec<String> {
         // with its extension. Trying both names avoids a platform condition here.
         "pnpm" => vec!["pnpm".to_owned(), "pnpm.cmd".to_owned()],
         other => vec![other.to_owned()],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_cargo_says_about_this_tool_is_not_passed_on() {
+        for name in [
+            "CARGO_MANIFEST_DIR",
+            "CARGO_MANIFEST_PATH",
+            "CARGO_MANIFEST_LINKS",
+            "CARGO_PKG_NAME",
+            "CARGO_PKG_VERSION",
+            "CARGO_PKG_VERSION_MAJOR",
+            "CARGO_CRATE_NAME",
+            "CARGO_BIN_NAME",
+            "CARGO_PRIMARY_PACKAGE",
+        ] {
+            assert!(describes_this_tool(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_settings_of_cargo_and_of_the_user_are_passed_on() {
+        for name in [
+            "CARGO",
+            "CARGO_HOME",
+            "CARGO_TARGET_DIR",
+            "CARGO_TERM_COLOR",
+            "CARGO_INCREMENTAL",
+            "CARGO_ENCODED_RUSTFLAGS",
+            "CARGO_BUILD_JOBS",
+            "RUSTUP_TOOLCHAIN",
+            "RUSTFLAGS",
+            "PATH",
+            "Path",
+            "USERPROFILE",
+        ] {
+            assert!(!describes_this_tool(name), "{name}");
+        }
     }
 }
