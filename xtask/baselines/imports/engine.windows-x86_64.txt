@@ -1,0 +1,72 @@
+# What `engine` imports from the operating system on windows-x86_64.
+# Recorded with `cargo xtask audit-binary engine --record` and reviewed by a person.
+# 
+# [libraries]     every library the program is linked against
+# [network]       operating-system networking functions
+# [certificates]  functions of the system's certificate stores and of its own verifier
+# [process]       functions that start another program
+# [dynamic]       functions that load code or system components at run time
+# 
+# Every entry in the last four sections carries the reason it is present. A difference
+# between this file and a built program fails `cargo xtask audit-binary engine`.
+
+[libraries]
+advapi32.dll
+api-ms-win-core-synch-l1-2-0.dll
+api-ms-win-crt-heap-l1-1-0.dll
+api-ms-win-crt-locale-l1-1-0.dll
+api-ms-win-crt-math-l1-1-0.dll
+api-ms-win-crt-runtime-l1-1-0.dll
+api-ms-win-crt-stdio-l1-1-0.dll
+api-ms-win-crt-string-l1-1-0.dll
+bcrypt.dll
+bcryptprimitives.dll
+combase.dll
+crypt32.dll
+kernel32.dll
+ntdll.dll
+shell32.dll
+vcruntime140.dll
+ws2_32.dll
+
+[network]
+ws2_32.dll!WSAGetLastError                     # The socket code of the runtime (mio) and the Rust standard library: reads why a socket call failed
+ws2_32.dll!WSAIoctl                            # mio: asks Windows for the base handle of a socket, which its event loop needs. socket2 has the same call for keep-alive times, which the session does not set
+ws2_32.dll!WSASend                             # socket2 and the Rust standard library: write several buffers to a connected socket in one call. What hyper sends this way is the head of a GET or HEAD request; network-manager has no way to build a request with a body
+ws2_32.dll!WSASocketW                          # socket2 and mio: create the socket of an outgoing connection
+ws2_32.dll!WSAStartup                          # Rust standard library: starts Winsock before the first socket call
+ws2_32.dll!bind                                # socket2, for hyper-util's connector: gives each outgoing socket an unspecified local address and a port the system chooses, which Windows wants before a non-blocking connect. `listen` and `accept` are not imported: no socket of this program can receive a connection
+ws2_32.dll!closesocket                         # mio and the Rust standard library: close a socket
+ws2_32.dll!connect                             # socket2 and mio, for hyper-util's connector: open the connection to the source of a download. The address has passed the engine's address rules first (network-manager: session.rs for an address written into the URL, gate.rs for a resolved name)
+ws2_32.dll!freeaddrinfo                        # Rust standard library: releases the answer of getaddrinfo
+ws2_32.dll!getaddrinfo                         # Rust standard library, reached from the one permitted place (network-manager, resolver.rs): asks Windows for the addresses of a host name. Windows asks the DNS server the user's connection is set up with (docs/architecture.md, section 18.2)
+ws2_32.dll!getpeername                         # socket2 and the Rust standard library: the remote address of a connection. The engine checks it against its address rules a second time and writes it into its connection log
+ws2_32.dll!getsockname                         # socket2 and the Rust standard library: the local address of a socket, which hyper-util keeps with a connection
+ws2_32.dll!getsockopt                          # socket2, mio and the Rust standard library: read whether a connection attempt failed, and socket options
+ws2_32.dll!ioctlsocket                         # mio and socket2: switch a socket to non-blocking mode for the runtime's event loop
+ws2_32.dll!recv                                # mio and the Rust standard library: read from a connected socket
+ws2_32.dll!send                                # mio and the Rust standard library: write to a connected socket
+ws2_32.dll!setsockopt                          # socket2 and mio: socket options such as TCP_NODELAY, which the session switches on
+ws2_32.dll!shutdown                            # mio and the Rust standard library: end a connection in an orderly way
+
+[certificates]
+crypt32.dll!CertAddEncodedCertificateToStore   # system verifier, never called: see CertGetCertificateChain. It would add to a store in memory, not to a store of the system
+crypt32.dll!CertCloseStore                     # schannel and the system verifier: close a store
+crypt32.dll!CertCreateCertificateChainEngine   # system verifier, never called: see CertGetCertificateChain
+crypt32.dll!CertDuplicateCertificateContext    # schannel: holds on to a certificate while the store is gone through
+crypt32.dll!CertEnumCertificatesInStore        # schannel, for rustls-native-certs: goes through the certificates of that store
+crypt32.dll!CertFreeCertificateChain           # system verifier, never called: see CertGetCertificateChain
+crypt32.dll!CertFreeCertificateChainEngine     # system verifier, never called: see CertGetCertificateChain
+crypt32.dll!CertFreeCertificateContext         # schannel and the system verifier: release a certificate
+crypt32.dll!CertGetCertificateChain            # NEVER CALLED. rustls-platform-verifier: Windows' own certificate verifier, which may fetch issuer certificates and revocation data over the network. reqwest links it for clients that are given no TLS set-up (reqwest, client.rs); the session always gives its own (network-manager, trust.rs and session.rs), so that branch does not run. The test `checking_a_certificate_contacts_nobody` shows that nothing is contacted while a certificate is checked, accepted or refused. The other entries marked `system verifier` belong to the same unused code
+crypt32.dll!CertGetEnhancedKeyUsage            # schannel, for rustls-native-certs: keeps only authorities that Windows trusts for identifying servers
+crypt32.dll!CertOpenStore                      # schannel, for rustls-native-certs: opens the current user's store of trusted root authorities, to read it (docs/roadmap.md, D19). The store is never written. Also used by the system verifier described under CertGetCertificateChain, for a store in memory
+crypt32.dll!CertSetCertificateContextProperty  # system verifier, never called: see CertGetCertificateChain
+crypt32.dll!CertVerifyCertificateChainPolicy   # system verifier, never called: see CertGetCertificateChain
+crypt32.dll!CertVerifyTimeValidity             # schannel, for rustls-native-certs: leaves out authorities whose certificate has expired. Compares dates; contacts nobody
+
+[process]
+
+[dynamic]
+kernel32.dll!GetProcAddress                    # Rust standard library: looks up optional Windows functions by name. A plain Rust program imports it
+kernel32.dll!LoadLibraryA                      # Rust standard library: loads dbghelp.dll to print a backtrace after a panic. A plain Rust program imports it

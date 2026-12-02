@@ -4,7 +4,8 @@
 //! program. This task reads the libraries and functions a built program imports from the operating
 //! system and compares them with a recorded, reviewed baseline. A new library, a new networking
 //! function, a new way of starting programs or of loading code at run time fails the check until a
-//! person has looked at it and updated the baseline.
+//! person has looked at it and updated the baseline. The system's own HTTP stacks are refused
+//! outright: no baseline can record them.
 //!
 //! What this cannot see: functions reached at run time through `LoadLibrary`/`dlopen`, COM or
 //! WinRT activation. Imports that make that possible are recorded under `[dynamic]`, and the
@@ -22,15 +23,18 @@ use crate::report::{Check, Report};
 const BASELINE_FOLDER: &str = "xtask/baselines/imports";
 
 const USAGE: &str = "\
-usage: cargo xtask audit-binary <program> [--record]
+usage: cargo xtask audit-binary <program> [--record | --list]
 
 programs:
   engine-tests   the engine-side crates linked into one program: the integration tests of
                  service-host (ipc-protocol, platform-services, storage, service-host)
   desktop        the desktop program as last built with `pnpm build`. It is not rebuilt here
+  engine         dlm-engine, the harness of the download engine, built here in release mode
+                 without its optional features
 
 --record writes the baseline from what the program imports now. Review the result, give every
-entry under [network], [process] and [dynamic] its reason, and commit it.";
+entry under [network], [certificates], [process] and [dynamic] its reason, and commit it.
+--list prints every function the program imports, library by library, for that review.";
 
 /// What a program imports, grouped the way the baseline records it.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -39,6 +43,8 @@ struct Imports {
     libraries: BTreeSet<String>,
     /// Operating-system networking functions.
     network: BTreeSet<String>,
+    /// Functions of the system's certificate libraries: its stores and its own verifier.
+    certificates: BTreeSet<String>,
     /// Functions that start another program.
     process: BTreeSet<String>,
     /// Functions that load code or system components at run time.
@@ -46,10 +52,11 @@ struct Imports {
 }
 
 impl Imports {
-    fn sections(&self) -> [(&'static str, &BTreeSet<String>); 4] {
+    fn sections(&self) -> [(&'static str, &BTreeSet<String>); 5] {
         [
             ("libraries", &self.libraries),
             ("network", &self.network),
+            ("certificates", &self.certificates),
             ("process", &self.process),
             ("dynamic", &self.dynamic),
         ]
@@ -58,10 +65,12 @@ impl Imports {
 
 pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
     let mut record = false;
+    let mut list = false;
     let mut program = None;
     for argument in arguments {
         match argument.as_str() {
             "--record" => record = true,
+            "--list" => list = true,
             name if program.is_none() && !name.starts_with('-') => program = Some(name),
             _ => return Err(USAGE.to_owned()),
         }
@@ -69,11 +78,29 @@ pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
     let (name, path) = match program {
         Some("engine-tests") => ("engine-tests", build_engine_tests(repository)?),
         Some("desktop") => ("desktop", built_desktop_program(repository)?),
+        Some("engine") => ("engine", build_engine_program(repository)?),
         _ => return Err(USAGE.to_owned()),
     };
     println!("program: {}", describe_file(&path));
+    if list {
+        for (library, functions) in every_import(&path)? {
+            println!("{library}");
+            for function in functions {
+                println!("    {function}");
+            }
+        }
+        return Ok(());
+    }
 
     let imports = read_imports(&path)?;
+    // What no program of this project may be linked against is checked first, and also when a
+    // baseline is being recorded: it cannot be reviewed away.
+    let refused = refused_libraries(&imports);
+    if record && !refused.passed() {
+        let mut report = Report::new();
+        report.add(refused);
+        return report.finish(&format!("audit of {name}"));
+    }
     let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
     let baseline_relative = format!("{BASELINE_FOLDER}/{name}.{platform}.txt");
     let baseline_path = repository.join(&baseline_relative);
@@ -99,6 +126,7 @@ pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
     }
     let baseline = listfile::read(&baseline_path)?;
     let mut report = Report::new();
+    report.add(refused);
     report.add(compare(&imports, &baseline, &baseline_relative));
     report.finish(&format!("audit of {name} ({platform})"))
 }
@@ -134,6 +162,42 @@ fn build_engine_tests(repository: &Path) -> Result<PathBuf, String> {
     Err("cargo did not report the test program of service-host".to_owned())
 }
 
+/// Builds the harness as a product build would be made: release mode, no optional features.
+fn build_engine_program(repository: &Path) -> Result<PathBuf, String> {
+    let output = process::run_checked(
+        "cargo",
+        &[
+            "build",
+            "--locked",
+            "--release",
+            "--package",
+            "dlm-engine",
+            "--message-format",
+            "json",
+        ],
+        repository,
+    )?;
+    for line in output.lines() {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        if record["reason"] == "compiler-artifact"
+            && record["target"]["name"] == "dlm-engine"
+            && let Some(executable) = record["executable"].as_str()
+        {
+            // A program built with the feature for measurements is not what is audited here.
+            let features = record["features"].as_array().cloned().unwrap_or_default();
+            if !features.is_empty() {
+                return Err(format!(
+                    "cargo built dlm-engine with features {features:?}; the audit is of the plain build"
+                ));
+            }
+            return Ok(PathBuf::from(executable));
+        }
+    }
+    Err("cargo did not report the program dlm-engine".to_owned())
+}
+
 /// The desktop program as the last release build left it. Building it takes minutes and needs the
 /// JavaScript tools, so that is left to `pnpm build`.
 fn built_desktop_program(repository: &Path) -> Result<PathBuf, String> {
@@ -162,6 +226,27 @@ fn describe_file(path: &Path) -> String {
             |elapsed| format!("{} min ago", elapsed.as_secs() / 60),
         );
     format!("{} ({size} bytes, built {age})", path.display())
+}
+
+/// Every function a program imports, by library: what a person reads when reviewing a baseline.
+fn every_import(path: &Path) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+    let data = std::fs::read(path).map_err(|error| format!("could not read {}: {error}", path.display()))?;
+    let describe = |error: object::Error| format!("could not parse {}: {error}", path.display());
+    let file = object::File::parse(data.as_slice()).map_err(describe)?;
+    let format = file.format();
+    let mut by_library: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for import in file.imports().map_err(describe)? {
+        let import = import.map_err(describe)?;
+        let symbol = match import.name() {
+            NameOrOrdinal::Name(name) => symbol_name(format, name),
+            NameOrOrdinal::Ordinal(ordinal) => format!("#{ordinal}"),
+        };
+        by_library
+            .entry(library_name(format, import.library()))
+            .or_default()
+            .insert(symbol);
+    }
+    Ok(by_library)
 }
 
 fn read_imports(path: &Path) -> Result<Imports, String> {
@@ -195,6 +280,8 @@ fn read_imports(path: &Path) -> Result<Imports, String> {
         };
         if is_network_library(&library) || NETWORK_FUNCTIONS.contains(&symbol.as_str()) {
             imports.network.insert(entry);
+        } else if is_certificate_library(&library) || is_certificate_function(&symbol) {
+            imports.certificates.insert(entry);
         } else if PROCESS_FUNCTIONS.contains(&symbol.as_str()) {
             imports.process.insert(entry);
         } else if DYNAMIC_FUNCTIONS.contains(&symbol.as_str()) {
@@ -257,7 +344,56 @@ const NETWORK_LIBRARIES: &[&str] = &[
     "secur32.dll",
     "sspicli.dll",
     "schannel.dll",
+    // Windows: fetches certificates and revocation lists over the network
+    "cryptnet.dll",
 ];
+
+/// The system's own HTTP stacks, and the library with which Windows fetches certificates and
+/// revocation lists. A connection made through one of them would pass by the engine's address
+/// rules and its connection log, so no program of this project may be linked against one, and no
+/// baseline can record one.
+const REFUSED_LIBRARIES: &[&str] = &[
+    "winhttp.dll",
+    "wininet.dll",
+    "urlmon.dll",
+    "httpapi.dll",
+    "webservices.dll",
+    "websocket.dll",
+    "msquic.dll",
+    "cryptnet.dll",
+];
+
+/// Parts of library names that mark the same kind of library on Linux and macOS.
+const REFUSED_LIBRARY_PARTS: &[&str] = &["libcurl", "libsoup", "CFNetwork.framework"];
+
+fn refused_libraries(imports: &Imports) -> Check {
+    let mut check = Check::new("the system's own HTTP stacks are not linked");
+    for library in &imports.libraries {
+        if REFUSED_LIBRARIES.contains(&library.as_str())
+            || REFUSED_LIBRARY_PARTS.iter().any(|part| library.contains(part))
+        {
+            check.problem(format!(
+                "{library} is linked: a connection made through it would pass by the address rules and the connection log"
+            ));
+        }
+    }
+    check.note(format!("{} libraries looked at", imports.libraries.len()));
+    check
+}
+
+/// System libraries that hold certificate stores and the system's own certificate verifier.
+const CERTIFICATE_LIBRARIES: &[&str] = &["crypt32.dll", "wintrust.dll", "cryptui.dll"];
+
+fn is_certificate_library(name: &str) -> bool {
+    CERTIFICATE_LIBRARIES.contains(&name) || name.contains("Security.framework")
+}
+
+/// The certificate functions of macOS, which come from a framework that holds much else.
+fn is_certificate_function(symbol: &str) -> bool {
+    ["SecTrust", "SecCertificate", "SecPolicy", "SecKeychain"]
+        .iter()
+        .any(|prefix| symbol.starts_with(prefix))
+}
 
 /// Parts of library names that mark a networking library on Linux and macOS.
 const NETWORK_LIBRARY_PARTS: &[&str] = &[
@@ -427,12 +563,13 @@ fn render_baseline(program: &str, platform: &str, imports: &Imports, previous: &
         "What `{program}` imports from the operating system on {platform}.\n\
          Recorded with `cargo xtask audit-binary {program} --record` and reviewed by a person.\n\
          \n\
-         [libraries]  every library the program is linked against\n\
-         [network]    operating-system networking functions\n\
-         [process]    functions that start another program\n\
-         [dynamic]    functions that load code or system components at run time\n\
+         [libraries]     every library the program is linked against\n\
+         [network]       operating-system networking functions\n\
+         [certificates]  functions of the system's certificate stores and of its own verifier\n\
+         [process]       functions that start another program\n\
+         [dynamic]       functions that load code or system components at run time\n\
          \n\
-         Every entry in the last three sections carries the reason it is present. A difference\n\
+         Every entry in the last four sections carries the reason it is present. A difference\n\
          between this file and a built program fails `cargo xtask audit-binary {program}`."
     );
     listfile::render(&header, &sections)
@@ -471,6 +608,7 @@ mod tests {
         let imports = Imports {
             libraries: set(&["kernel32.dll", "ws2_32.dll"]),
             network: set(&["ws2_32.dll!#115", "ws2_32.dll!connect"]),
+            certificates: set(&["crypt32.dll!CertOpenStore"]),
             process: BTreeSet::new(),
             dynamic: set(&["kernel32.dll!GetProcAddress"]),
         };
@@ -478,7 +616,7 @@ mod tests {
         let unexplained = listfile::parse(&first).unwrap();
         // Freshly recorded entries have no reason yet, and the comparison says so.
         let check = compare(&imports, &unexplained, "baseline.txt");
-        assert_eq!(check.problems().len(), 3, "{:?}", check.problems());
+        assert_eq!(check.problems().len(), 4, "{:?}", check.problems());
 
         let explained: Vec<Entry> = unexplained
             .into_iter()
@@ -494,6 +632,44 @@ mod tests {
         // Recording again keeps the reasons.
         let second = render_baseline("example", "windows-x86_64", &imports, &explained);
         assert!(compare(&imports, &listfile::parse(&second).unwrap(), "baseline.txt").passed());
+    }
+
+    #[test]
+    fn the_systems_http_stacks_cannot_be_recorded_away() {
+        for library in [
+            "winhttp.dll",
+            "wininet.dll",
+            "cryptnet.dll",
+            "libcurl.so.4",
+            "urlmon.dll",
+        ] {
+            let imports = Imports {
+                libraries: set(&["kernel32.dll", library]),
+                ..Imports::default()
+            };
+            let check = refused_libraries(&imports);
+            assert_eq!(check.problems().len(), 1, "{library}");
+            assert!(check.problems()[0].contains(library), "{:?}", check.problems());
+        }
+        // Sockets, and the library that holds the certificate stores, are a matter for the baseline.
+        let imports = Imports {
+            libraries: set(&["kernel32.dll", "ws2_32.dll", "crypt32.dll"]),
+            ..Imports::default()
+        };
+        assert!(refused_libraries(&imports).passed());
+    }
+
+    #[test]
+    fn certificate_functions_have_a_section_of_their_own() {
+        assert!(is_certificate_library("crypt32.dll"));
+        assert!(!is_certificate_library("kernel32.dll"));
+        assert!(is_certificate_library(
+            "/System/Library/Frameworks/Security.framework/Versions/A/Security"
+        ));
+        assert!(is_certificate_function("SecTrustEvaluateWithError"));
+        assert!(!is_certificate_function("SecRandomCopyBytes"));
+        // The library that fetches over the network is a networking library, and a refused one.
+        assert!(is_network_library("cryptnet.dll"));
     }
 
     #[test]

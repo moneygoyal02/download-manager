@@ -7,6 +7,8 @@ allow-unwrap-in-tests = true
 # an exception say so with an `allow` attribute, and `cargo xtask check-architecture` compares those
 # attributes with a short list (xtask/src/sources.rs): the resolver in `network-manager`, the
 # loopback sockets of the test server, and the development tool `xtask`, which starts cargo.
+# `cargo xtask check-architecture` also writes one deliberate violation of each entry below and
+# requires that the linter refuses it (xtask/src/selftest.rs).
 #
 # `allow-invalid` is set where a path only exists in crates that depend on the library in question.
 disallowed-types = [
@@ -42,4 +44,13 @@ disallowed-methods = [
     { path = "reqwest::RequestBuilder::json", reason = "requests have no body: the engine only downloads", allow-invalid = true },
     { path = "reqwest::RequestBuilder::multipart", reason = "requests have no body: the engine only downloads", allow-invalid = true },
     { path = "reqwest::RequestBuilder::from_parts", reason = "requests are built by Client::get and Client::head only", allow-invalid = true },
+    # A server's certificate is always checked, by rustls itself and against the lists of
+    # docs/roadmap.md, D19. Nothing can switch the check off or put another one in its place
+    # (docs/security.md, section 3).
+    { path = "reqwest::ClientBuilder::tls_danger_accept_invalid_certs", reason = "certificates are always checked: there is no bypass", allow-invalid = true },
+    { path = "reqwest::ClientBuilder::danger_accept_invalid_certs", reason = "certificates are always checked: there is no bypass", allow-invalid = true },
+    { path = "reqwest::ClientBuilder::tls_danger_accept_invalid_hostnames", reason = "a certificate must be valid for the host: there is no bypass", allow-invalid = true },
+    { path = "reqwest::ClientBuilder::danger_accept_invalid_hostnames", reason = "a certificate must be valid for the host: there is no bypass", allow-invalid = true },
+    { path = "rustls::ConfigBuilder::dangerous", reason = "the certificate verifier is rustls' own and is not replaced", allow-invalid = true },
+    { path = "rustls::ClientConfig::dangerous", reason = "the certificate verifier is rustls' own and is not replaced", allow-invalid = true },
 ]

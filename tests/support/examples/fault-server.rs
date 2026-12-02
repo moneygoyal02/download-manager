@@ -178,7 +178,17 @@ fn drain(words: &[String]) -> Result<(), String> {
         .send(format!("GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n").as_bytes())
         .map_err(failed)?;
     let head = client.read_head().map_err(failed)?;
-    let bytes = client.discard(u64::MAX).map_err(failed)?;
+    // The server keeps the connection open after the body, so the body is read to the length
+    // its head declares and no further.
+    let length = head
+        .lines()
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length")
+                .then(|| value.trim().parse::<u64>().ok())?
+        })
+        .ok_or("the server did not say how long the file is")?;
+    let bytes = client.discard(length).map_err(failed)?;
     let seconds = started.elapsed().as_secs_f64();
     say(&format!(
         "{{\"status\":\"{}\",\"bytes\":{bytes},\"seconds\":{seconds:.6}}}",

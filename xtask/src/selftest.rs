@@ -146,12 +146,54 @@ const NETWORK_PROBES: &[Probe] = &[
         what: "sending a request that was built outside the two permitted calls",
         source: "pub async fn probe(client: &reqwest::Client, request: reqwest::Request) {\n    let _ = client.execute(request).await;\n}\n",
     },
+    Probe {
+        file: "skip_certificate_check",
+        lint: "clippy::disallowed_methods",
+        what: "switching the certificate check off",
+        source: "pub fn probe(builder: reqwest::ClientBuilder) {\n    let _ = builder.tls_danger_accept_invalid_certs(true);\n}\n",
+    },
+    Probe {
+        file: "skip_certificate_check_old_name",
+        lint: "clippy::disallowed_methods",
+        what: "switching the certificate check off under the method's older name",
+        source: "pub fn probe(builder: reqwest::ClientBuilder) {\n    let _ = builder.danger_accept_invalid_certs(true);\n}\n",
+    },
+    Probe {
+        file: "skip_host_name_check",
+        lint: "clippy::disallowed_methods",
+        what: "accepting a certificate that is not valid for the host",
+        source: "pub fn probe(builder: reqwest::ClientBuilder) {\n    let _ = builder.tls_danger_accept_invalid_hostnames(true);\n}\n",
+    },
+    Probe {
+        file: "skip_host_name_check_old_name",
+        lint: "clippy::disallowed_methods",
+        what: "accepting a certificate that is not valid for the host under the method's older name",
+        source: "pub fn probe(builder: reqwest::ClientBuilder) {\n    let _ = builder.danger_accept_invalid_hostnames(true);\n}\n",
+    },
+    Probe {
+        file: "replace_certificate_verifier",
+        lint: "clippy::disallowed_methods",
+        what: "putting another certificate verifier in place while the TLS set-up is built",
+        source: "pub fn probe(builder: rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>) {\n    let _ = builder.dangerous();\n}\n",
+    },
+    Probe {
+        file: "replace_certificate_verifier_later",
+        lint: "clippy::disallowed_methods",
+        what: "putting another certificate verifier into a finished TLS set-up",
+        source: "pub fn probe(configuration: &mut rustls::ClientConfig) {\n    let _ = configuration.dangerous();\n}\n",
+    },
 ];
 
 /// The libraries the network probes are written against. Their versions come from the lockfile.
 const NETWORK_PROBE_LIBRARIES: &[(&str, &str)] = &[
     ("tokio", "default-features = false, features = [\"net\"]"),
-    ("reqwest", "default-features = false"),
+    // With the TLS feature this repository uses: the switches that turn certificate checks off
+    // exist only with it.
+    (
+        "reqwest",
+        "default-features = false, features = [\"rustls-no-provider\"]",
+    ),
+    ("rustls", "default-features = false, features = [\"std\"]"),
 ];
 
 /// A crate that tries to switch the `unsafe` restriction off for itself. The compiler must refuse

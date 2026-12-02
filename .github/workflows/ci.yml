@@ -53,6 +53,9 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
           cargo test --package dlm-desktop --features tauri/custom-protocol
+          # The harness has one optional feature, for measurements over TLS. Its code is checked too.
+          cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
+          cargo test --package dlm-engine --features measurement
       - name: Project rules
         shell: pwsh
         run: |
@@ -61,6 +64,13 @@ jobs:
           cargo xtask licenses
           cargo xtask audit-binary engine-tests
           cargo xtask audit-binary desktop
+          cargo xtask audit-binary engine
+      - name: Harness against the test server
+        shell: powershell
+        run: scripts\engine-harness-test.ps1 -Profile release
+      - name: Sockets of the running harness
+        shell: powershell
+        run: scripts\engine-network.ps1 -Profile release
       - name: Smoke test
         shell: powershell
         run: scripts\smoke-test.ps1
@@ -101,6 +111,9 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
           cargo test --package dlm-desktop --features tauri/custom-protocol
+          # The harness has one optional feature, for measurements over TLS. Its code is checked too.
+          cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
+          cargo test --package dlm-engine --features measurement
       # The audits fail here until a baseline has been recorded on this system and reviewed.
       - name: Project rules
         run: |
@@ -109,6 +122,16 @@ jobs:
           cargo xtask licenses
           cargo xtask audit-binary engine-tests
           cargo xtask audit-binary desktop
+          cargo xtask audit-binary engine
+      # The engine's tests talk to servers on the loopback interface and to nothing else. Here they
+      # run once more in a network namespace that has only that interface: no route to the outside
+      # exists, so a test that tried to leave the machine would fail instead of passing unnoticed.
+      # Written before the first run of this workflow; not yet tried.
+      - name: Engine tests without a route to the outside
+        run: |
+          packages="--package network-manager --package segment-manager --package download-engine --package dlm-engine"
+          cargo test --locked $packages --no-run
+          sudo unshare --net -- sh -c "ip link set lo up && exec sudo -u '$USER' env PATH='$PATH' HOME='$HOME' cargo test --locked --offline $packages"
 
   macos:
     # Fewer runs: this runner is the expensive one.
@@ -139,6 +162,9 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
           cargo test --package dlm-desktop --features tauri/custom-protocol
+          # The harness has one optional feature, for measurements over TLS. Its code is checked too.
+          cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
+          cargo test --package dlm-engine --features measurement
       # The audits fail here until a baseline has been recorded on this system and reviewed.
       - name: Project rules
         run: |
@@ -147,3 +173,13 @@ jobs:
           cargo xtask licenses
           cargo xtask audit-binary engine-tests
           cargo xtask audit-binary desktop
+          cargo xtask audit-binary engine
+      # The same idea as on Linux, with the system's sandbox: the tests may use the loopback
+      # interface and local sockets of the system, and no other network. Written before the first
+      # run of this workflow; not yet tried.
+      - name: Engine tests in a sandbox without the network
+        run: |
+          packages="--package network-manager --package segment-manager --package download-engine --package dlm-engine"
+          cargo test --locked $packages --no-run
+          sandbox-exec -p '(version 1) (allow default) (deny network*) (allow network* (local ip "localhost:*")) (allow network* (remote ip "localhost:*")) (allow network* (remote unix-socket))' \
+            cargo test --locked --offline $packages

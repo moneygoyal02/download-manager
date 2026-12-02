@@ -185,3 +185,72 @@ function Get-Sha256 {
     param([Parameter(Mandatory)][string]$Path)
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
 }
+
+# --- What Windows counted for a process ------------------------------------------------------------
+#
+# Peak memory and the bytes a process wrote are kept by Windows for as long as a handle to the
+# process is open, also after it has ended. .NET's Process class does not read them then, so two
+# functions of kernel32 are called directly. They are declared in memory: nothing is compiled to a
+# file, and nothing is written to the system's temporary folder.
+
+$script:NativeCounters = $null
+
+function Get-NativeCounterFunctions {
+    if ($null -ne $script:NativeCounters) {
+        return $script:NativeCounters
+    }
+    if ([IntPtr]::Size -ne 8) {
+        throw "The counters are read with the layout of a 64-bit process; run this in 64-bit PowerShell."
+    }
+    $name = New-Object System.Reflection.AssemblyName "EngineProcessCounters"
+    $assembly = [System.Reflection.Emit.AssemblyBuilder]::DefineDynamicAssembly(
+        $name, [System.Reflection.Emit.AssemblyBuilderAccess]::Run)
+    $module = $assembly.DefineDynamicModule("EngineProcessCounters")
+    $type = $module.DefineType("EngineProcessCounters.Native", "Public,Class,Abstract,Sealed")
+    $attributes = [System.Reflection.MethodAttributes]"Public,Static,PinvokeImpl,HideBySig"
+    $declare = {
+        param($Function, [Type[]]$Parameters)
+        $method = $type.DefinePInvokeMethod(
+            $Function, "kernel32.dll", $attributes, [System.Reflection.CallingConventions]::Standard,
+            [bool], $Parameters,
+            [System.Runtime.InteropServices.CallingConvention]::Winapi,
+            [System.Runtime.InteropServices.CharSet]::Auto)
+        $method.SetImplementationFlags(
+            $method.GetMethodImplementationFlags() -bor [System.Reflection.MethodImplAttributes]::PreserveSig)
+    }
+    # BOOL K32GetProcessMemoryInfo(HANDLE, PROCESS_MEMORY_COUNTERS_EX*, DWORD)
+    & $declare "K32GetProcessMemoryInfo" @([IntPtr], [byte[]], [uint32])
+    # BOOL GetProcessIoCounters(HANDLE, IO_COUNTERS*)
+    & $declare "GetProcessIoCounters" @([IntPtr], [byte[]])
+    $script:NativeCounters = $type.CreateType()
+    return $script:NativeCounters
+}
+
+# What Windows counted for a process that this script started: processor time, peak memory, and
+# the bytes it read and wrote. Works while the process runs and after it has ended.
+function Get-ProcessCounters {
+    param([Parameter(Mandatory)][System.Diagnostics.Process]$Process)
+    $native = Get-NativeCounterFunctions
+    $handle = $Process.Handle
+
+    # PROCESS_MEMORY_COUNTERS_EX in a 64-bit process: 80 bytes, the sizes at fixed offsets.
+    $memory = New-Object byte[] 80
+    if (-not $native::K32GetProcessMemoryInfo($handle, $memory, 80)) {
+        throw "The memory counters of process $($Process.Id) could not be read."
+    }
+    # IO_COUNTERS: six 64-bit numbers.
+    $io = New-Object byte[] 48
+    if (-not $native::GetProcessIoCounters($handle, $io)) {
+        throw "The input and output counters of process $($Process.Id) could not be read."
+    }
+    return [pscustomobject]@{
+        UserSeconds       = $Process.UserProcessorTime.TotalSeconds
+        KernelSeconds     = $Process.PrivilegedProcessorTime.TotalSeconds
+        PeakWorkingSet    = [BitConverter]::ToUInt64($memory, 8)
+        # The most memory the process had committed for itself at any moment: its peak private bytes.
+        PeakPrivateBytes  = [BitConverter]::ToUInt64($memory, 64)
+        WriteOperations   = [BitConverter]::ToUInt64($io, 8)
+        BytesRead         = [BitConverter]::ToUInt64($io, 24)
+        BytesWritten      = [BitConverter]::ToUInt64($io, 32)
+    }
+}
