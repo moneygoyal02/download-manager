@@ -148,7 +148,7 @@ The project owner's privacy requirements are binding. They are listed with their
 - **Logs** are local, size-capped and rotated. URLs are logged without query strings or credentials. A diagnostics export produces a local file the user may choose to share; nothing is sent automatically.
 - **The extension** makes no network requests of its own and talks only to the local bridge. It does not observe browsing unless the user enables media detection, and then only for the active tab, in memory.
 - **The page** inside the WebView cannot contact any remote address. On Windows this is proved in the real WebView by the isolation self-test: twenty kinds of attempt, nothing reaches the listeners, and the WebView's own network log shows no lookup, no connection attempt and nothing sent.
-- **The system WebView runtime** is not the application's code, and not everything it does can be controlled. Measured in Phase 3 on Windows: Microsoft's WebView2 runtime keeps a connection of its own to a Microsoft server while the window is open. It ends when the window closes. The application's own process makes no connection. The measurements and the open decision are in `reports/phase-3.md`.
+- **The system WebView runtime** is not the application's code, and not everything it does can be controlled. Measured in Phase 3 on Windows: Microsoft's WebView2 runtime keeps a connection of its own to a Microsoft server while the window is open. It ends when the window closes. The application's own process makes no connection. The measurements are in `reports/phase-3.md`; the owner's decision is D18 in `roadmap.md`: accepted and disclosed now, with operating-system isolation of the interface process to be investigated at Phase 7.
 
 ## 13. Out of scope
 

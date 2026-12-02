@@ -19,18 +19,18 @@ The application keeps two different things, in two different places.
 
 There is no account, no sign-in and no project server. Downloads go straight from their source to your computer. The application contains no telemetry, analytics or crash-upload component.
 
-One thing on screen is not the application's own code. The window is drawn by the operating system's WebView. The application starts it without a route to the network and tests that the page inside cannot reach anything. On Windows, however, Microsoft's WebView2 runtime keeps a connection of its own to a Microsoft server while the window is open, and no setting was found that stops it. It ends when the window is closed; the application's own process makes no connection at all. The measurements are in [docs/reports/phase-3.md](docs/reports/phase-3.md).
+One thing on screen is not the application's own code. The window is drawn by the operating system's WebView. The application starts it without a route to the network and tests that the page inside cannot reach anything. On Windows, however, Microsoft's WebView2 runtime keeps a connection of its own to a Microsoft server while the window is open, and no setting was found that stops it. It ends when the window is closed; the application's own process makes no connection at all. The measurements are in [docs/reports/phase-3.md](docs/reports/phase-3.md). Whether the interface can be run without any network access at the level of the operating system is to be investigated when the engine becomes a process of its own (Phase 7).
 
 ## Status
 
-**Phase 3 (foundation and shell skeleton) is built and awaits the owner's review.** Phases 1 and 2 were approved on 2026-12-01. What exists is the foundation the engine will plug into, and a window around it: the message protocol, per-user paths, the SQLite settings store, the command router, a desktop shell with a tray icon, and an interface that offers two settings and a diagnostics panel. **There is no download engine yet: the program cannot download anything.** What was built, every test result, the measurements and the open points are in [docs/reports/phase-3.md](docs/reports/phase-3.md).
+**Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phase 4A, the first part of the download engine, is planned in [docs/phase-4a-plan.md](docs/phase-4a-plan.md) and waits for the owner's approval.** Phases 1 and 2 were approved on 2026-12-01. What exists is the foundation the engine will plug into, and a window around it: the message protocol, per-user paths, the SQLite settings store, the command router, a desktop shell with a tray icon, and an interface that offers two settings and a diagnostics panel. **There is no download engine yet: the program cannot download anything.** What was built, every test result, the measurements and the owner's review are in [docs/reports/phase-3.md](docs/reports/phase-3.md).
 
 | Item | State |
 |---|---|
 | Name, identifier, publisher | Placeholders until the owner confirms branding |
 | Licence | Not decided. This repository grants no licence |
 | Repository | Local only for now. Not published |
-| Windows | Builds, starts and passes its tests on the development machine, including the smoke test and the page isolation self-test in the real WebView. CI has not run |
+| Windows | Builds, starts and passes its tests on the development machine, including the smoke test and the page isolation self-test in the real WebView. The owner confirmed the visual checks. CI has not run |
 | macOS, Linux | Not built and not run. The page is not yet cut off from the network there. Counted as supported only after builds and tests have passed on each |
 
 ## Working on it
@@ -64,7 +64,8 @@ On Windows, four scripts work on the built program. None needs elevation; the fi
 | Document | Contents |
 |---|---|
 | [docs/roadmap.md](docs/roadmap.md) | Environment inspection, decision record, implementation order, phases with exit criteria, Definition of Done tracker |
-| [docs/phase-3-plan.md](docs/phase-3-plan.md) | The current phase as planned: owner conditions, installations, work breakdown, dependencies, tests, exit criteria, measurements, privacy checks, commitments, and what happened along the way |
+| [docs/phase-4a-plan.md](docs/phase-4a-plan.md) | The next phase as planned, waiting for approval: scope, the decisions needed, dependencies and licences, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
+| [docs/phase-3-plan.md](docs/phase-3-plan.md) | Phase 3 as planned: owner conditions, installations, work breakdown, dependencies, tests, exit criteria, measurements, privacy checks, commitments, and what happened along the way |
 | [docs/reports/phase-3.md](docs/reports/phase-3.md) | The Phase 3 report: what was built, tests and results, measurements, known issues, remaining tasks |
 | [docs/feature-spec.md](docs/feature-spec.md) | Feature inventory, expected behaviour, challenges, platform differences, stated limits |
 | [docs/architecture.md](docs/architecture.md) | Processes and lifecycle, crates, interface, browser integration, media, platform services, testing, decisions, privacy requirements and how they are enforced |

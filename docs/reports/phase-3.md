@@ -4,7 +4,7 @@
 |---|---|
 | Phase | 3, as planned in `phase-3-plan.md` |
 | Date | 2026-12-02 |
-| State | Built and tested on Windows. Awaits the owner's review |
+| State | **Closed on 2026-12-02.** Built and tested on Windows; the owner confirmed the visual checks and made the decision of section 7.1 (section 9) |
 | Commits | `bc194d4` to `50b9f31` on `main`, and the commit that adds this report. Local only; nothing is pushed |
 | Verified on | Windows 11, this development machine. Linux and macOS: not built, not run. CI: not run |
 
@@ -422,3 +422,15 @@ Everything this report cites is in `docs/reports/data/phase-3/`.
 | `isolation-5-control-protections-overridden.txt` | The control on the final build: the test fails when two protections are switched off from outside |
 | `smoke-test.txt` | The smoke test of the final build |
 | `third-party-packages.md` | Every third-party package with its licence and role |
+
+## 9. The owner's review (2026-12-02)
+
+Sections 1 to 8 are the report as it was delivered. This section records what the owner answered.
+
+| Item | Answer | What follows |
+|---|---|---|
+| The three visual checks (section 8.1) | "Working fine" | The last exit criterion of the phase is met. Phase 3 is complete on Windows |
+| The WebView2 runtime's own connection (section 7.1) | Option A now, and option B investigated at Phase 7 | Recorded as decision D18 in `roadmap.md`. The README keeps its plain statement. The investigation is part of Phase 7's scope: whether the interface process, WebView included, can run in a Windows AppContainer without network capability |
+| Whether to be asked before fixing a failed privacy check (Summary) | Not answered | I follow stop condition 7 as it is written: when a privacy check fails, I stop and ask before continuing |
+
+Next is Phase 4A. Its plan is `phase-4a-plan.md`, and no engine code is written until the owner has approved it.

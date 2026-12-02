@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | Phases 1 and 2 approved on 2026-12-01. Phase 3 is built and tested on Windows and awaits the owner's review: the report is `reports/phase-3.md`. Two things are with the owner: the visual checklist, and a decision about a connection that Microsoft's WebView2 runtime makes on its own account (section 2.1) |
-| Revision | 5 (2026-12-02); history in section 9 |
+| Status | Phases 1 and 2 approved on 2026-12-01. Phase 3 closed on 2026-12-02, verified on Windows only (`reports/phase-3.md`). Phase 4A is planned in `phase-4a-plan.md` and waits for the owner's approval; no engine code is written before that |
+| Revision | 6 (2026-12-02); history in section 9 |
 
 ## 1. Repository and environment inspection
 
@@ -54,12 +54,13 @@ Decisions made by the project owner on 2026-12-01, in two reviews.
 | D15 | Reporting | **Rule** | Actual test results and measurements only. No claim of platform support or performance that has not been tested. The eight-point report follows every phase |
 | D16 | Third-party licences that are not permissive | **Decided 2026-12-01** | MPL-2.0 is accepted for third-party packages that are used unmodified, and the notices file names the source of each. CC-BY-4.0 is accepted for data packages used only by development tools. No third-party file is changed or copied into the repository without a new decision; the licence check refuses any package that is not the registry's own copy. Everything else outside the list still comes to the owner. Background in `phase-3-plan.md` §11.4 |
 | D17 | Library for interface component tests | **Decided 2026-12-01** | jsdom 29.1.1, the newest release that runs on the installed Node.js 22.14.0. Test-only. To be revisited when Node.js is next updated |
+| D18 | The system WebView's own connection on Windows | **Decided 2026-12-02** | Measured in Phase 3: while the window is open, Microsoft's WebView2 runtime holds a connection to a Microsoft server, made outside the WebView's network code; nothing tried stops it (`reports/phase-3.md` §5.3, §7.1). Decision: accept it and state it plainly (the README does), and at Phase 7 investigate running the interface process, WebView included, in a Windows AppContainer without network capability. The result of that investigation is reported before anything depends on it |
 
 ### 2.1 Still open
 
 | Item | Must be settled by | Reason |
 |---|---|---|
-| The system WebView's own connection on Windows | Before Phase 5B, when the window starts to show download data | Measured in Phase 3: while the window is open, Microsoft's WebView2 runtime holds a connection to a Microsoft server, made outside the WebView's network code. Nothing tried stops it. The options are in `reports/phase-3.md` §7.1: accept and disclose; examine running the interface process without network access at operating-system level once the engine is a process of its own (Phase 7); or a different interface technology on Windows |
+| Which certificate authorities the engine trusts, and with it the licence of the built-in list | Before Phase 4A starts | The approved design says "the operating system's trust store" and leaves open how. The three ways differ in whether anything but the download's source is contacted. `phase-4a-plan.md` §2.1 sets them out with a recommendation; the plan also asks whether one check against a real site is wanted (§2.2) |
 | Page isolation on macOS and Linux | Before either system is called supported | The measures that cut the WebView off from the network exist for WebView2 only. WebKit needs its own, and the isolation self-test must pass on each system |
 | Branding (D2) | Before Phase 7 starts, and before any build leaves this machine | Phase 7 is the first time identifiers are registered outside the app's own folders: native-messaging host names and extension ids |
 | Project licence (D9) | Before the repository or any build is shared with anyone else | The licence file, the dependency policy and tool distribution depend on it |
@@ -125,7 +126,7 @@ Each phase ends with the report in section 6 and does not start until the previo
 | 5A Local persistence | Full schema, list queries, event history, retention, backups, attention flows, migrations | Every state survives restart; migration tests pass; S5 and the engine side of S12 recorded |
 | 5B Desktop integration | Download list, Add URL and batch dialogs, toolbar actions, details, attention prompts, tray actions, background settings, notifications; browser-driven and WebDriver tests | End-to-end add, pause, resume, reload mid-download and close-window mid-download pass on Windows and Linux; S9, S11 and the interface side of S12 recorded |
 | 6 Download management | Queues, priorities, scheduler, limiter, categories, filename templates, conflict policies | Schedule tests including daylight-saving cases; measured rate within ±5 % of the limit over 30 s; queues recover after restart |
-| 7 Browser integration | IPC transport and `dlm-engine` process; bridge; three extension packages; per-user registration. **Branding must be confirmed first** | Capture, fail-open and limit tests pass in Chrome and Edge, and in Firefox once installed; IPC security tests pass; the engine keeps downloading with the shell closed |
+| 7 Browser integration | IPC transport and `dlm-engine` process; bridge; three extension packages; per-user registration. **Branding must be confirmed first**. Also the investigation of decision D18: the interface process without network access | Capture, fail-open and limit tests pass in Chrome and Edge, and in Firefox once installed; IPC security tests pass; the engine keeps downloading with the shell closed |
 | 8 Media management | Tool installation and detection; probe, formats, playlists, mixes; native and delegated transfers; media library views | Tests against recorded extractor output; live checks with openly licensed test media; an interrupted playlist continues correctly |
 | 9 FFmpeg integration | Worker with limits, progress, cancellation and cleanup; merge, remux, convert, thumbnails | Each offered conversion works with a real FFmpeg; cancel leaves no temporary files; S10 measured |
 | 10 Resource optimisation | Profiling of CPU, memory and disk; tuning of every default in `download-engine.md`; Economy and background behaviour | Benchmark report for all scenarios; each target met or its miss explained |
@@ -138,7 +139,7 @@ A platform counts as verified for a phase only when that phase's builds and test
 
 | Platform | Verified by | State |
 |---|---|---|
-| Windows | The development machine and the Windows CI job | Phase 3: built; all checks, the smoke test, the page isolation self-test and the measurements have run on the development machine (`reports/phase-3.md`). The visual checklist is with the owner. CI has not run |
+| Windows | The development machine and the Windows CI job | Phase 3 complete: all checks, the smoke test, the page isolation self-test and the measurements have run on the development machine, and the owner confirmed the visual checklist (`reports/phase-3.md`). CI has not run |
 | Linux | The Linux CI job | Not built, not run. The workflow file exists. The page is not yet cut off from the network on this system, and the import baselines for it have not been recorded |
 | macOS | The macOS CI job; manual checks need a Mac | Not built, not run. As for Linux |
 
@@ -209,3 +210,4 @@ A feature is reported as complete only when its engine behaviour exists and is t
 | 3 | 2026-12-01 | Owner's conditions on the Phase 3 plan: scope approved, Step A performed by the owner, Step B approved, local-only repository, old drafts kept, privacy enforcement strengthened, reporting rule |
 | 4 | 2026-12-01 | Environment table updated after Steps A and B; open decisions D16 (licences) and D17 (component-test library); where the licence policy lives |
 | 5 | 2026-12-02 | Phase 3 built and tested on Windows; D16 and D17 recorded as decided; two open items added: the system WebView's own connection on Windows, and page isolation on macOS and Linux |
+| 6 | 2026-12-02 | Phase 3 closed: the owner confirmed the visual checklist and decided D18 (accept the system WebView's own connection and disclose it; investigate operating-system isolation at Phase 7). Phase 4A plan written; its open decision on certificate authorities added to section 2.1 |

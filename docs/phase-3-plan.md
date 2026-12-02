@@ -586,13 +586,15 @@ The fix is described in `architecture.md` §18.3: the WebView is started with a 
 |---|---|
 | Steps 1–11 done and committed locally | Yes |
 | Format, lint, unit, integration, interface and generated-type checks pass on Windows | Yes |
-| The Windows smoke test passes and the owner has confirmed the manual checklist | The smoke test passes. **The checklist is with the owner** |
+| The Windows smoke test passes and the owner has confirmed the manual checklist | The smoke test passes. The owner confirmed the checklist on 2026-12-02 |
 | Settings persist across a restart, through the engine's protocol | Yes; tested in `service-host` and again by the smoke test in the built program |
 | The interface contains only the layout, the two settings and the diagnostics panel | Yes |
-| Every privacy check in section 8.1 passes, and section 8.2 is reported as it stands | The checks pass. **One measured behaviour of the system WebView is with the owner** (12.3) |
+| Every privacy check in section 8.1 passes, and section 8.2 is reported as it stands | The checks pass. The owner decided on the measured behaviour of the system WebView on 2026-12-02: accept and disclose it now, and investigate running the interface without network access at Phase 7 (decision D18) |
 | The measurements in section 7 are recorded | Yes, with the conditions under which they were taken |
 | The dependency licences have been listed and reviewed | Yes |
 | The placeholder check lists every occurrence, all in the expected files | Yes |
 | The phase report is delivered | `reports/phase-3.md` |
 
 Carried forward, as section 6 says: the CI workflow has not run, and Linux and macOS are "not run". Phase 3 is reported as verified on Windows only.
+
+**Phase 3 was closed on 2026-12-02**, when the owner confirmed the checklist and made the decision above.
