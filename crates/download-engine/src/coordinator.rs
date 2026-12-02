@@ -349,6 +349,28 @@ struct Epochs {
     last_wait_for_buffers: Duration,
 }
 
+/// One decision of the controller for a measurement: what it was given and what it said, as
+/// `controller {...}` with the numbers in JSON. A reading the system did not give is `null`.
+#[cfg(feature = "testing")]
+fn narrated(epoch: &Epoch, decision: &resource_manager::Decision) -> String {
+    let or_null = |value: Option<f64>| value.map_or_else(|| "null".to_owned(), |value| format!("{value:.3}"));
+    format!(
+        "controller {{\"active\":{},\"target\":{},\"rate\":{:.0},\"turned_away\":{},\"failures\":{},\"disk_wait\":{:.3},\"remaining\":{},\"unrequested\":{},\"ceiling\":{},\"processor\":{},\"memory_available\":{},\"reason\":\"{:?}\"}}",
+        epoch.active,
+        decision.target,
+        epoch.rate,
+        epoch.turned_away,
+        epoch.failures,
+        epoch.disk_wait,
+        epoch.remaining,
+        epoch.unrequested,
+        epoch.ceiling,
+        or_null(epoch.processor),
+        or_null(epoch.memory_available),
+        decision.reason,
+    )
+}
+
 /// A decision of the controller in words, for the event that reports it.
 fn in_words(reason: &Reason) -> String {
     match reason {
@@ -1060,7 +1082,7 @@ impl Coordinator {
         let reading = epochs.sampler.read(now);
 
         let before = transfer.target();
-        let decision = epochs.controller.decide(&Epoch {
+        let epoch = Epoch {
             now,
             active: u32::try_from(active).unwrap_or(u32::MAX),
             rate,
@@ -1074,7 +1096,12 @@ impl Coordinator {
             ceiling: u32::try_from(ceiling).unwrap_or(u32::MAX),
             processor: reading.processor,
             memory_available: reading.memory_available,
-        });
+        };
+        let decision = epochs.controller.decide(&epoch);
+        #[cfg(feature = "testing")]
+        if self.environment.hooks.narrate_decisions {
+            self.board.note(narrated(&epoch, &decision));
+        }
         epochs.last_at = now;
         epochs.last_bytes = bytes;
         epochs.last_wait_for_buffers = waited_for_buffers;

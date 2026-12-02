@@ -2,6 +2,9 @@
 #
 # A system counts as supported only when its job has passed, including the audit of the built
 # program and, where it exists for that system, the page isolation self-test.
+#
+# Two tests of the engine are ignored everywhere: they write to a second volume that has to be
+# named for them (DLM_SECOND_VOLUME), and are run by hand where there is one.
 
 name: ci
 
@@ -53,7 +56,7 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
           cargo test --package dlm-desktop --features tauri/custom-protocol
-          # The harness has one optional feature, for measurements over TLS. Its code is checked too.
+          # The harness has one optional feature, for measurements. Its code is checked too.
           cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
           cargo test --package dlm-engine --features measurement
       - name: Project rules
@@ -111,7 +114,7 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
           cargo test --package dlm-desktop --features tauri/custom-protocol
-          # The harness has one optional feature, for measurements over TLS. Its code is checked too.
+          # The harness has one optional feature, for measurements. Its code is checked too.
           cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
           cargo test --package dlm-engine --features measurement
       # The audits fail here until a baseline has been recorded on this system and reviewed.
@@ -129,7 +132,7 @@ jobs:
       # Written before the first run of this workflow; not yet tried.
       - name: Engine tests without a route to the outside
         run: |
-          packages="--package network-manager --package segment-manager --package download-engine --package dlm-engine"
+          packages="--package network-manager --package segment-manager --package resource-manager --package download-engine --package dlm-engine"
           cargo test --locked $packages --no-run
           sudo unshare --net -- sh -c "ip link set lo up && exec sudo -u '$USER' env PATH='$PATH' HOME='$HOME' cargo test --locked --offline $packages"
 
@@ -162,7 +165,7 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
           cargo test --package dlm-desktop --features tauri/custom-protocol
-          # The harness has one optional feature, for measurements over TLS. Its code is checked too.
+          # The harness has one optional feature, for measurements. Its code is checked too.
           cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
           cargo test --package dlm-engine --features measurement
       # The audits fail here until a baseline has been recorded on this system and reviewed.
@@ -179,7 +182,7 @@ jobs:
       # run of this workflow; not yet tried.
       - name: Engine tests in a sandbox without the network
         run: |
-          packages="--package network-manager --package segment-manager --package download-engine --package dlm-engine"
+          packages="--package network-manager --package segment-manager --package resource-manager --package download-engine --package dlm-engine"
           cargo test --locked $packages --no-run
           sandbox-exec -p '(version 1) (allow default) (deny network*) (allow network* (local ip "localhost:*")) (allow network* (remote ip "localhost:*")) (allow network* (remote unix-socket))' \
             cargo test --locked --offline $packages

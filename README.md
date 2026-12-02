@@ -90,7 +90,7 @@ On Windows, seven scripts work on the built programs. None needs elevation. The 
 | `scripts\clean-dev-data.ps1 [-Remove]` | Lists or removes what the development build has stored |
 | `scripts\engine-harness-test.ps1 [-Profile release]` | Every kind of outcome of the built harness: exit codes, the file's SHA-256, what is left behind; and two downloads side by side, one that adds a connection by itself and one held to a single connection |
 | `scripts\engine-network.ps1 [-Profile release] [-Ceiling <n>]` | Asks Windows which sockets the running harness has, once held to one connection and once under a ceiling: every connection goes to the source, there are never more than the ceiling at once, and it listens on nothing |
-| `scripts\engine-measure.ps1 [-Scenarios <list>] [-OutputFolder <folder>]` | Throughput, processor time, memory, threads and bytes written for one connection, and the memory target of `docs/performance.md`; about seven minutes, and about 50 GiB of disk writes. Without `-OutputFolder` the scenarios it runs replace their rows in `docs\reports\data\phase-4a` |
+| `scripts\engine-measure.ps1 [-Scenarios <list>] [-OutputFolder <folder>]` | Throughput, processor time, memory, threads, bytes written and connections, for one connection and for several, with the connections a download had second by second and every decision about them; checks the ceilings on connections and the memory target of `docs/performance.md`. About half an hour and about 70 GiB of disk writes. Without `-OutputFolder` the scenarios it runs replace their rows in `docs\reports\data\phase-4b`; `-Scale 0.03 -Runs 1` tries the script with small files |
 
 ## Documents
 

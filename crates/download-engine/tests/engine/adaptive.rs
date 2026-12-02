@@ -369,6 +369,71 @@ async fn a_server_that_resets_connections_beyond_three_never_serves_a_fourth() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_measurement_can_be_told_every_decision_and_a_download_is_told_only_the_changes() {
+    let content = Content::new(710, 2 * 1024 * KIB);
+    let server = limited_server(content, Limits::none().per_connection(256 * KIB));
+    let mut lab = adaptive(Mode::Economy);
+    lab.environment.hooks.narrate_decisions = true;
+
+    let run = lab.fetch(&server.url("/narrated.bin")).await;
+
+    assert_file_is(&run.completed().path, content);
+    let notes = run.notes();
+    let told: Vec<&str> = notes
+        .iter()
+        .copied()
+        .filter(|note| note.starts_with("controller {"))
+        .collect();
+    // Four seconds on the two connections of Economy, an epoch of 400 ms: several decisions,
+    // and only the first of them changed anything.
+    assert!(told.len() >= 4, "{notes:?}");
+    assert!(
+        told[0].starts_with("controller {\"active\":1,\"target\":2,"),
+        "{told:?}"
+    );
+    assert!(told[0].ends_with("\"reason\":\"Trying\"}"), "{told:?}");
+    for field in [
+        "\"rate\":",
+        "\"turned_away\":0",
+        "\"failures\":0",
+        "\"disk_wait\":",
+        "\"remaining\":",
+        "\"unrequested\":",
+        "\"ceiling\":2",
+        "\"processor\":",
+        "\"memory_available\":",
+    ] {
+        assert!(told[0].contains(field), "{field}: {}", told[0]);
+    }
+    // The addition is kept, and after that the download has what its mode allows.
+    assert!(told[1].contains("\"reason\":\"Kept { gain: "), "{told:?}");
+    assert!(
+        told[2..]
+            .iter()
+            .all(|note| note.contains("\"target\":2,") && note.contains("\"reason\":\"Steady(")),
+        "{told:?}"
+    );
+    let changes = run
+        .events
+        .iter()
+        .filter(|event| matches!(event, Event::Connections { .. }))
+        .count();
+    assert_eq!(changes, 1, "{:?}", run.events);
+
+    // A download that nobody measures tells the change, and nothing of the decisions.
+    let lab = adaptive(Mode::Economy);
+    let mut request = lab.request(&server.url("/narrated.bin"));
+    request.file_name = Some("untold.bin".to_owned());
+    let run = lab.run(request).await;
+    assert_file_is(&run.completed().path, content);
+    assert!(
+        run.notes().iter().all(|note| !note.starts_with("controller")),
+        "{:?}",
+        run.notes()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_busy_processor_or_scarce_memory_forbids_a_further_connection() {
     // The same server as in the first test of this file, which takes a download to eight
     // connections. Here one of the two readings of the system always speaks against it: a

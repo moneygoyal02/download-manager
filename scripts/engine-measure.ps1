@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-    Measures the download engine: throughput, processor time, memory, threads and bytes written,
-    for one connection on the loopback interface.
+    Measures the download engine: throughput, processor time, memory, threads, bytes written and
+    connections, for one connection and for several, on the loopback interface.
 
 .DESCRIPTION
     Each run starts the test server in a process of its own, so that what the server costs is not
@@ -14,59 +14,72 @@
         the process has ended;
       - the most threads the harness had while it was watched;
       - the bytes the harness wrote, against the size of the file;
-      - the connections the server accepted, which must be one;
+      - the connections the download opened and the most it had at once, by its own count and
+        by the server's, against the ceiling in force;
       - whether the SHA-256 of the file equals that of the content the server generated.
 
-    The scenarios (docs/performance.md, section 4; docs/phase-4a-plan.md, section 9):
+    The scenarios (docs/performance.md, section 4; docs/phase-4b-plan.md, section 9):
 
-      ceiling  the server read by a client that throws everything away, over plain HTTP and over
-               TLS: how fast the server can send
-      plain    S2 with one connection: plain HTTP
-      tls      S2 with one connection: HTTPS, with a build of the harness for measurements, which can
-               be told to trust the certificate authority of the test server for one run
-      large    S6: one large file
-      small    a small file, to compare the peak memory with that of the large one
+      ceiling       the server read by a client that throws everything away, over plain HTTP and
+                    over TLS: how fast the server can send on one connection
+      plain, tls    S2 with one connection (`--max-connections 1`): has anything become slower or
+                    heavier since Phase 4A?
+      plain-8       S2 with a fixed eight connections
+      tls-8         the same over TLS, with one thread for the sockets
+      tls-8-4t      the same with four threads for the sockets
+      s3            the server limits each connection to 2 MiB/s; Performance mode, the controller
+                    free up to its sixteen connections
+      s3-one        the same limit on one connection, for a short file: what one connection gets
+      s4            the server limits all connections together to 16 MiB/s; the controller free
+      large         S6: one large file as it comes, in the Balanced mode
+      small         a small file as it comes
       held, held-large
-               the small and the large file once more, with every write to the disk held back
-               by a few milliseconds. This makes the disk the slow side on purpose, so that both
-               transfers fill their buffer pool and their peak memory can be compared like with
-               like. Their throughput means nothing. The build for measurements has the option;
-               a plain build refuses it
+                    a small and a large file on one connection, with every write to the disk held
+                    back by a few milliseconds. This makes the disk the slow side on purpose, so
+                    that both transfers fill the buffer pool and their peak memory can be compared
+                    like with like. Their throughput means nothing
+      held-8, held-large-8
+                    the same two with a fixed eight connections: the memory target with the pool
+                    in full use and every connection the Balanced mode allows a download
+
+    A fixed number of connections, a number of threads, a certificate authority to trust and held
+    writes are options of the build for measurements; a plain build refuses them. The scenarios
+    that need none of them run with the plain build. For s3, s4 and large the harness prints its
+    events, and the script writes down the connections of the download second by second and
+    every decision of the controller with the numbers it was made from.
+
+    The server has one thread, which makes its count of connections exact, except where several
+    connections are to be fed at full speed: there it has eight, and the most connections at one
+    moment can read one too many (tests/support/src/server.rs).
 
     Every file is written below `target\tmp`, checked, and deleted before the next run. The results
-    go to `docs\reports\data\phase-4a`. Other programs keep running while this measures; the
+    go to `docs\reports\data\phase-4b`. Other programs keep running while this measures; the
     system's processor load during each run is recorded with it.
 
-    The memory target of docs/performance.md is checked at the end, over every row the output
-    folder holds: no transfer may exceed its buffer pool by more than 8 MiB, and two transfers
-    that both fill the pool may differ by less than 8 MiB.
+    Checked at the end, over every row the output folder holds: every hash; that no server saw
+    more connections at once than the ceiling in force; and the memory target of
+    docs/performance.md: no transfer may exceed the buffer pool of its mode by more than 8 MiB,
+    and two transfers that both fill the pool may differ by less than 8 MiB.
 
     Nothing is installed and no elevation is needed. With the defaults the script writes about
-    50 GiB in all and never has more than 8 GiB on the disk at once.
+    70 GiB in all, never has more than 8 GiB on the disk at once, and takes about half an hour.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\engine-measure.ps1
 
 .EXAMPLE
-    powershell -ExecutionPolicy Bypass -File scripts\engine-measure.ps1 -Scenarios plain,small -PlainRuns 1 -SmallRuns 1 -PlainMebibytes 64 -SmallMebibytes 16 -OutputFolder target\tmp\measure-trial
+    powershell -ExecutionPolicy Bypass -File scripts\engine-measure.ps1 -Scenarios s3,s4 -Runs 1 -Scale 0.05 -OutputFolder target\tmp\measure-trial
 #>
 [CmdletBinding()]
 param(
-    # Which scenarios to run: any of ceiling, small, plain, tls, large, held, held-large, separated
-    # by commas.
-    [string[]]$Scenarios = @("ceiling", "small", "plain", "tls", "large", "held", "held-large"),
-    [int]$CeilingRuns = 3,
-    [int]$PlainRuns = 5,
-    [int]$TlsRuns = 3,
-    [int]$LargeRuns = 3,
-    [int]$SmallRuns = 3,
-    [int]$HeldRuns = 3,
-    [int]$HeldLargeRuns = 1,
+    # Which scenarios to run, separated by commas. Without this, all of them.
+    [string[]]$Scenarios,
+    # How often each scenario runs. Zero for the numbers of the plan.
+    [int]$Runs = 0,
+    # A factor on the size of every file, for a trial of the script. One for the sizes of the plan.
+    [double]$Scale = 1.0,
     # How long every write waits in the held scenarios.
     [int]$HoldMilliseconds = 5,
-    [long]$PlainMebibytes = 2048,
-    [long]$LargeMebibytes = 8192,
-    [long]$SmallMebibytes = 256,
     # Free space that must remain on the drive after the largest file has been written.
     [long]$ReserveGibibytes = 30,
     [string]$OutputFolder,
@@ -75,18 +88,69 @@ param(
 
 . (Join-Path $PSScriptRoot "engine-common.ps1")
 
+$mebibyte = 1024 * 1024
+$gibibyte = 1024 * $mebibyte
+
+# What each scenario is. Ceiling is the most connections the download may have: what the server
+# is checked against.
+$catalogue = [ordered]@{
+    "small"        = @{ Mebibytes = 256; Runs = 3; Ceiling = 8; ServerThreads = 8 }
+    "plain"        = @{ Mebibytes = 2048; Runs = 3; Ceiling = 1; MaxConnections = 1 }
+    "tls"          = @{ Mebibytes = 2048; Runs = 2; Ceiling = 1; MaxConnections = 1; Tls = $true }
+    "plain-8"      = @{ Mebibytes = 2048; Runs = 3; Ceiling = 8; Fixed = 8; ServerThreads = 8 }
+    "tls-8"        = @{ Mebibytes = 2048; Runs = 3; Ceiling = 8; Fixed = 8; Tls = $true; Threads = 1; ServerThreads = 8 }
+    "tls-8-4t"     = @{ Mebibytes = 2048; Runs = 3; Ceiling = 8; Fixed = 8; Tls = $true; Threads = 4; ServerThreads = 8 }
+    "s3"           = @{ Mebibytes = 2048; Runs = 3; Ceiling = 16; Mode = "performance"; RatePerConnection = 2 * $mebibyte; Told = $true }
+    "s3-one"       = @{ Mebibytes = 64; Runs = 1; Ceiling = 1; Mode = "performance"; MaxConnections = 1; RatePerConnection = 2 * $mebibyte }
+    "s4"           = @{ Mebibytes = 1024; Runs = 3; Ceiling = 8; RateTotal = 16 * $mebibyte; Told = $true }
+    "large"        = @{ Mebibytes = 8192; Runs = 2; Ceiling = 8; ServerThreads = 8; Told = $true }
+    "held"         = @{ Mebibytes = 256; Runs = 3; Ceiling = 1; MaxConnections = 1; Hold = $true }
+    "held-large"   = @{ Mebibytes = 8192; Runs = 1; Ceiling = 1; MaxConnections = 1; Hold = $true }
+    "held-8"       = @{ Mebibytes = 256; Runs = 3; Ceiling = 8; Fixed = 8; Hold = $true; ServerThreads = 8 }
+    "held-large-8" = @{ Mebibytes = 8192; Runs = 1; Ceiling = 8; Fixed = 8; Hold = $true; ServerThreads = 8 }
+}
+$known = @("ceiling") + @($catalogue.Keys)
+
+if (-not $Scenarios) {
+    $Scenarios = $known
+}
 # Started with -File, a list arrives as one word with commas in it.
 $Scenarios = @($Scenarios | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 foreach ($scenario in $Scenarios) {
-    if (@("ceiling", "small", "plain", "tls", "large", "held", "held-large") -notcontains $scenario) {
-        throw "'$scenario' is not a scenario. The scenarios are: ceiling, small, plain, tls, large, held, held-large."
+    if ($known -notcontains $scenario) {
+        throw "'$scenario' is not a scenario. The scenarios are: $($known -join ', ')."
     }
 }
+if ($Scale -le 0) {
+    throw "-Scale must be above zero."
+}
 
-$mebibyte = 1024 * 1024
-$gibibyte = 1024 * $mebibyte
+# The value of one setting of a scenario, or a default where the scenario does not have it.
+function Get-Setting {
+    param([Parameter(Mandatory)][hashtable]$Of, [Parameter(Mandatory)][string]$Name, $Default = $null)
+    if ($Of.ContainsKey($Name)) {
+        return $Of[$Name]
+    }
+    return $Default
+}
+
+# The size of a scenario's file in bytes, with the factor of a trial applied.
+function Get-ScenarioBytes {
+    param([Parameter(Mandatory)][long]$Mebibytes)
+    return [long]([Math]::Max(16, [Math]::Round($Mebibytes * $Scale))) * $mebibyte
+}
+
+# How often a scenario runs.
+function Get-ScenarioRuns {
+    param([Parameter(Mandatory)][int]$Planned)
+    if ($Runs -gt 0) {
+        return $Runs
+    }
+    return $Planned
+}
+
 if (-not $OutputFolder) {
-    $OutputFolder = Join-Path (Get-RepositoryRoot) "docs\reports\data\phase-4a"
+    $OutputFolder = Join-Path (Get-RepositoryRoot) "docs\reports\data\phase-4b"
 }
 $null = New-Item -ItemType Directory -Force -Path $OutputFolder
 $OutputFolder = (Resolve-Path -LiteralPath $OutputFolder).Path
@@ -94,7 +158,13 @@ $scratch = New-ScratchFolder -Name "engine-measure"
 
 # --- Before anything is written --------------------------------------------------------------------
 
-$largest = $mebibyte * [Math]::Max([Math]::Max($PlainMebibytes, $LargeMebibytes), $SmallMebibytes)
+$ceilingMebibytes = 2048
+$largest = Get-ScenarioBytes $ceilingMebibytes
+foreach ($scenario in $Scenarios) {
+    if ($catalogue.Contains($scenario)) {
+        $largest = [Math]::Max($largest, (Get-ScenarioBytes $catalogue[$scenario].Mebibytes))
+    }
+}
 $drive = Get-PSDrive -Name ([IO.Path]::GetPathRoot($scratch).Substring(0, 1))
 if ($drive.Free -lt $largest + $ReserveGibibytes * $gibibyte) {
     throw ("Not enough free space: {0:N1} GiB free, {1:N1} GiB needed for the largest file plus a reserve of {2} GiB." -f `
@@ -145,27 +215,22 @@ function Get-Spread {
 # --- The programs ----------------------------------------------------------------------------------
 
 $programs = Build-EnginePrograms -Profile release -SkipBuild:$SkipBuild
-$measurementHarness = $null
-$measurementBytes = $null
-$needsMeasurementBuild = @($Scenarios | Where-Object { @("tls", "held", "held-large") -contains $_ }).Count -gt 0
-if ($needsMeasurementBuild) {
-    # The same program with two more options: `--trust-root` and `--hold-writes`. It is built into
-    # the usual place, copied aside, and the plain build is put back, so that
-    # `target\release\dlm-engine.exe` is always the program without those options.
-    $measurementHarness = Join-Path $scratch "dlm-engine-measurement.exe"
-    if (-not $SkipBuild) {
-        Invoke-Cargo @("build", "--locked", "--release", "--package", "dlm-engine", "--features", "measurement")
-        Copy-Item -LiteralPath $programs.Harness -Destination $measurementHarness
-        Invoke-Cargo @("build", "--locked", "--release", "--package", "dlm-engine")
-    } else {
-        throw "The scenarios tls, held and held-large need the build for measurements, which -SkipBuild does not make. Leave them out, or run without -SkipBuild."
-    }
-    $kind = (Invoke-Harness -Path $measurementHarness -Arguments @("--version")).Output.Trim()
-    if ($kind -notmatch "measurement build") {
-        throw "The copy that was set aside is not the build for measurements: $kind"
-    }
-    $measurementBytes = (Get-Item -LiteralPath $measurementHarness).Length
+# The same program with four more options: `--trust-root`, `--hold-writes`, `--connections` and
+# `--threads`. It is built into the usual place, copied aside, and the plain build is put back, so
+# that `target\release\dlm-engine.exe` is always the program without those options.
+$measurementHarness = Join-Path (Get-ProfileFolder -Profile release) "dlm-engine-measurement.exe"
+if (-not $SkipBuild) {
+    Invoke-Cargo @("build", "--locked", "--release", "--package", "dlm-engine", "--features", "measurement")
+    Copy-Item -LiteralPath $programs.Harness -Destination $measurementHarness -Force
+    Invoke-Cargo @("build", "--locked", "--release", "--package", "dlm-engine")
+} elseif (-not (Test-Path -LiteralPath $measurementHarness)) {
+    throw "$measurementHarness has not been built. Run this script without -SkipBuild."
 }
+$kind = (Invoke-Harness -Path $measurementHarness -Arguments @("--version")).Output.Trim()
+if ($kind -notmatch "measurement build") {
+    throw "The copy that was set aside is not the build for measurements: $kind"
+}
+$measurementBytes = (Get-Item -LiteralPath $measurementHarness).Length
 $plainKind = (Invoke-Harness -Path $programs.Harness -Arguments @("--version")).Output.Trim()
 if ($plainKind -match "measurement") {
     throw "target\release\dlm-engine.exe is a build for measurements: $plainKind"
@@ -173,48 +238,85 @@ if ($plainKind -match "measurement") {
 
 # --- One run ---------------------------------------------------------------------------------------
 
-$runs = New-Object System.Collections.Generic.List[object]
+$measured = New-Object System.Collections.Generic.List[object]
+$progressRows = New-Object System.Collections.Generic.List[object]
+$decisionRows = New-Object System.Collections.Generic.List[object]
 
 function Invoke-MeasuredDownload {
     param(
         [Parameter(Mandatory)][string]$Scenario,
-        [Parameter(Mandatory)][int]$Run,
-        [Parameter(Mandatory)][long]$Bytes,
-        [switch]$Tls,
-        # Makes every write to the file wait this long first. Zero for a download as it is.
-        [int]$HoldWrites = 0
+        [Parameter(Mandatory)][int]$Run
     )
-    $serverArguments = @("--size", "$Bytes", "--seed", "$(1000 + $Run)")
-    $harnessPath = $programs.Harness
-    if ($Tls) {
+    $settings = $catalogue[$Scenario]
+    $bytes = Get-ScenarioBytes $settings.Mebibytes
+    $tls = [bool](Get-Setting $settings "Tls" $false)
+    $hold = [bool](Get-Setting $settings "Hold" $false)
+    $told = [bool](Get-Setting $settings "Told" $false)
+    $fixed = Get-Setting $settings "Fixed"
+    $threads = Get-Setting $settings "Threads"
+    $maxConnections = Get-Setting $settings "MaxConnections"
+    $mode = Get-Setting $settings "Mode" "balanced"
+    $serverThreads = [int](Get-Setting $settings "ServerThreads" 1)
+    $ceilingInForce = [int]$settings.Ceiling
+
+    $serverArguments = @("--size", "$bytes", "--seed", "$(1000 + $Run)")
+    if ($tls) {
         $serverArguments += "--tls"
-        $harnessPath = $measurementHarness
     }
-    if ($HoldWrites -gt 0) {
-        $harnessPath = $measurementHarness
+    if ($serverThreads -gt 1) {
+        $serverArguments += @("--threads", "$serverThreads")
     }
+    $ratePerConnection = Get-Setting $settings "RatePerConnection"
+    if ($null -ne $ratePerConnection) {
+        $serverArguments += @("--rate-per-connection", "$ratePerConnection")
+    }
+    $rateTotal = Get-Setting $settings "RateTotal"
+    if ($null -ne $rateTotal) {
+        $serverArguments += @("--rate-total", "$rateTotal")
+    }
+    # The options that only the build for measurements has decide which program runs.
+    $needsMeasurementBuild = $tls -or $hold -or $told -or ($null -ne $fixed) -or ($null -ne $threads)
+    $harnessPath = $programs.Harness
+    $harnessKind = "plain"
+    if ($needsMeasurementBuild) {
+        $harnessPath = $measurementHarness
+        $harnessKind = "measurement"
+    }
+
     $server = Start-FaultServer -Path $programs.Server -Arguments $serverArguments
     $folder = Join-Path $scratch "$Scenario-$Run"
     $null = New-Item -ItemType Directory -Force -Path $folder
     try {
-        $url = $server.Info.url
-        $arguments = @("download", $url, "--dir", $folder, "--events", "none")
-        if ($Tls) {
+        $events = "none"
+        if ($told) {
+            $events = "json"
+        }
+        $arguments = @("download", $server.Info.url, "--dir", $folder, "--events", $events, "--mode", $mode)
+        if ($null -ne $maxConnections) {
+            $arguments += @("--max-connections", "$maxConnections")
+        }
+        if ($null -ne $fixed) {
+            $arguments += @("--connections", "$fixed")
+        }
+        if ($null -ne $threads) {
+            $arguments += @("--threads", "$threads")
+        }
+        if ($tls) {
             $arguments += @("--trust-root", $server.Info.authority_der_hex)
         }
-        if ($HoldWrites -gt 0) {
-            $arguments += @("--hold-writes", "$HoldWrites")
+        if ($hold) {
+            $arguments += @("--hold-writes", "$HoldMilliseconds")
         }
         $serverBefore = $server.Process.TotalProcessorTime.TotalSeconds
         $loadBefore = Get-ProcessorReading
         $harness = Start-CapturedProgram -Path $harnessPath -Arguments $arguments -CaptureErrors
         $output = $harness.StandardOutput.ReadToEndAsync()
         $errors = $harness.StandardError.ReadToEndAsync()
-        $threads = 0
+        $threadsMost = 0
         while (-not $harness.WaitForExit(200)) {
             try {
                 $harness.Refresh()
-                $threads = [Math]::Max($threads, $harness.Threads.Count)
+                $threadsMost = [Math]::Max($threadsMost, $harness.Threads.Count)
             } catch {
                 # The process ended between the wait and the reading.
             }
@@ -230,56 +332,110 @@ function Invoke-MeasuredDownload {
             $last = $lines[-1] | ConvertFrom-Json
         }
         if ($harness.ExitCode -ne 0 -or $null -eq $last) {
-            throw "The download of run $Run of $Scenario failed with exit code $($harness.ExitCode): $($output.Result) $($errors.Result)"
+            throw "The download of run $Run of $Scenario failed with exit code $($harness.ExitCode): $($lines | Select-Object -Last 3) $($errors.Result)"
         }
         $summary = Stop-FaultServer $server
-        if ($last.pool.block_size -ne $mebibyte) {
-            # The check of the memory target below counts a buffer as one mebibyte.
-            throw "The buffers of the pool are $($last.pool.block_size) bytes; this script expects one mebibyte."
+        if ($null -eq $summary) {
+            throw "The server of run $Run of $Scenario ended without saying what it had counted."
         }
 
         $file = $last.path
-        $hashOk = (Get-Item -LiteralPath $file).Length -eq $Bytes -and (Get-Sha256 $file) -eq $server.Info.sha256
+        $hashOk = (Get-Item -LiteralPath $file).Length -eq $bytes -and (Get-Sha256 $file) -eq $server.Info.sha256
         Remove-Item -LiteralPath $file -Force
 
+        if ($told) {
+            # The lines the harness printed on the way: the numbers of the download second by
+            # second, and every decision of the controller with what it was made from.
+            foreach ($line in $lines) {
+                if (-not $line.StartsWith("{")) {
+                    continue
+                }
+                $entry = $line | ConvertFrom-Json
+                if ($entry.event -eq "progress") {
+                    $progressRows.Add([pscustomobject]@{
+                            scenario         = $Scenario
+                            run              = $Run
+                            at_ms            = $entry.at_ms
+                            connections      = $entry.connections
+                            bytes            = $entry.bytes
+                            bytes_per_second = $entry.bytes_per_second
+                        })
+                } elseif ($entry.event -eq "note" -and "$($entry.text)".StartsWith("controller {")) {
+                    $decision = "$($entry.text)".Substring("controller ".Length) | ConvertFrom-Json
+                    $decisionRows.Add([pscustomobject]@{
+                            scenario           = $Scenario
+                            run                = $Run
+                            at_ms              = $entry.at_ms
+                            active             = $decision.active
+                            target             = $decision.target
+                            reason             = $decision.reason
+                            mebibytes_per_second = [Math]::Round($decision.rate / $mebibyte, 2)
+                            ceiling            = $decision.ceiling
+                            turned_away        = $decision.turned_away
+                            failures           = $decision.failures
+                            disk_wait          = $decision.disk_wait
+                            processor          = $decision.processor
+                            memory_available   = $decision.memory_available
+                            remaining          = $decision.remaining
+                            unrequested        = $decision.unrequested
+                        })
+                }
+            }
+        }
+
         $seconds = $last.elapsed_ms / 1000.0
-        $gibibytes = $Bytes / $gibibyte
+        $gibibytes = $bytes / $gibibyte
         $row = [pscustomobject]@{
             scenario             = $Scenario
             run                  = $Run
-            bytes                = $Bytes
+            bytes                = $bytes
+            harness              = $harnessKind
+            mode                 = $last.resource_mode
+            max_connections      = $last.max_connections
+            fixed_connections    = $last.fixed_connections
+            async_threads        = $last.async_threads
+            server_threads       = $serverThreads
+            ceiling              = $ceilingInForce
             seconds              = [Math]::Round($seconds, 3)
-            mebibytes_per_second = [Math]::Round(($Bytes / $mebibyte) / $seconds, 1)
+            mebibytes_per_second = [Math]::Round(($bytes / $mebibyte) / $seconds, 1)
             cpu_user_seconds     = [Math]::Round($counters.UserSeconds, 3)
             cpu_kernel_seconds   = [Math]::Round($counters.KernelSeconds, 3)
             cpu_seconds_per_gib  = [Math]::Round(($counters.UserSeconds + $counters.KernelSeconds) / $gibibytes, 3)
             server_cpu_seconds   = [Math]::Round($serverSeconds, 3)
             peak_private_mib     = [Math]::Round($counters.PeakPrivateBytes / $mebibyte, 2)
             peak_working_set_mib = [Math]::Round($counters.PeakWorkingSet / $mebibyte, 2)
-            threads_most         = $threads
+            threads_most         = $threadsMost
             bytes_written        = $counters.BytesWritten
-            written_over_size    = [Math]::Round($counters.BytesWritten / $Bytes, 5)
+            written_over_size    = [Math]::Round($counters.BytesWritten / $bytes, 5)
             write_operations     = $counters.WriteOperations
             requests             = $last.requests
             retries              = $last.retries
-            connections          = $summary.connections
+            most_connections     = $last.most_connections
+            connections_opened   = $last.connections_opened
+            one_connection       = $last.one_connection
+            server_connections   = $summary.connections
+            server_most_at_once  = $summary.peak_connections
+            server_turned_away   = $summary.turned_away
             server_violations    = $summary.violations
-            pool_most_in_use     = $last.pool.most_in_use
+            served_exactly_once  = $summary.served_exactly_once
+            pool_mib             = [Math]::Round($last.pool.capacity * $last.pool.block_size / $mebibyte, 2)
             pool_blocks          = $last.pool.capacity
+            pool_most_in_use     = $last.pool.most_in_use
             integrity            = $last.integrity
             sha256_matches       = $hashOk
             system_load_percent  = Get-ProcessorLoadPercent $loadBefore $loadAfter
         }
-        $runs.Add($row)
-        Write-Host ("{0,-8} run {1}: {2,8:N1} MiB/s, {3,6:N3} CPU s/GiB, peak private {4,6:N2} MiB, threads {5}, connections {6}, hash {7}" -f `
-            $Scenario, $Run, $row.mebibytes_per_second, $row.cpu_seconds_per_gib, $row.peak_private_mib, $row.threads_most, $row.connections, $row.sha256_matches)
+        $measured.Add($row)
+        Write-Host ("{0,-12} run {1}: {2,8:N1} MiB/s, {3,6:N3} CPU s/GiB, peak private {4,6:N2} MiB, threads {5}, connections {6} at once ({7} in all; server {8} at once), hash {9}" -f `
+            $Scenario, $Run, $row.mebibytes_per_second, $row.cpu_seconds_per_gib, $row.peak_private_mib, $row.threads_most, `
+            $row.most_connections, $row.connections_opened, $row.server_most_at_once, $row.sha256_matches)
     } finally {
         $null = Stop-FaultServer $server
         Remove-ScratchFolder $folder
     }
 }
 
-$ceiling = New-Object System.Collections.Generic.List[object]
+$drained = New-Object System.Collections.Generic.List[object]
 
 function Invoke-CeilingRun {
     param([Parameter(Mandatory)][int]$Run, [Parameter(Mandatory)][long]$Bytes, [switch]$Tls)
@@ -313,8 +469,8 @@ function Invoke-CeilingRun {
             mebibytes_per_second = [Math]::Round(($Bytes / $mebibyte) / $drain.Last.seconds, 1)
             server_cpu_seconds   = [Math]::Round($serverSeconds, 3)
         }
-        $ceiling.Add($row)
-        Write-Host ("ceiling  {0,-5} run {1}: {2,8:N1} MiB/s" -f $kind, $Run, $row.mebibytes_per_second)
+        $drained.Add($row)
+        Write-Host ("ceiling      {0,-5} run {1}: {2,8:N1} MiB/s" -f $kind, $Run, $row.mebibytes_per_second)
     } finally {
         $null = Stop-FaultServer $server
     }
@@ -324,42 +480,23 @@ function Invoke-CeilingRun {
 
 $started = Get-Date
 try {
-    if ($Scenarios -contains "ceiling") {
-        foreach ($run in 1..$CeilingRuns) {
-            Invoke-CeilingRun -Run $run -Bytes ($PlainMebibytes * $mebibyte)
+    foreach ($scenario in $known) {
+        if ($Scenarios -notcontains $scenario) {
+            continue
         }
-        foreach ($run in 1..$CeilingRuns) {
-            Invoke-CeilingRun -Run $run -Bytes ($PlainMebibytes * $mebibyte) -Tls
+        if ($scenario -eq "ceiling") {
+            $count = Get-ScenarioRuns 3
+            foreach ($run in 1..$count) {
+                Invoke-CeilingRun -Run $run -Bytes (Get-ScenarioBytes $ceilingMebibytes)
+            }
+            foreach ($run in 1..$count) {
+                Invoke-CeilingRun -Run $run -Bytes (Get-ScenarioBytes $ceilingMebibytes) -Tls
+            }
+            continue
         }
-    }
-    if ($Scenarios -contains "small") {
-        foreach ($run in 1..$SmallRuns) {
-            Invoke-MeasuredDownload -Scenario "small" -Run $run -Bytes ($SmallMebibytes * $mebibyte)
-        }
-    }
-    if ($Scenarios -contains "plain") {
-        foreach ($run in 1..$PlainRuns) {
-            Invoke-MeasuredDownload -Scenario "plain" -Run $run -Bytes ($PlainMebibytes * $mebibyte)
-        }
-    }
-    if ($Scenarios -contains "tls") {
-        foreach ($run in 1..$TlsRuns) {
-            Invoke-MeasuredDownload -Scenario "tls" -Run $run -Bytes ($PlainMebibytes * $mebibyte) -Tls
-        }
-    }
-    if ($Scenarios -contains "large") {
-        foreach ($run in 1..$LargeRuns) {
-            Invoke-MeasuredDownload -Scenario "large" -Run $run -Bytes ($LargeMebibytes * $mebibyte)
-        }
-    }
-    if ($Scenarios -contains "held") {
-        foreach ($run in 1..$HeldRuns) {
-            Invoke-MeasuredDownload -Scenario "held" -Run $run -Bytes ($SmallMebibytes * $mebibyte) -HoldWrites $HoldMilliseconds
-        }
-    }
-    if ($Scenarios -contains "held-large") {
-        foreach ($run in 1..$HeldLargeRuns) {
-            Invoke-MeasuredDownload -Scenario "held-large" -Run $run -Bytes ($LargeMebibytes * $mebibyte) -HoldWrites $HoldMilliseconds
+        $count = Get-ScenarioRuns $catalogue[$scenario].Runs
+        foreach ($run in 1..$count) {
+            Invoke-MeasuredDownload -Scenario $scenario -Run $run
         }
     }
 } finally {
@@ -391,7 +528,8 @@ $conditions = [pscustomobject]@{
     harness_bytes      = (Get-Item -LiteralPath $programs.Harness).Length
     measurement_harness_bytes = $measurementBytes
     interface          = "loopback"
-    hold_milliseconds  = $(if ($needsMeasurementBuild -and @($Scenarios | Where-Object { $_ -like "held*" }).Count -gt 0) { $HoldMilliseconds } else { $null })
+    size_factor        = $Scale
+    hold_milliseconds  = $HoldMilliseconds
     note               = "Other programs were running. No antivirus exclusion was added."
 }
 
@@ -399,6 +537,8 @@ $conditions = [pscustomobject]@{
 # that one scenario can be repeated without writing the files of all of them once more.
 $runsFile = Join-Path $OutputFolder "engine-runs.csv"
 $ceilingFile = Join-Path $OutputFolder "engine-server-ceiling.csv"
+$progressFile = Join-Path $OutputFolder "engine-progress.csv"
+$decisionsFile = Join-Path $OutputFolder "engine-decisions.csv"
 $summaryFile = Join-Path $OutputFolder "engine-summary.json"
 
 function Merge-Rows {
@@ -417,8 +557,11 @@ function Merge-Rows {
     return @()
 }
 
-$allRuns = @(Merge-Rows -Path $runsFile -New $runs.ToArray() -Replaced { param($row) $Scenarios -contains $row.scenario })
-$allCeiling = @(Merge-Rows -Path $ceilingFile -New $ceiling.ToArray() -Replaced { param($row) $Scenarios -contains "ceiling" })
+$measuredAgain = { param($row) $Scenarios -contains $row.scenario }
+$allRuns = @(Merge-Rows -Path $runsFile -New $measured.ToArray() -Replaced $measuredAgain)
+$allCeiling = @(Merge-Rows -Path $ceilingFile -New $drained.ToArray() -Replaced { param($row) $Scenarios -contains "ceiling" })
+$null = Merge-Rows -Path $progressFile -New $progressRows.ToArray() -Replaced $measuredAgain
+$allDecisions = @(Merge-Rows -Path $decisionsFile -New $decisionRows.ToArray() -Replaced $measuredAgain)
 
 $earlier = @()
 if (Test-Path -LiteralPath $summaryFile) {
@@ -433,28 +576,50 @@ if (Test-Path -LiteralPath $summaryFile) {
 }
 
 $summary = [ordered]@{}
-foreach ($scenario in @("small", "plain", "tls", "large", "held", "held-large")) {
+foreach ($scenario in $catalogue.Keys) {
     $rows = @($allRuns | Where-Object { $_.scenario -eq $scenario })
     if ($rows.Count -eq 0) {
         continue
     }
-    $summary[$scenario] = [pscustomobject]@{
+    $entry = [ordered]@{
         bytes                 = [long]$rows[0].bytes
+        mode                  = $rows[0].mode
+        ceiling               = [int]$rows[0].ceiling
+        fixed_connections     = $rows[0].fixed_connections
+        async_threads         = [int]$rows[0].async_threads
+        server_threads        = [int]$rows[0].server_threads
         mebibytes_per_second  = Get-Spread @($rows | ForEach-Object { [double]$_.mebibytes_per_second })
+        seconds               = Get-Spread @($rows | ForEach-Object { [double]$_.seconds }) 2
         cpu_seconds_per_gib   = Get-Spread @($rows | ForEach-Object { [double]$_.cpu_seconds_per_gib }) 3
         cpu_user_seconds      = Get-Spread @($rows | ForEach-Object { [double]$_.cpu_user_seconds }) 3
         cpu_kernel_seconds    = Get-Spread @($rows | ForEach-Object { [double]$_.cpu_kernel_seconds }) 3
         server_cpu_seconds    = Get-Spread @($rows | ForEach-Object { [double]$_.server_cpu_seconds }) 2
         peak_private_mib      = Get-Spread @($rows | ForEach-Object { [double]$_.peak_private_mib }) 2
         peak_working_set_mib  = Get-Spread @($rows | ForEach-Object { [double]$_.peak_working_set_mib }) 2
+        over_the_pool_mib     = Get-Spread @($rows | ForEach-Object { [double]$_.peak_private_mib - [double]$_.pool_mib }) 2
         threads_most          = [int](($rows | ForEach-Object { [int]$_.threads_most } | Measure-Object -Maximum).Maximum)
         written_over_size     = Get-Spread @($rows | ForEach-Object { [double]$_.written_over_size }) 5
+        pool_mib              = [double]$rows[0].pool_mib
         pool_most_in_use      = Get-Spread @($rows | ForEach-Object { [double]$_.pool_most_in_use }) 0
         requests              = Get-Spread @($rows | ForEach-Object { [double]$_.requests }) 0
-        connections           = @($rows | ForEach-Object { [int]$_.connections } | Sort-Object -Unique)
+        retries               = Get-Spread @($rows | ForEach-Object { [double]$_.retries }) 0
+        most_connections      = Get-Spread @($rows | ForEach-Object { [double]$_.most_connections }) 0
+        connections_opened    = Get-Spread @($rows | ForEach-Object { [double]$_.connections_opened }) 0
+        server_most_at_once   = Get-Spread @($rows | ForEach-Object { [double]$_.server_most_at_once }) 0
+        server_connections    = Get-Spread @($rows | ForEach-Object { [double]$_.server_connections }) 0
         every_hash_matches    = @($rows | Where-Object { "$($_.sha256_matches)" -ne "True" }).Count -eq 0
         system_load_percent   = Get-Spread @($rows | ForEach-Object { [double]$_.system_load_percent })
     }
+    # What the controller decided, where it was told: how often each reason was given.
+    $told = @($allDecisions | Where-Object { $_.scenario -eq $scenario })
+    if ($told.Count -gt 0) {
+        $reasons = [ordered]@{}
+        foreach ($group in ($told | Group-Object { ($_.reason -replace "\{.*$", "").Trim() } | Sort-Object Count -Descending)) {
+            $reasons[$group.Name] = $group.Count
+        }
+        $entry["decisions"] = [pscustomobject]$reasons
+    }
+    $summary[$scenario] = [pscustomobject]$entry
 }
 foreach ($kind in @("plain", "tls")) {
     $rows = @($allCeiling | Where-Object { $_.connection -eq $kind })
@@ -468,98 +633,111 @@ foreach ($kind in @("plain", "tls")) {
         client_cpu_seconds   = Get-Spread @($rows | ForEach-Object { [double]$_.client_cpu_seconds }) 2
     }
 }
+
 # The memory target of docs/performance.md, as the owner reworded it with decision D22
-# (docs/roadmap.md):
+# (docs/roadmap.md), and as Phase 4B measures it again with eight connections (D29):
 #
-#   1. the peak memory of one transfer never exceeds its buffer pool by more than 8 MiB, whatever
-#      the size of the file;
+#   1. the peak memory of one transfer never exceeds the buffer pool of its mode by more than
+#      8 MiB, whatever the size of the file and however many connections it has;
 #   2. two transfers that both fill the pool differ by less than 8 MiB.
 #
 # It is judged over every row the output folder holds, not only over the rows of this session.
 $limit = 8
 $memory = [ordered]@{ limit_mib = $limit }
 if ($allRuns.Count -gt 0) {
-    # A buffer is one mebibyte, so the number of buffers is the size of the pool in mebibytes.
-    $over = @($allRuns | ForEach-Object { [double]$_.peak_private_mib - [double]$_.pool_blocks })
-    $most = ($over | Measure-Object -Maximum).Maximum
+    $worst = $allRuns | Sort-Object { [double]$_.peak_private_mib - [double]$_.pool_mib } -Descending | Select-Object -First 1
+    $most = [double]$worst.peak_private_mib - [double]$worst.pool_mib
     $memory["most_over_the_pool_mib"] = [Math]::Round($most, 2)
+    $memory["most_over_the_pool_in"] = "$($worst.scenario), run $($worst.run)"
     $memory["ceiling_met"] = $most -le $limit
 }
-# The second part compares scenarios in which every run had the whole pool in use: the two held
-# ones if both are there, which differ in nothing but the size of the file.
-$full = @($summary.Keys | Where-Object { $_ -notlike "ceiling_*" } | Where-Object {
-        $name = $_
-        $rows = @($allRuns | Where-Object { $_.scenario -eq $name })
-        $rows.Count -gt 0 -and @($rows | Where-Object { [int]$_.pool_most_in_use -lt [int]$_.pool_blocks }).Count -eq 0
-    })
-$pair = $null
-if (($full -contains "held") -and ($full -contains "held-large")) {
-    $pair = @("held", "held-large")
-} elseif ($full.Count -ge 2) {
-    $bySize = @($full | Sort-Object { $summary[$_].bytes })
-    $pair = @($bySize[0], $bySize[-1])
-}
-if ($null -ne $pair -and $summary[$pair[0]].bytes -lt $summary[$pair[1]].bytes) {
+# The second part compares scenarios that differ in nothing but the size of the file and in which
+# every run had the whole pool in use.
+$pairs = New-Object System.Collections.Generic.List[object]
+foreach ($pair in @(@("held", "held-large"), @("held-8", "held-large-8"))) {
+    if (-not ($summary.Contains($pair[0]) -and $summary.Contains($pair[1]))) {
+        continue
+    }
+    $filled = @($allRuns | Where-Object { $pair -contains $_.scenario } |
+            Where-Object { [int]$_.pool_most_in_use -lt [int]$_.pool_blocks }).Count -eq 0
     $difference = [Math]::Abs($summary[$pair[1]].peak_private_mib.median - $summary[$pair[0]].peak_private_mib.median)
-    $memory["with_the_pool_in_full_use"] = [pscustomobject]@{
-        smaller_scenario = $pair[0]
-        smaller_file_mib = $summary[$pair[0]].bytes / $mebibyte
-        larger_scenario  = $pair[1]
-        larger_file_mib  = $summary[$pair[1]].bytes / $mebibyte
-        difference_mib   = [Math]::Round($difference, 2)
-        met              = $difference -lt $limit
-    }
+    $pairs.Add([pscustomobject]@{
+            smaller_scenario     = $pair[0]
+            smaller_file_mib     = $summary[$pair[0]].bytes / $mebibyte
+            larger_scenario      = $pair[1]
+            larger_file_mib      = $summary[$pair[1]].bytes / $mebibyte
+            connections          = $summary[$pair[0]].ceiling
+            pool_in_full_use     = $filled
+            difference_mib       = [Math]::Round($difference, 2)
+            met                  = $filled -and $difference -lt $limit
+        })
 }
-# For the record, the comparison the target named before it was reworded. It is not judged: a small
-# file that the disk keeps up with ends before it needs its whole pool.
-if ($summary.Contains("small") -and $summary.Contains("large")) {
-    $difference = [Math]::Abs($summary["large"].peak_private_mib.median - $summary["small"].peak_private_mib.median)
-    $memory["as_they_ran"] = [pscustomobject]@{
-        small_file_mib         = $summary["small"].bytes / $mebibyte
-        small_buffers_at_most  = $summary["small"].pool_most_in_use.max
-        large_file_mib         = $summary["large"].bytes / $mebibyte
-        large_buffers_at_most  = $summary["large"].pool_most_in_use.max
-        difference_mib         = [Math]::Round($difference, 2)
-    }
+if ($pairs.Count -gt 0) {
+    $memory["with_the_pool_in_full_use"] = $pairs.ToArray()
 }
 $summary["memory_target"] = [pscustomobject]$memory
 
 [pscustomobject]@{ conditions = @($earlier) + @($conditions); summary = [pscustomobject]$summary } |
     ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $summaryFile -Encoding ASCII
 
+# --- The checks ------------------------------------------------------------------------------------
+
 Write-Host ""
 Write-Host "Results: $OutputFolder"
-$failed = @($runs | Where-Object { -not $_.sha256_matches -or $_.connections -ne 1 -or $_.server_violations -ne 0 })
-if ($failed.Count -gt 0) {
-    Write-Host "FAIL  $($failed.Count) runs had a wrong hash, more than one connection, or a request that was not a download"
-    exit 1
+$missed = $false
+$wrong = @($measured | Where-Object { -not $_.sha256_matches -or $_.server_violations -ne 0 })
+if ($wrong.Count -gt 0) {
+    Write-Host "FAIL  $($wrong.Count) runs had a wrong hash or a request that was not a download"
+    $missed = $true
+} elseif ($measured.Count -gt 0) {
+    Write-Host "ok    every file had the SHA-256 the server generated, and every request was a download"
 }
-if ($runs.Count -gt 0) {
-    Write-Host "ok    every file had the SHA-256 the server generated, over one connection each"
+# A server with several threads may count one connection too many at a moment (see above).
+$above = @($measured | Where-Object {
+        $allowance = 0
+        if ($_.server_threads -gt 1) {
+            $allowance = 1
+        }
+        $_.server_most_at_once -gt ($_.ceiling + $allowance) -or $_.most_connections -gt $_.ceiling
+    })
+if ($above.Count -gt 0) {
+    $named = @($above | ForEach-Object { "$($_.scenario) run $($_.run): $($_.server_most_at_once) at the server, $($_.most_connections) by the engine, ceiling $($_.ceiling)" }) -join "; "
+    Write-Host "FAIL  more connections at once than the ceiling in force: $named"
+    $missed = $true
+} elseif ($measured.Count -gt 0) {
+    Write-Host "ok    in no run did a server see more connections at once than the ceiling in force"
+}
+$alone = @($measured | Where-Object { $_.ceiling -eq 1 -and $_.server_connections -ne 1 })
+if ($alone.Count -gt 0) {
+    Write-Host "FAIL  $($alone.Count) runs that were held to one connection opened more than one"
+    $missed = $true
 }
 $target = $summary["memory_target"]
-$targetMissed = $false
 if ($null -ne $target.PSObject.Properties["ceiling_met"]) {
     if ($target.ceiling_met) {
-        Write-Host "ok    no transfer exceeded its buffer pool by more than $limit MiB (the most: $($target.most_over_the_pool_mib) MiB)"
+        Write-Host "ok    no transfer exceeded the buffer pool of its mode by more than $limit MiB (the most: $($target.most_over_the_pool_mib) MiB, in $($target.most_over_the_pool_in))"
     } else {
-        Write-Host "FAIL  a transfer exceeded its buffer pool by $($target.most_over_the_pool_mib) MiB; the target is at most $limit MiB"
-        $targetMissed = $true
+        Write-Host "FAIL  a transfer exceeded its buffer pool by $($target.most_over_the_pool_mib) MiB ($($target.most_over_the_pool_in)); the target is at most $limit MiB"
+        $missed = $true
     }
 }
 if ($null -ne $target.PSObject.Properties["with_the_pool_in_full_use"]) {
-    $compared = $target.with_the_pool_in_full_use
-    $what = "with the pool in full use, $($compared.smaller_file_mib) MiB and $($compared.larger_file_mib) MiB differ by $($compared.difference_mib) MiB of peak private memory"
-    if ($compared.met) {
-        Write-Host "ok    $what"
-    } else {
-        Write-Host "FAIL  $what; the target is less than $limit MiB"
-        $targetMissed = $true
+    foreach ($compared in @($target.with_the_pool_in_full_use)) {
+        $what = "with the pool in full use and $($compared.connections) connections at most, $($compared.smaller_file_mib) MiB and $($compared.larger_file_mib) MiB differ by $($compared.difference_mib) MiB of peak private memory"
+        if ($compared.met) {
+            Write-Host "ok    $what"
+        } elseif (-not $compared.pool_in_full_use) {
+            Write-Host "FAIL  $($compared.smaller_scenario) and $($compared.larger_scenario) did not both fill the pool, so they cannot be compared"
+            $missed = $true
+        } else {
+            Write-Host "FAIL  $what; the target is less than $limit MiB"
+            $missed = $true
+        }
     }
 } else {
-    Write-Host "note  the second part of the memory target was not judged: it needs two sizes that both fill the pool (the scenarios held and held-large)"
+    Write-Host "note  the second part of the memory target was not judged: it needs two sizes that both fill the pool (held and held-large, or held-8 and held-large-8)"
 }
-if ($targetMissed) {
+if ($missed) {
     exit 1
 }
 exit 0

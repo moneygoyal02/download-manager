@@ -1,0 +1,69 @@
+Memory with eight connections: the numbers behind a question to the owner.
+
+docs/phase-4b-plan.md, section 2.6, item 7, and section 11: the memory target was measured with one connection in
+Phase 4A; each connection has state of its own; if eight connections take a download past the target, the work stops and
+the owner is asked. The target (docs/performance.md, as reworded by decision D22): the peak private memory of a transfer
+never exceeds the buffer pool of its mode by more than 8 MiB. The pool of the Balanced mode is 16 MiB.
+
+Measured on 2026-12-02 on the development machine, release build, loopback interface, on mains power, with the owner
+using the machine (the system's processor load during each run is in the last column). These are runs made to find out
+whether the question arises, in a scratch folder; they are not the measurements of the phase report, which follow the
+owner's answer. The memory numbers repeat to a few tenths of a mebibyte. The throughput numbers of single runs do not
+repeat that well, and nothing is concluded from them here.
+
+Scenarios: held and held-8 are a 256 MiB file with every write to the disk held back by 5 ms, so that the buffer pool
+is in full use, on one connection and on a fixed eight. plain-8, tls-8 and tls-8-4t are 2 GiB at full speed on a fixed
+eight connections: plain HTTP, TLS with one thread for the sockets (what the harness has), TLS with four.
+
+1. As the engine is built (commit feda151 and the measurement script of step 11)
+
+  held      run 1    153.1 MiB/s  2.062 CPU s/GiB  peak private 19.49 MiB  over the pool  3.49 MiB  buffers in use 16/16  threads  7  system load 38.0 %
+  held      run 2    155.2 MiB/s  1.750 CPU s/GiB  peak private 19.53 MiB  over the pool  3.53 MiB  buffers in use 16/16  threads  8  system load 27.9 %
+  held      run 3    151.6 MiB/s  2.000 CPU s/GiB  peak private 19.79 MiB  over the pool  3.79 MiB  buffers in use 16/16  threads  7  system load 35.5 %
+  held-8    run 1    147.5 MiB/s  2.125 CPU s/GiB  peak private 22.86 MiB  over the pool  6.86 MiB  buffers in use 16/16  threads  8  system load 24.3 %
+  held-8    run 2    142.3 MiB/s  1.875 CPU s/GiB  peak private 22.99 MiB  over the pool  6.99 MiB  buffers in use 16/16  threads  8  system load 29.1 %
+  held-8    run 3    148.4 MiB/s  2.188 CPU s/GiB  peak private 23.42 MiB  over the pool  7.42 MiB  buffers in use 16/16  threads  8  system load 24.8 %
+  plain-8   run 1    775.5 MiB/s  1.484 CPU s/GiB  peak private 17.50 MiB  over the pool  1.50 MiB  buffers in use 11/16  threads  8  system load 43.4 %
+  tls-8     run 1    369.3 MiB/s  2.070 CPU s/GiB  peak private 18.39 MiB  over the pool  2.39 MiB  buffers in use 11/16  threads  8  system load 44.0 %
+  tls-8-4t  run 1    410.8 MiB/s  2.477 CPU s/GiB  peak private 25.59 MiB  over the pool  9.59 MiB  buffers in use 16/16  threads 12  system load 35.3 %
+
+   One connection with the pool in full use: 3.5 to 3.8 MiB over the pool, as in Phase 4A.
+   Eight connections with the pool in full use: 6.9 to 7.4 MiB over the pool. Within the target, by 0.6 MiB.
+   Eight connections over TLS on four threads: 9.6 MiB over the pool. THE TARGET IS EXCEEDED, by 1.6 MiB.
+
+   Where the memory of a connection is: the HTTP library reads from the socket into a buffer of its own, which it lets
+   grow with the speed of the connection up to 417,792 bytes (about 0.4 MiB) unless it is told another limit, and the
+   engine tells it none (crates/network-manager/src/wire.rs). Eight fast connections hold about 3.3 MiB that way, and
+   what is on its way from those buffers to the pool is as large again at moments. TLS adds its own records to that.
+
+2. An experiment, not kept: the same engine with that buffer limited to 64 KiB for each connection
+
+   One line was added to wire.rs (`.max_buf_size(64 * 1024)`), the two programs were built and measured, and the line
+   was taken out again. Nothing of it is committed.
+
+  held      run 1    143.6 MiB/s  2.938 CPU s/GiB  peak private 18.59 MiB  over the pool  2.59 MiB  buffers in use 16/16  threads  7  system load 52.6 %
+  held      run 2    148.3 MiB/s  1.875 CPU s/GiB  peak private 18.59 MiB  over the pool  2.59 MiB  buffers in use 16/16  threads  7  system load 25.3 %
+  held      run 3    146.5 MiB/s  2.125 CPU s/GiB  peak private 18.59 MiB  over the pool  2.59 MiB  buffers in use 16/16  threads  7  system load 27.7 %
+  held-8    run 1    150.5 MiB/s  2.062 CPU s/GiB  peak private 19.27 MiB  over the pool  3.27 MiB  buffers in use 16/16  threads  8  system load 31.0 %
+  held-8    run 2    144.6 MiB/s  2.500 CPU s/GiB  peak private 19.50 MiB  over the pool  3.50 MiB  buffers in use 16/16  threads  8  system load 18.0 %
+  held-8    run 3    132.2 MiB/s  2.188 CPU s/GiB  peak private 19.27 MiB  over the pool  3.27 MiB  buffers in use 16/16  threads  8  system load 18.1 %
+  plain-8   run 1    669.7 MiB/s  1.578 CPU s/GiB  peak private 15.52 MiB  over the pool -0.48 MiB  buffers in use 12/16  threads  8  system load 40.0 %
+  tls-8     run 1    380.0 MiB/s  2.164 CPU s/GiB  peak private 16.04 MiB  over the pool  0.04 MiB  buffers in use 12/16  threads  8  system load 31.8 %
+  tls-8-4t  run 1    186.8 MiB/s  2.359 CPU s/GiB  peak private 21.25 MiB  over the pool  5.25 MiB  buffers in use 16/16  threads 12  system load 21.3 %
+
+   One connection with the pool in full use: 2.6 MiB over the pool (1.0 MiB less).
+   Eight connections with the pool in full use: 3.3 to 3.5 MiB over the pool (3.8 MiB less): what one connection took
+   before.
+   Eight connections over TLS on four threads: 5.3 MiB over the pool (4.3 MiB less). Within the target.
+
+   What it costs is not known yet. A smaller buffer means more and smaller reads at high speed. In these single runs
+   plain-8 was 14 % slower and tls-8 3 % faster than without the limit, with the machine in use both times, and
+   tls-8-4t, whose pool was full and whose speed was therefore the disk's, was less than half as fast in a run that
+   may have met a slow moment of the disk. Three runs of each on a machine that is left alone would say.
+
+3. What a mode with more connections would need, reckoned and not measured
+
+   Performance allows sixteen connections for a download and has a pool of 48 MiB. With the pool in full use, sixteen
+   connections as built would be about 3.6 + 16 x 0.5 = 11.6 MiB over it: beyond the target. With the buffer limited
+   to 64 KiB, about 2.6 + 16 x 0.1 = 4.2 MiB. No run of this phase's plan fills the pool of Performance: S3 limits
+   the server, and its buffers stay nearly empty.

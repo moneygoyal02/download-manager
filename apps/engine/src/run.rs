@@ -69,6 +69,9 @@ fn environment(arguments: &DownloadArguments) -> Environment {
         let mut environment = environment;
         environment.hooks.roots.clone_from(&arguments.trust_roots);
         environment.hooks.sink = arguments.hold_writes.map(download_engine::testing::held_back_by);
+        // A measurement that reads the events wants every decision about connections, also
+        // those that changed nothing.
+        environment.hooks.narrate_decisions = arguments.events == EventFormat::Json;
         environment
     };
     environment
@@ -670,6 +673,67 @@ mod tests {
         let path = folder.path().join("four.bin");
         assert_eq!(hex(&sha256_of_file(&path).unwrap()), content.sha256_hex());
         assert!(server.content_coverage(content.len()).is_exact());
+        server.assert_downloads_only();
+    }
+
+    /// A build for measurements that prints JSON tells every decision about connections, with
+    /// the numbers it was made from, as a note that a script can read.
+    #[cfg(feature = "measurement")]
+    #[tokio::test]
+    async fn a_measurement_build_tells_every_decision_about_connections() {
+        const MIB: u64 = 1024 * 1024;
+        // Four seconds at one mebibyte a second: one epoch of the Balanced mode ends in them.
+        let content = Content::new(314, 4 * MIB);
+        let file = FileResource::new(content);
+        let server = TestServer::start(move |request| file.respond(request).throttled(MIB));
+        let folder = scratch_dir();
+        let directory = folder.path().to_str().unwrap();
+        let url = server.url("/told.bin");
+
+        let (code, printed) = harness(&["download", &url, "--dir", directory, "--events", "json"]).await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        let told: Vec<Value> = printed
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .filter(|line| line["event"] == "note")
+            .filter_map(|line| {
+                let text = line["text"].as_str()?.strip_prefix("controller ")?.to_owned();
+                let mut decision: Value = serde_json::from_str(&text).unwrap();
+                decision["at_ms"] = line["at_ms"].clone();
+                Some(decision)
+            })
+            .collect();
+        assert!(!told.is_empty(), "{printed}");
+        let first = &told[0];
+        assert_eq!(first["active"], 1, "{first}");
+        assert_eq!(first["ceiling"], 8, "{first}");
+        // About one mebibyte a second, and told about three seconds after the start.
+        let rate = first["rate"].as_f64().unwrap();
+        assert!((0.5..=1.5).contains(&(rate / MIB as f64)), "{first}");
+        let at = first["at_ms"].as_u64().unwrap();
+        assert!((2_500..=4_500).contains(&at), "{first}");
+        // A file this small is nearly done after one epoch: nothing is added, and the reason
+        // is told all the same. The test program, with its other tests at work, may also be
+        // using more of a processor than a download adds connections under; that is asked
+        // first, and is as good a reason.
+        assert_eq!(first["target"], 1, "{first}");
+        let reason = first["reason"].as_str().unwrap();
+        assert!(
+            matches!(reason, "Steady(NearlyDone)" | "Steady(Processor)"),
+            "{first}"
+        );
+        // What is left counts what has not been written yet, so a buffer of one mebibyte that
+        // is still filling is part of it.
+        let remaining = first["remaining"].as_u64().unwrap();
+        assert!(remaining > 0 && remaining <= 3 * MIB, "{first}");
+        for field in ["disk_wait", "turned_away", "failures", "unrequested"] {
+            assert!(first[field].is_number(), "{field}: {first}");
+        }
+
+        // Without JSON to read them from, nothing is told.
+        let (code, printed) = harness(&["download", &url, "--dir", directory, "--name", "untold.bin"]).await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        assert!(!printed.contains("controller"), "{printed}");
         server.assert_downloads_only();
     }
 

@@ -188,6 +188,10 @@ pub mod testing {
         pub classifier: Option<Classifier>,
         /// Wraps the partial file. What the wrapper lets through still reaches the file.
         pub sink: Option<SinkWrapper>,
+        /// Every decision of the controller is told as a note of the download: what it was
+        /// given and what it said, as `controller {...}` with the numbers in JSON. A product
+        /// build tells only the changes; a measurement wants to say why nothing changed.
+        pub narrate_decisions: bool,
     }
 
     /// A clock that does not wait: it writes down every wait it was asked for and returns at once.
