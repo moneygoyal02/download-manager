@@ -6,6 +6,7 @@ members = [
     "crates/ipc-protocol",
     "crates/network-manager",
     "crates/platform-services",
+    "crates/resource-manager",
     "crates/segment-manager",
     "crates/storage",
     "crates/service-host",

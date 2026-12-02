@@ -1,0 +1,16 @@
+[package]
+name = "resource-manager"
+description = "The resource modes, the controller that decides how many connections a download has, and the readings of the system it needs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+platform-services = { workspace = true }
+
+[dev-dependencies]
+proptest = { workspace = true }
+
+[lints]
+workspace = true

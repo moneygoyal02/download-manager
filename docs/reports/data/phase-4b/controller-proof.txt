@@ -1,0 +1,41 @@
+Phase 4B, step 6: what the tests of the controller catch
+=======================================================
+
+Run on 2026-12-02 on the development machine (Windows 11, debug build, `cargo test -p resource-manager --lib controller`).
+
+Each line is one deliberate mistake in crates/resource-manager/src/controller.rs. The tests were run with it in
+place, and the file was then restored from a copy and compared byte for byte.
+
+property test: controller::tests::the_target_rises_only_under_judgement_and_never_against_a_veto
+
+  mistake                                                             property test   tests failing in all
+  an addition is tried during a cool-down                             caught          3
+  an addition is tried during a hold-down                             caught          4
+  errors do not halve the target                                      caught          4
+  there is no dead band                                               caught          3
+  four connections are added at a time instead of two                 caught          6
+  the gain is not set against the share of connections added          caught          4
+  a busy processor is no veto                                         caught          2
+  a waiting disk is no veto                                           caught          2
+  an addition that never happened keeps its target                    caught          2
+  hold-downs do not grow                                              caught          4
+  cool-downs do not grow                                              caught          4
+  shedding during a judgement begins no hold-down                     caught          2
+  an addition may go beyond the ceiling                               caught          2
+  a nearly finished download still grows                              caught          2
+  the disk costs a connection after one epoch instead of two          caught          2
+  one broken connection is an error                                   caught          2
+  a system short of memory is no veto                                 caught          2
+  a kept addition is aimed at what was asked for, not at what came    caught          2
+  a part too small for two still gets a connection                    caught          2
+
+First round, with a property test whose random epochs had an error in every fifth and rarely let a download grow
+beyond two connections: 15 mistakes tried, 14 caught by some test, 8 by the property test. Two things came of it:
+
+  - The random epochs are now fair most of the time, so that downloads grow to many connections, and the test
+    reckons for itself what the controller must have decided: the gain of every addition that is judged, the
+    length of every cool-down, the epochs in which the disk was slow, and every target.
+  - The one mistake no test caught was "the controller forgets the ceiling it gave the host at once". No test
+    could catch it, because that copy changed nothing the controller does: for exactly as long as the ceiling
+    lasts, the cool-down that begins with it forbids every addition. The copy was removed. The ceiling is still
+    part of the controller's answer, for the connection manager, which holds every download to it.

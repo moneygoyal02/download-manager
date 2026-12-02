@@ -412,6 +412,21 @@ Hysteresis comes from four mechanisms: decisions only at epoch boundaries, expon
 
 The gain threshold $g_{min}$ is the efficiency dial: Economy requires an added connection to deliver most of its proportional share, Performance accepts small gains.
 
+As built in Phase 4B (`resource-manager`, `controller.rs`). The state machine is the pseudo-code above, rule for rule and in its order. It is asked once an epoch with what the download did, the time included, and answers with a target and the reason for it. What the pseudo-code leaves open is settled as follows:
+
+- **The ramp.** An addition is tried in one epoch and judged in the next, so each step takes two epochs: 1, 2, 4, 6, 8. Balanced reaches eight connections after seven epochs, 21 s; Performance reaches sixteen after fifteen, 45 s. The table's "1 → 2 → 4 → 8" is this sequence.
+- **Which connections count.** `active` is what a download has or is trying to have. A connection that was turned away still counts in the epoch in which that happened, so that "one fewer than the download had" is what the server accepted.
+- **An addition that never happened**, because no permit was to be had or nothing was left to split, is not judged. The target returns to what the download has, without a hold-down: every connection that is added is added under judgement.
+- **A rule that takes a connection away while an addition is being judged** ends the judgement. For the limiter and the disk it counts as an addition that failed, with its hold-down; without that a download under a speed limit would add a connection and shed it again without end.
+- **The dead band** is applied to the comparison of the two rates: a change of less than a tenth is no change, and its gain is zero.
+- **Without a rate nothing is added.** A download that delivered nothing in an epoch has nothing to compare an addition with.
+- **A ceiling that falls** below the target, because another download has started or a host has pushed back, lowers the target at the next decision.
+- **The host's ceiling** after errors is part of the controller's answer and is kept by the connection manager (section 12), which holds every download to it. The controller keeps no copy: for exactly as long as that ceiling lasts, its own cool-down forbids every addition.
+- **Cool-downs and hold-downs** only grow within one download. The design names no way back, and none was built.
+- **The two vetoes without a number.** The design names a processor ceiling "of the mode" and "low system memory" and gives neither a value. Initial values, chosen in Phase 4B: the process may use 0.25, 0.50 and 1.00 of one logical processor in Economy, Balanced and Performance before nothing more is added, set against the cost measured in Phase 4A of about 1 s of processor time for a gibibyte and 1.5 s over TLS; and less than one twentieth of the system's memory available counts as low. Phase 10 tunes them with the rest.
+
+Tested without a network: the six scenarios above, each asserting the targets and the times at which they change; each rule by itself; and a property test over random epochs in which the test reckons for itself what the controller must have decided. Nineteen deliberate mistakes in the state machine were each caught by the property test and by at least one other test (`reports/data/phase-4b/controller-proof.txt`).
+
 ## 14. Bandwidth limiter
 
 Three levels of token bucket: global, queue and download. A worker reserves from all applicable buckets before accepting bytes and sleeps for the longest delay returned.
@@ -495,6 +510,7 @@ Known gap: an expired address that answers `200` with a web page instead of a re
 | Checkpoint interval | 30 s | 10 s | 10 s |
 | Progress events | 2 per second | 4 per second | 4 per second |
 | Engine process priority | Below normal | Normal | Normal |
+| Processor share above which no connection is added (added in Phase 4B, section 13) | 0.25 | 0.50 | 1.00 |
 | Media jobs / threads per job | 1 / 1 | 1 / half the cores | 2 / cores − 1 |
 
 - Users may lower any ceiling in any mode and raise them in Performance up to 32 per download and 64 global.

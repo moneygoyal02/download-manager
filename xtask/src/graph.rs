@@ -31,6 +31,8 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
     ("platform-services", &["ipc-protocol"]),
     ("network-manager", &["ipc-protocol", "platform-services"]),
     ("segment-manager", &["ipc-protocol", "platform-services"]),
+    // Modes, the controller and the readings of the system: a leaf like the two above.
+    ("resource-manager", &["ipc-protocol", "platform-services"]),
     // The coordinator joins the network side and the write path. It does not reach storage:
     // file content has no way into the database (section 18.3, layer 1).
     (

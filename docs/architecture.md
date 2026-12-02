@@ -147,7 +147,7 @@ download-manager/
 └── README.md
 ```
 
-Crates and packages are created when their first real code is written. No empty placeholders are added for later phases. After Phase 4A these exist: `apps/desktop`, `apps/engine`, `crates/ipc-protocol`, `crates/platform-services`, `crates/storage`, `crates/service-host`, `crates/network-manager`, `crates/segment-manager`, `crates/download-engine`, `packages/protocol`, `tests/support`, and the development tool `xtask`.
+Crates and packages are created when their first real code is written. No empty placeholders are added for later phases. After Phase 4A these exist: `apps/desktop`, `apps/engine`, `crates/ipc-protocol`, `crates/platform-services`, `crates/storage`, `crates/service-host`, `crates/network-manager`, `crates/segment-manager`, `crates/download-engine`, `packages/protocol`, `tests/support`, and the development tool `xtask`. Phase 4B added `crates/resource-manager`.
 
 Additions to the structure suggested in the brief, and why:
 
