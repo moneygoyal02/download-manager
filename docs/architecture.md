@@ -3,8 +3,8 @@
 | | |
 |---|---|
 | Phase | 2 — Architecture |
-| Status | Approved by the project owner on 2026-12-01, with the conditions recorded in `roadmap.md` §2. Built so far, and verified on Windows only: the foundation and shell of Phase 3 and the single-connection engine of Phase 4A (`reports/`) |
-| Revision | 4 (2026-12-02): what Phases 3 and 4A put in place (sections 4, 13 and 18.3). Revision 3 (2026-12-01) added the privacy enforcement layers of section 18.3; revision 2 the owner's decisions and section 18 |
+| Status | Approved by the project owner on 2026-12-01, with the conditions recorded in `roadmap.md` §2. Built so far, and verified on Windows only: the foundation and shell of Phase 3 and the single-connection engine of Phase 4A (`reports/`). Phase 4B is approved and being built |
+| Revision | 5 (2026-12-02): decision AD-05 revised and rule 10 of section 4 made exact, by the owner's decisions D24 and D26 on the plan of Phase 4B; neither is built yet. Revision 4 (2026-12-02): what Phases 3 and 4A put in place (sections 4, 13 and 18.3). Revision 3 (2026-12-01) added the privacy enforcement layers of section 18.3; revision 2 the owner's decisions and section 18 |
 | Working title | `dlm` (placeholder until the owner confirms branding; see `roadmap.md` §2.2) |
 | Companion documents | `feature-spec.md`, `download-engine.md`, `api.md`, `database.md`, `security.md`, `performance.md`, `roadmap.md`, `phase-3-plan.md`, `phase-4a-plan.md` |
 
@@ -169,7 +169,7 @@ Dependency rules, enforced in CI:
 7. Only `network-manager` may use an HTTP, TLS or socket client library. No other first-party crate may name one as a dependency or use one in code. Local IPC endpoints belong to `platform-services`. Network-capable libraries that arrive only through the desktop framework are listed with the reason, audited in the built program and covered by runtime tests.
 8. No telemetry, analytics or crash-upload dependency is allowed in the Rust or JavaScript dependency graphs.
 9. Only `platform-services`, `media-manager` and `ffmpeg-worker` may start another program.
-10. `unsafe` code is forbidden outside `platform-services`.
+10. `unsafe` code is forbidden everywhere but in one file, `crates/platform-services/src/windows.rs`. That file may make five named calls to Windows and no others; each is behind a function that is safe to call. A sixth call, or a second file, needs a decision of the owner (decision D26 of `roadmap.md`, which lists the five). Until Phase 4B has built that file, no crate contains `unsafe` code at all.
 11. `storage` does not depend on any crate that handles file content, and its public functions accept typed metadata only.
 
 Rules 7 to 11 are enforced by the compiler and by lint configuration as well as by graph checks. Section 18.3 describes the layers.
@@ -443,7 +443,7 @@ State after Phase 4A, on Windows only (`reports/phase-4a.md`):
 
 ## 16. Decisions
 
-AD-01 to AD-14 were approved by the project owner on 2026-12-01. AD-15 to AD-17 record the owner's additional requirements from the same review.
+AD-01 to AD-14 were approved by the project owner on 2026-12-01. AD-15 to AD-17 record the owner's additional requirements from the same review. AD-05 was revised by the owner on 2026-12-02 (decision D24 of `roadmap.md`); its history is below the table.
 
 | ID | Decision | Alternatives considered | Reason |
 |---|---|---|---|
@@ -451,7 +451,7 @@ AD-01 to AD-14 were approved by the project owner on 2026-12-01. AD-15 to AD-17 
 | AD-02 | One partial file with positional writes | One file per segment, joined at the end | No rebuild pass, half the disk writes, half the peak disk use |
 | AD-03 | Dynamic segmentation by stealing unrequested tails, with bounded request spans | Fixed split into N parts up front | Connections are reused, nothing is aborted, parts stay balanced as conditions change |
 | AD-04 | Start with one connection and grow on measured gain | A fixed count such as 8 or 16 | The brief forbids unnecessary connections; many servers gain nothing from more |
-| AD-05 | reqwest with rustls; HTTP/1.1 for segmented transfers | hyper directly; HTTP/2 multiplexing; libcurl bindings | Redirect, proxy and resolver hooks are available; parallel HTTP/2 streams share one connection's limits |
+| AD-05 | hyper used directly, with rustls; HTTP/1.1. The engine opens every connection itself and owns it (revised 2026-12-02) | reqwest, which is built on hyper and keeps a pool of connections of its own; HTTP/2 multiplexing; libcurl bindings | The engine must never open a connection it does not need, and must be able to prove it: a permit has to live exactly as long as its connection, and that needs a connection the engine holds itself. Parallel HTTP/2 streams share one connection's limits |
 | AD-06 | rusqlite with bundled SQLite on a single writer thread | SQLx | Fits the single-writer design; same SQLite version everywhere |
 | AD-07 | Sync file data, then record progress | Record first; never sync | The record can never claim bytes that are not on disk |
 | AD-08 | Named pipe / Unix socket with OS access control, JSON frames | Localhost HTTP or WebSocket; gRPC | No listener reachable from browsers or other users; negligible encoding cost at these rates |
@@ -464,6 +464,8 @@ AD-01 to AD-14 were approved by the project owner on 2026-12-01. AD-15 to AD-17 
 | AD-15 | No accounts, no project servers, no telemetry; all state is local | Cloud sync, usage analytics, crash upload | Owner requirement; removes whole classes of privacy risk and any cloud dependency |
 | AD-16 | Outbound network access is confined to one crate | Any crate may use an HTTP client | Makes "nothing else is transmitted" something CI can check |
 | AD-17 | Sequential in-order writing is the always-available fallback, chosen by declared capability and by observed behaviour | Assuming positional and sparse writes work everywhere | Owner condition on AD-02 |
+
+**History of AD-05.** As approved on 2026-12-01 it read: "reqwest with rustls; HTTP/1.1 for segmented transfers", with "hyper directly" among the alternatives, for the reason that "redirect, proxy and resolver hooks are available". Phase 4A was built on it. That phase found what the decision had not weighed: reqwest decides inside its own pool whether a request travels on an existing connection or opens a new one, so the engine could not own a connection, could not count its connections exactly, and could not tie a permit to the life of a connection (`reports/phase-4a.md`). Of the hooks the decision named, redirects are followed by hand in any case, because every hop is checked, and the resolver hook exists one level down as well. The owner decided for hyper directly on 2026-12-02 (`phase-4b-plan.md` §2.1, option 2). Until step 2 of that plan is built, the code still uses reqwest.
 
 ## 17. Risks
 

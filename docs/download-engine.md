@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Phase | 2 — Architecture (built in Phases 4–6, tuned in Phase 10) |
-| Status | Approved by the project owner on 2026-12-01, on condition that the partial-file strategy is tested across filesystems and keeps a reliable fallback (sections 8.3 and 8.5). Amended on 2026-12-02 with the decisions taken for Phase 4A (`roadmap.md`, D19 and D21): sections 4.1, 12, 15 and 18. Amended again the same day with what building Phase 4A settled: sections 4.1, 6.1, 7, 8.1, 10, 12, 15 and 16, each marked "as built in Phase 4A", and with the owner's decisions D22 and D23 on closing that phase: sections 4.4, 8.1, 15 and 19. The single-connection part exists and was measured on Windows (`reports/phase-4a.md`) |
+| Status | Approved by the project owner on 2026-12-01, on condition that the partial-file strategy is tested across filesystems and keeps a reliable fallback (sections 8.3 and 8.5). Amended on 2026-12-02 with the decisions taken for Phase 4A (`roadmap.md`, D19 and D21): sections 4.1, 12, 15 and 18. Amended again the same day with what building Phase 4A settled: sections 4.1, 6.1, 7, 8.1, 10, 12, 15 and 16, each marked "as built in Phase 4A", and with the owner's decisions D22 and D23 on closing that phase: sections 4.4, 8.1, 15 and 19. The single-connection part exists and was measured on Windows (`reports/phase-4a.md`). Amended on 2026-12-02 with the owner's decisions on the plan of Phase 4B (`roadmap.md`, D24, D25 and D29): sections 2, 8.1, 12 and 16, each marked as decided and not yet built |
 | Crates | `download-engine`, `network-manager`, `segment-manager`, `resource-manager` |
 | Brief sections | §5, §6, §13, §21 |
 
@@ -48,7 +48,7 @@
                               |                     |
                         +-----v---------+     +-----v----------+
                         | Writer pool   |<----| HTTP client    |
-                        | positional I/O| blk | reqwest+rustls |
+                        | positional I/O| blk | hyper + rustls |
                         +---------------+     +----------------+
 ```
 
@@ -230,6 +230,7 @@ network chunk -> limiter -> pooled block -> bounded write queue -> writer thread
 ### 8.1 Buffers and backpressure
 
 - Blocks come from a fixed pool: block count × block size equals the mode's buffer budget (section 16).
+- The pool is the engine's, shared by its downloads (decided with the plan of Phase 4B, `roadmap.md` D29; built in that phase). Every active download is guaranteed two blocks; the rest go to whichever download needs them. Phase 4A built one pool per download, which was the same thing while there was one download. With one pool each, five downloads in Performance mode could hold 240 MiB of blocks, and the engine's memory target would mean nothing.
 - A worker that cannot obtain a block waits. While it waits it does not read its socket, so TCP flow control slows the sender. This single mechanism bounds memory regardless of file size, connection count or disk speed.
 - There is one user-space copy per byte (network chunk into block). TLS decryption is expected to dominate CPU cost, so removing this copy is not planned unless profiling shows it matters.
 - A partly filled block is flushed when its request ends, at a checkpoint, on pause, or after 1 s without data.
@@ -339,13 +340,13 @@ A computed hash with nothing to compare against is shown as a computed value, no
 
 - **Permits**: a global connection semaphore, a per-host cap (scheme + host + port) and a per-download cap. A worker holds one permit of each kind for as long as it owns a connection.
 - **Fair share**: with several active downloads the global budget is divided by priority weight, $cap_d = \max\bigl(1, \lfloor C_{global} \cdot w_d / \sum w \rfloor\bigr)$. A download above its share shrinks at request boundaries; nothing is aborted.
-- **Per-host memory** (in memory, expiring): a connection ceiling learned from `429`/`503` or refused connections, recent TTFB, and whether the host handled ranges correctly.
-- **Reuse**: keep-alive pooling. Idle connections are closed after 30 s, and the pool is emptied when the last download for a host ends.
+- **Per-host memory** (in memory, expiring): a connection ceiling learned from `429`/`503` or refused connections, recent TTFB, and whether the host handled ranges correctly. It lives as long as the engine process and is never stored; a learned ceiling expires after the controller's cool-down.
+- **Reuse**: a worker keeps its connection for one request span after another (section 6.1) and closes it when it retires. There is no pool of idle connections (decided with the plan of Phase 4B, D29): nothing stays open that nobody uses. Keeping a connection for the next download from the same host can be added when measurements show a gain. As approved on 2026-12-01 this item read "keep-alive pooling; idle connections are closed after 30 s, and the pool is emptied when the last download for a host ends".
 - **Timeouts**: connect 15 s; no overall timeout; a read stall of 30 s without bytes replaces the connection; an optional low-speed threshold does the same. As built in Phase 4A, the stall timeout also bounds the wait for the headers of a response; the low-speed threshold is not built yet.
-- **Counting connections exactly** (found in Phase 4A). The HTTP library hands a finished connection back to its pool from a task of its own. A request that is sent before that task has run finds the pool empty and opens a second connection. The session therefore yields once before every request. On a runtime with one asynchronous thread that closes the gap completely, and the harness runs on one. On several threads a spare connection stays possible in a rare interleaving: none was seen in 8,000 spans on four threads, and none is ruled out. Phase 4B's permits must count connections exactly, so its plan has to choose between a connector layer of the project's own and using the HTTP library one level lower.
+- **Counting connections exactly** (found in Phase 4A). The HTTP library hands a finished connection back to its pool from a task of its own. A request that is sent before that task has run finds the pool empty and opens a second connection. The session therefore yields once before every request. On a runtime with one asynchronous thread that closes the gap completely, and the harness runs on one. On several threads a spare connection stays possible in a rare interleaving: none was seen in 8,000 spans on four threads, and none is ruled out. Phase 4B's permits must count connections exactly, so its plan has to choose between a connector layer of the project's own and using the HTTP library one level lower. **Decided on 2026-12-02 (D24):** one level lower. hyper is used directly in place of reqwest, the engine opens every connection itself, and a permit lives exactly as long as its connection. Until step 2 of `phase-4b-plan.md` is built, this item describes the code as it is.
 - **HTTP version**: Phase 4A speaks HTTP/1.1 only. Segmented transfers use HTTP/1.1, one TCP connection per segment. HTTP/2 streams share a single TCP connection, and with it one congestion window and any per-connection rate limit, so segmenting over them gains little. HTTP/2 is a fallback for servers that refuse HTTP/1.1. HTTP/3 is not in v1.
 - **TLS**: rustls checks certificates itself, against the operating system's list of authorities together with Mozilla's list compiled into the program (`roadmap.md`, D19). No other host is contacted while a certificate is checked: there is no revocation lookup and no fetching of missing certificates, so a server that sends an incomplete chain fails. TLS 1.2 and 1.3 only. Certificate errors are never bypassed.
-- **Proxies**: system proxy by default; manual HTTP(S) or SOCKS5 with credentials held in the OS keychain. Built in Phase 4B. Until then every connection is direct, and proxy settings and proxy environment variables are ignored.
+- **Proxies**: system proxy by default; manual HTTP(S) or SOCKS5 with credentials held in the OS keychain. Built in Phase 4D, a phase of their own after 4C (D25). Until then every connection is direct, and proxy settings and proxy environment variables are ignored.
 
 ## 13. Adaptive concurrency
 
@@ -486,7 +487,8 @@ Known gap: an expired address that answers `200` with a web page instead of a re
 | Media jobs / threads per job | 1 / 1 | 1 / half the cores | 2 / cores − 1 |
 
 - Users may lower any ceiling in any mode and raise them in Performance up to 32 per download and 64 global.
-- Thread counts are fixed and small: async workers = min(4, logical cores), parked when idle; blocking pool of at most 8 threads with a 10 s keep-alive. Modes change permits, not threads, so switching mode needs no restart. As built in Phase 4A, the harness runs one download on one asynchronous thread, for the reason given in section 12; it had 7 threads at most in every measured run. The count for an engine with several downloads is settled in Phase 4B.
+- What Phase 4B enforces of this table (decided with its plan, D29): the three connection ceilings, the starting connections, the required gain, the epoch, the buffer pool as the engine's, the write block and the rate of progress events. The ceiling on active downloads is admission and arrives with the queues of Phase 6. The engine's process priority arrives in Phase 7, when the engine is a process of its own. Checkpoints are Phase 4C and media jobs Phase 9.
+- Thread counts are fixed and small: async workers = min(4, logical cores), parked when idle; blocking pool of at most 8 threads with a 10 s keep-alive. Modes change permits, not threads, so switching mode needs no restart. As built in Phase 4A, the harness runs one download on one asynchronous thread, for the reason given in section 12; it had 7 threads at most in every measured run. The count for an engine with several downloads is settled in Phase 4B, by measurement: 2 GiB over TLS on eight connections, once with one asynchronous thread and once with four (D29).
 - When the window is hidden or minimised the UI unsubscribes: progress events, statistics sampling and thumbnail work stop. Transfers are unaffected.
 
 ## 17. Timers and wake-ups

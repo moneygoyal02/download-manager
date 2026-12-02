@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | Phases 1 and 2 approved on 2026-12-01. Phase 3 closed on 2026-12-02, verified on Windows only (`reports/phase-3.md`). Phase 4A was approved on 2026-12-02 (`phase-4a-plan.md`, decisions D19 to D21), built and reported the same day, and **closed on 2026-12-02** with the owner's decisions D22 and D23 (`reports/phase-4a.md` §9), verified on Windows only. The plan of Phase 4B is written and waits for the owner's approval (`phase-4b-plan.md`); no code for it exists |
-| Revision | 9 (2026-12-02); history in section 9 |
+| Status | Phases 1 and 2 approved on 2026-12-01. Phase 3 closed on 2026-12-02, verified on Windows only (`reports/phase-3.md`). Phase 4A closed on 2026-12-02, verified on Windows only (`reports/phase-4a.md`). Phase 4B was approved on 2026-12-02 (`phase-4b-plan.md`, decisions D24 to D29) and is in progress |
+| Revision | 10 (2026-12-02); history in section 9 |
 
 ## 1. Repository and environment inspection
 
@@ -60,12 +60,18 @@ Decisions made by the project owner on 2026-12-01, in two reviews.
 | D21 | Phase 4A plan | **Approved 2026-12-02** | `phase-4a-plan.md`, with the twelve differences from the approved design listed in its §2.3. The documents they touch were brought into line the same day |
 | D22 | The target "memory independent of file size" | **Decided 2026-12-02** | Measured in Phase 4A: the peak private memory of the harness was 7.2 MiB for a 256 MiB transfer and 20.2 MiB for an 8 GiB one, 13.1 MiB apart, where the target said less than 8. The file size was not the cause: the buffers of the 16 MiB pool are allocated when first needed, and the short transfer ended before it needed more than five of sixteen. Decision (option A of `reports/phase-4a.md` §7.1): the engine stays as built, and the target is reworded as what it guarantees: the peak memory of one transfer never exceeds the buffer pool of its mode by more than 8 MiB, whatever the file size, and two transfers that both fill the pool differ by less than 8 MiB (`performance.md` §1). One more measurement compared the two sizes like with like, with the disk held back so that both fill the pool: 20.30 and 20.23 MiB, 0.07 MiB apart. Not chosen: allocating the whole pool at the start of every download, and a smaller pool |
 | D23 | The referrer: on the later requests of a download, and along a redirect to another origin | **Decided 2026-12-02** | Both yes. (a) The referrer is still not sent unless a server refuses the first request without it; from that retry on it goes with every request of the same download, so a server that demands it each time delivers the whole file. (b) It follows a redirect, also to another origin, cut down as a browser cuts it: that origin is told the origin of the page the link was found on, never its path or query. Built and tested on the same day; the full rule and the table of everything a download sends are in `download-engine.md` §4.4 |
+| D24 | How the engine holds a connection | **Decided 2026-12-02** | hyper is used directly in place of reqwest, so that a connection is a thing a worker owns and a permit lives exactly as long as its connection (option 2 of `phase-4b-plan.md` §2.1). This revises decision AD-05 of `architecture.md`. No crate is new to the lockfile; twelve leave the engine's graph. Every test of Phase 4A must pass unchanged in what it asserts |
+| D25 | When proxies are built | **Decided 2026-12-02** | In a phase of their own, 4D, after 4C. Until then every connection is direct, and proxy settings and proxy environment variables are ignored |
+| D26 | The first `unsafe` code | **Approved 2026-12-02** | Five calls of `windows-sys`, and only these: `GetVolumeInformationByHandleW`, `DeviceIoControl` with `FSCTL_SET_SPARSE`, `GetDiskFreeSpaceExW`, `GetProcessTimes` and `GlobalMemoryStatusEx`. Only in `crates/platform-services/src/windows.rs`, each behind a function that is safe to call. `unsafe` stays forbidden in every other crate and file, and `cargo xtask check-architecture` enforces "exactly this file". A sixth call, or a second file, needs a new decision |
+| D27 | Filesystems tested on this machine | **Approved 2026-12-02** | The tests may create and remove one scratch folder, `D:\dlm-test-scratch`, holding at most 1 GiB at a time, for the cases with a second volume. No USB stick has been offered, so exFAT and FAT32 are covered by injected faults only and are reported as untested on real volumes, like every filesystem that needs CI |
+| D28 | One segmented download from a real site | **Approved 2026-12-02** | One run by hand of the address of D20, with the Balanced defaults but at most four connections to that host, after the tests pass. The outcome and the connections are reported |
+| D29 | Phase 4B plan | **Approved 2026-12-02** | `phase-4b-plan.md`, with the seven differences from the approved design listed in its §2.6: among them, one buffer pool for the whole engine instead of one per download, and no pool of idle connections |
 
 ### 2.1 Still open
 
 | Item | Must be settled by | Reason |
 |---|---|---|
-| The Phase 4B plan and its five decisions (`phase-4b-plan.md` §2): how the engine holds a connection, when proxies are built, the first `unsafe` code, which filesystems can be tested here, one segmented download from a real site | Before any Phase 4B code is written | Two of them change something the project has had until now: the HTTP library of decision AD-05, and the rule that no crate contains `unsafe` code |
+| A USB stick formatted as exFAT, and later as FAT32 (D27) | Optional; before the filesystem tests of Phase 4B are run | These are the two filesystems on which the fallback to one connection must take over. Without a stick they stay untested on real volumes |
 | Page isolation on macOS and Linux | Before either system is called supported | The measures that cut the WebView off from the network exist for WebView2 only. WebKit needs its own, and the isolation self-test must pass on each system |
 | Branding (D2) | Before Phase 7 starts, and before any build leaves this machine | Phase 7 is the first time identifiers are registered outside the app's own folders: native-messaging host names and extension ids |
 | Project licence (D9) | Before the repository or any build is shared with anyone else | The licence file, the dependency policy and tool distribution depend on it |
@@ -103,6 +109,7 @@ The owner's priority order, mapped to phases. The phase numbers of the original 
 | 1, 2 | Rust download engine; reliable HTTP/HTTPS downloads | 4A |
 | 3 | Adaptive segmented downloading | 4B |
 | 4 | Pause, resume and crash recovery | 4C |
+| — | Proxies (decision D25) | 4D |
 | 5 | Local SQLite persistence | 5A |
 | 6 | Engine integrated with the Tauri interface | 5B |
 | 7 | Queues, scheduling and bandwidth controls | 6 |
@@ -126,8 +133,9 @@ Each phase ends with the report in section 6 and does not start until the previo
 | 2 Architecture | System, engine, IPC, database, security, platform abstractions | Done: documents approved with the conditions in section 2 |
 | 3 Foundation and shell skeleton | See `phase-3-plan.md` | See `phase-3-plan.md` §6 |
 | 4A Reliable HTTP/HTTPS | See `phase-4a-plan.md`. Single-connection transfers: probe, metadata, redirects, URL policy, response validation, bounded write path, consecutive request spans on one connection, sequential mode, retries and the error table, CLI harness, fault-injection server | Every non-segmented case in `architecture.md` §13 "Engine integration" passes; memory-flatness test passes; hashes match in every test; baseline for S2 (one connection) and S6 recorded. **Closed on 2026-12-02**, verified on Windows only (`reports/phase-4a.md`). All of this holds, the memory target in the wording of decision D22 |
-| 4B Adaptive segmentation | See `phase-4b-plan.md`, which waits for the owner's approval. Segment map, work stealing over the request spans built in 4A, connection manager, proxies, adaptive controller, resource modes, allocation strategies and the sequential fallback | Segmented tests and controller scenarios pass; the filesystem matrix in `download-engine.md` §8.5 has run, and every filesystem either passes segmented mode or demonstrably falls back with a correct file; untested rows are listed as untested; S2 (eight connections), S3 and S4 recorded |
+| 4B Adaptive segmentation | See `phase-4b-plan.md`, approved on 2026-12-02 (D24 to D29); in progress. Connections the engine owns (hyper in place of reqwest), segment map, work stealing over the request spans built in 4A, connection manager, adaptive controller, resource modes, allocation strategies and the sequential fallback | Segmented tests and controller scenarios pass; the filesystem matrix in `download-engine.md` §8.5 has run, and every filesystem either passes segmented mode or demonstrably falls back with a correct file; untested rows are listed as untested; S2 (eight connections), S3 and S4 recorded |
 | 4C Pause, resume, crash recovery | Checkpoint ordering, `downloads` and `segments` persistence, resume revalidation, start-up recovery | Kill-and-restart loop of at least 200 random kill points produces correct files; changed-source and pause/resume tests pass |
+| 4D Proxies | Decision D25. A proxy the user names (HTTP, and SOCKS5) and the system's proxy; the address rules, the record of connections and the connection ceilings in the form they take when a proxy stands between; a proxy's credentials. Its plan names any crate it needs before one is added | With a proxy configured, every connection of a download goes to the proxy and nowhere else, and the tests show it; without one, nothing changes; the answer `407` is reported as `proxy_auth_required`; the address rules hold as far as they can be enforced locally, and what cannot be enforced is stated |
 | 5A Local persistence | Full schema, list queries, event history, retention, backups, attention flows, migrations | Every state survives restart; migration tests pass; S5 and the engine side of S12 recorded |
 | 5B Desktop integration | Download list, Add URL and batch dialogs, toolbar actions, details, attention prompts, tray actions, background settings, notifications; browser-driven and WebDriver tests | End-to-end add, pause, resume, reload mid-download and close-window mid-download pass on Windows and Linux; S9, S11 and the interface side of S12 recorded |
 | 6 Download management | Queues, priorities, scheduler, limiter, categories, filename templates, conflict policies | Schedule tests including daylight-saving cases; measured rate within ±5 % of the limit over 30 s; queues recover after restart |
@@ -169,7 +177,7 @@ A feature is reported as complete only when its engine behaviour exists and is t
 |---|---|---|---|
 | Desktop app works on all targeted platforms | 3–12 | CI green on three OSes; manual checklist per OS | The shell of Phase 3 works on Windows. Nothing built or run on macOS or Linux |
 | Native engine downloads actual files | 4A | Integration tests with hash checks | Holds on Windows for the harness `dlm-engine`: 137 tests run the engine against a fault-injection server, with a hash check wherever a file is completed, and one download from a public site was verified against its published SHA-256 (`reports/phase-4a.md`). The desktop program cannot download yet (5B). Linux and macOS not run |
-| Multi-segment downloading works where supported | 4B | Segmented tests; S3; filesystem matrix | Not started |
+| Multi-segment downloading works where supported | 4B | Segmented tests; S3; filesystem matrix | Plan approved on 2026-12-02; being built |
 | Pause and resume work | 4C | Pause, resume and revalidation tests | Not started |
 | Downloads survive frontend closure | 5B, 7 | End-to-end tests | Not started |
 | State recovers after restart | 4C, 5A | Kill-and-restart loop | Not started |
@@ -203,7 +211,7 @@ A feature is reported as complete only when its engine behaviour exists and is t
 | §19 Resource monitoring | `architecture.md` §12 |
 | §20 Testing, §21 Acceptance criteria | `architecture.md` §13; `performance.md` |
 | §22 Repository structure | `architecture.md` §4 |
-| §23 Phases, §24 Workflow, §25 Definition of Done | This document; `phase-3-plan.md`; `phase-4a-plan.md` |
+| §23 Phases, §24 Workflow, §25 Definition of Done | This document; `phase-3-plan.md`; `phase-4a-plan.md`; `phase-4b-plan.md` |
 | Owner's privacy and resource requirements (2026-12-01) | `architecture.md` §18; `security.md` §12 |
 
 ## 9. Revision history
@@ -219,3 +227,4 @@ A feature is reported as complete only when its engine behaviour exists and is t
 | 7 | 2026-12-02 | Phase 4A plan approved. D19 (trusted certificate authorities: the system's list plus a built-in one; CDLA-Permissive-2.0 accepted for it), D20 (one check against a real site) and D21 (the plan and its differences from the design) recorded. Request spans moved from 4B to 4A, proxies placed in 4B |
 | 8 | 2026-12-02 | Phase 4A built, tested and measured on Windows and delivered with its report. Two open decisions recorded: D22, the memory target, which was not met as it is written, and D23, where the referrer may travel. `dlm-engine` exists as the engine's harness. Platform table and Definition of Done tracker brought up to date |
 | 9 | 2026-12-02 | Phase 4A closed. D22 decided: the engine stays as built and the memory target is reworded as a ceiling that does not depend on file size; one more measurement, like with like, confirms it. D23 decided: the referrer stays for the later requests of a download whose server demanded it, and follows a redirect in its cut-down form; built and tested. The plan of Phase 4B written, with five decisions for the owner |
+| 10 | 2026-12-02 | Phase 4B plan approved, with the owner's decisions D24 to D29: hyper directly in place of reqwest (revises AD-05), proxies moved to a new Phase 4D after 4C, the first `unsafe` code confined to five calls in one file, a scratch folder on the second volume for the filesystem tests, one segmented download from a real site, and the plan with the differences of its §2.6. The pending tests of the desktop program were repeated on the rebuilt program |

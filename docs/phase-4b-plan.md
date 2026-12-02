@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | **For the owner's approval.** Nothing in this plan has been built. No engine code for Phase 4B is written until the owner has answered section 2 |
-| Revision | 1 (2026-12-02): the plan as presented |
+| Status | **Approved by the owner on 2026-12-02**, including section 2.6, with the answers recorded in section 14 (decisions D24 to D29 of `roadmap.md`). In progress |
+| Revision | 2 (2026-12-02): the owner's answers recorded in section 14; sections 1 to 13 are the plan as it was presented and approved, unchanged. Revision 1 (2026-12-02): the plan as presented |
 | Builds on | `roadmap.md` §4 (row 4B), `download-engine.md` §5, §6.2, §8.3 to §8.5, §12, §13 and §16, `performance.md`, `reports/phase-4a.md` |
 
 ## 1. Scope, conditions and order
@@ -439,3 +439,16 @@ Nothing below is changed before the owner has answered.
 | `security.md` | §3: how "no request body" and "no bypass" are enforced after Decision A |
 | `performance.md` | Nothing before the measurements |
 | `xtask/baselines` | The reviewed dependencies of `network-manager`, `platform-services` and `resource-manager`; the import baseline of `dlm-engine` when step 2 has been built |
+
+## 14. The owner's answers
+
+Given on 2026-12-02. Sections 1 to 13 are left as they were presented; where a section offers a choice, this section says which one holds.
+
+| Decision | Answer | Recorded as | What follows from it |
+|---|---|---|---|
+| A (section 2.1) | **Option 2**: hyper directly in place of reqwest, so that connections and permits match one to one | D24 | Decision AD-05 of `architecture.md` §16 is revised. The dependencies of section 6 apply as written there. Step 2 of section 5 is the port, and every test of Phase 4A must pass unchanged in what it asserts |
+| B (section 2.2) | **Proxies move to a Phase 4D after 4C** | D25 | No proxy code in 4B. Every connection stays direct; proxy settings and proxy environment variables stay ignored. The two extra steps mentioned under section 5 do not exist |
+| C (section 2.3) | **Approved**: only the five calls of `windows-sys`, only in `crates/platform-services/src/windows.rs`, enforced by `cargo xtask check-architecture` | D26 | Step 4 of section 5. A sixth call or a second file is stop condition 3 of section 11 |
+| D (section 2.4) | **Approved**: `D:\dlm-test-scratch` may be created and removed, holding at most 1 GiB at a time. The line about a USB stick was left as the template text | D27 | The cases with a second volume run on drive D:. **No stick has been offered**, so exFAT and FAT32 are tested by injected faults only and are reported as untested on real volumes. I ask once more when step 10 is reached; a stick offered then is used as section 2.4 describes |
+| E (section 2.5) | **Yes**: one run of the Ubuntu mini ISO with the Balanced defaults, capped at four connections, once the tests pass | D28 | Done by hand in step 12, with `--max-connections 4`; reported with its connections and its hash |
+| The plan, with section 2.6 | **Approved** | D29 | The seven differences of section 2.6 hold |

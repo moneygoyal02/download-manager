@@ -23,7 +23,7 @@ One thing on screen is not the application's own code. The window is drawn by th
 
 ## Status
 
-**Phase 4A, the first part of the download engine, is complete on Windows; the owner closed it on 2026-12-02 ([docs/reports/phase-4a.md](docs/reports/phase-4a.md)). The plan of Phase 4B, more than one connection per download, is written and waits for the owner's approval ([docs/phase-4b-plan.md](docs/phase-4b-plan.md)); none of it is built.** Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phases 1 and 2 were approved on 2026-12-01.
+**Phase 4A, the first part of the download engine, is complete on Windows; the owner closed it on 2026-12-02 ([docs/reports/phase-4a.md](docs/reports/phase-4a.md)). The plan of Phase 4B, more than one connection per download, was approved by the owner on 2026-12-02 ([docs/phase-4b-plan.md](docs/phase-4b-plan.md)) and is being built; nothing of it is finished.** Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phases 1 and 2 were approved on 2026-12-01.
 
 What exists:
 
@@ -33,8 +33,9 @@ What exists:
 What does not exist yet:
 
 - **The desktop program cannot download anything.** The engine is not connected to it; that happens in Phases 4C and 5B. The program was rebuilt and still contains no networking code.
-- More than one connection per download, and everything that depends on it (Phase 4B).
+- More than one connection per download, and everything that depends on it (Phase 4B, in progress).
 - Pause, resume after the program has ended, and stored download state (Phase 4C).
+- Proxies (Phase 4D). Every connection is direct, and proxy settings are ignored.
 - Queues, scheduling, browser integration and media handling (Phases 6 to 9).
 
 | Item | State |
@@ -93,7 +94,7 @@ On Windows, seven scripts work on the built programs. None needs elevation. The 
 | Document | Contents |
 |---|---|
 | [docs/roadmap.md](docs/roadmap.md) | Environment inspection, decision record, implementation order, phases with exit criteria, Definition of Done tracker |
-| [docs/phase-4b-plan.md](docs/phase-4b-plan.md) | The next phase, for the owner's approval: several connections per download, the five decisions it needs, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
+| [docs/phase-4b-plan.md](docs/phase-4b-plan.md) | The phase in progress, as approved: several connections per download, the five decisions and the owner's answers to them, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
 | [docs/reports/phase-4a.md](docs/reports/phase-4a.md) | The Phase 4A report: what the engine does, where the build differs from the plan, tests and results, privacy checks, measurements, the two questions for the owner |
 | [docs/phase-4a-plan.md](docs/phase-4a-plan.md) | Phase 4A as approved, its outcome and the owner's review: scope, the owner's decisions, dependencies and licences, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
 | [docs/phase-3-plan.md](docs/phase-3-plan.md) | Phase 3 as planned: owner conditions, installations, work breakdown, dependencies, tests, exit criteria, measurements, privacy checks, commitments, and what happened along the way |
