@@ -219,6 +219,12 @@ impl SegmentMap {
         self.segments.iter().map(Segment::unrequested).sum()
     }
 
+    /// The largest part of the file that nobody has asked a server for: the most a further
+    /// connection could be given a half of, or, where nobody is fetching a segment, take whole.
+    pub fn largest_unrequested(&self) -> u64 {
+        self.segments.iter().map(Segment::unrequested).max().unwrap_or(0)
+    }
+
     /// How many bytes from the start of the file have arrived without a gap.
     pub fn contiguous(&self) -> u64 {
         self.segments
@@ -614,6 +620,7 @@ mod tests {
         assert_eq!((map.received(), map.remaining()), (0, 1000));
         assert!(!map.is_complete());
         assert_eq!((map.at_work(), map.unrequested(), map.contiguous()), (0, 1000, 0));
+        assert_eq!(map.largest_unrequested(), 1000);
         assert!(map.has_work_for_another(SMALLEST_SEGMENT));
         assert_eq!(map.check(), Ok(()));
 
@@ -685,6 +692,7 @@ mod tests {
         // The first connection was not disturbed: its cursor and its request are as they were.
         assert_eq!(map.segment(lower).unwrap().requested, 200);
 
+        assert_eq!((map.unrequested(), map.largest_unrequested()), (800, 400));
         // Both parts have 400 bytes nobody asked for. The first one in the file is cut.
         let third = map.next_work(THIRD, 100).unwrap().unwrap();
         assert_eq!(

@@ -43,6 +43,7 @@ pub use network_manager::{
 };
 pub use placement::PARTIAL_EXTENSION;
 pub use platform_services::OriginMark;
+pub use resource_manager::{Mode, ModeSettings, Tuning, UnknownMode};
 pub use retry::Backoff;
 use segment_manager::BufferPool;
 pub use segment_manager::{PoolStatistics, Sha256Digest, SpanLimits};

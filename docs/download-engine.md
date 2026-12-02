@@ -451,6 +451,24 @@ As built in Phase 4B (`resource-manager`, `controller.rs`). The state machine is
 - **Cool-downs and hold-downs** only grow within one download. The design names no way back, and none was built.
 - **The two vetoes without a number.** The design names a processor ceiling "of the mode" and "low system memory" and gives neither a value. Initial values, chosen in Phase 4B: the process may use 0.25, 0.50 and 1.00 of one logical processor in Economy, Balanced and Performance before nothing more is added, set against the cost measured in Phase 4A of about 1 s of processor time for a gibibyte and 1.5 s over TLS; and less than one twentieth of the system's memory available counts as low. Phase 10 tunes them with the rest.
 
+**Connected to a download** (`download-engine`, `coordinator.rs`). The coordinator of a ranged transfer asks the controller once an epoch, and only for a file that could have a second connection at all: one with a known size, on a volume and from a host that allow it. What it tells it:
+
+- *The rate* is what arrived in the epoch over the length of the epoch, for the whole download. An average over three seconds is its own smoothing, and it is not dragged along by the epochs before it, which a running average would be at the moment an addition is judged.
+- *Active* is the connections that have not ended, and those that were turned away in this epoch and ended for it.
+- *Errors* are counted by the connections themselves: every one that a server turned away, and every one that broke, could not be opened or stopped answering.
+- *Waiting for the disk* is the time the connections waited for a buffer of the pool or for the writer to take a block, over the length of the epoch times the connections.
+- *What is left* is the bytes still to fetch and the largest part nobody has asked for.
+- *The ceiling* is what the connection manager would let the download have at that moment (section 12): its own ceiling, the host's, what the host has taught, and its share of the engine's.
+- *The vetoes* are read from the system at that moment and at no other (`platform-services`, the two calls of D26).
+
+The answer sets how many connections the download aims at. More are added as soon as there is work for them; fewer come about as connections finish their spans, and nothing is cut off. The cool-down the controller would begin next is how long a host that turns a connection away is held to what it accepted. Every change of the target is an event of the download, with its reason. A number of connections that is fixed for a test or a measurement switches the controller off.
+
+Shown against the fault server, with epochs of 400 ms: a server that limits each connection takes a download from one to the eight of Balanced and to the two of Economy; one that limits all connections together gets a second connection only to try, twice as rarely each time; a disk that is the slow side keeps a fast server on one connection; a server that turns a fourth connection away has the target halved at once and is not asked again until the cool-down is over; a download that is given three connections has three.
+
+**What a download says about its connections.** Its numbers, published with its progress, include the connections it has at that moment: the permits it holds, which is the count the ceilings are held against (section 12). Its report at the end has the most it had at once, how many it opened in all, and, where something decided that it must stay on one, the reason in words. The harness prints all three, and the mode and the ceiling it was asked for (`dlm-engine download --mode <mode> --max-connections <n>`).
+
+Shown with the built program, in real time (`scripts\engine-harness-test.ps1`, `scripts\engine-network.ps1`): against a server that gives each connection one mebibyte per second, a download of a 20 MiB file adds its second connection after the first epoch of three seconds and ends in about 13.5 s, where the same download held to one connection needs 20 s. The last few mebibytes of a file come over fewer connections than the rest, because a part smaller than twice the smallest segment is not divided.
+
 Tested without a network: the six scenarios above, each asserting the targets and the times at which they change; each rule by itself; and a property test over random epochs in which the test reckons for itself what the controller must have decided. Nineteen deliberate mistakes in the state machine were each caught by the property test and by at least one other test (`reports/data/phase-4b/controller-proof.txt`).
 
 ## 14. Bandwidth limiter

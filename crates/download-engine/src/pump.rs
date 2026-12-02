@@ -4,6 +4,7 @@
 //! Nothing here waits for a timer while data arrives. A block that is full goes to the writer;
 //! when no block is free the socket is simply not read, which is what slows the sender down.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ipc_protocol::ErrorCode;
@@ -52,6 +53,9 @@ pub(crate) struct Pump<'a> {
     pub(crate) flush_after: Duration,
     /// The file may not grow beyond this many bytes.
     pub(crate) size_cap: Option<u64>,
+    /// Where the time is added up, in nanoseconds, that this body waits for the writer to take
+    /// a block: time in which the disk sets the pace.
+    pub(crate) waited_for_writer: Option<&'a AtomicU64>,
 }
 
 impl Pump<'_> {
@@ -145,10 +149,15 @@ impl Pump<'_> {
             if !block.is_empty() {
                 let length = block.len() as u64;
                 let offset = start + taken - length;
+                let handing_over = self.waited_for_writer.map(|_| Instant::now());
                 self.writer
                     .write(self.fence, offset, block)
                     .await
                     .map_err(write_halt)?;
+                if let (Some(waited), Some(started)) = (self.waited_for_writer, handing_over) {
+                    let nanos = u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX);
+                    waited.fetch_add(nanos, Ordering::Relaxed);
+                }
                 handed_over(length)?;
             }
             match filled {

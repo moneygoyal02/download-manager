@@ -26,6 +26,7 @@ use network_manager::{
     check_partial, fetch, parse_url, status_error,
 };
 use platform_services::{OriginMark, SparseFiles, mark_as_downloaded};
+use resource_manager::{Controller, Epoch, Reason, Sampler};
 use segment_manager::{
     Allocation, FileSink, PoolShare, Sha256Digest, Span, WorkerId, WriteFailure, Writer, next_span,
 };
@@ -337,6 +338,32 @@ enum GivenUp {
     Untrusted(Failure),
 }
 
+/// The controller of one ranged transfer, and what it compares from one epoch to the next.
+struct Epochs {
+    controller: Controller,
+    sampler: Sampler,
+    /// When the last epoch ended, what the download had received by then, and how long its
+    /// connections had waited for buffers.
+    last_at: Instant,
+    last_bytes: u64,
+    last_wait_for_buffers: Duration,
+}
+
+/// A decision of the controller in words, for the event that reports it.
+fn in_words(reason: &Reason) -> String {
+    match reason {
+        Reason::Trying => "more connections are tried".to_owned(),
+        Reason::Kept { gain } => format!("the added connections paid (gain {gain:.2})"),
+        Reason::TakenBack { gain } => format!("the added connections did not pay (gain {gain:.2})"),
+        Reason::NothingToJudge => "the added connections did not come about".to_owned(),
+        Reason::Errors => "a server pushed back, or connections broke".to_owned(),
+        Reason::Limiter => "the speed limit is the slow side".to_owned(),
+        Reason::Disk => "the disk is the slow side".to_owned(),
+        Reason::Ceiling => "the download may not have as many".to_owned(),
+        Reason::Steady(held) => format!("nothing changes ({held:?})"),
+    }
+}
+
 impl Coordinator {
     pub(crate) fn new(
         config: EngineConfig,
@@ -347,7 +374,12 @@ impl Coordinator {
         events: mpsc::UnboundedSender<Event>,
         stop: watch::Receiver<bool>,
     ) -> Self {
-        let board = Arc::new(Board::new(progress, events, config.progress_interval));
+        let board = Arc::new(Board::new(
+            progress,
+            events,
+            config.progress_interval,
+            membership.connections.clone(),
+        ));
         Self {
             config,
             environment,
@@ -414,6 +446,10 @@ impl Coordinator {
             self.slot.clone(),
         )
         .await?;
+        if let Some(limit) = self.request.max_connections {
+            // Fewer connections than the mode allows, for this download.
+            self.slot.set_limit(Some(limit.max(1)));
+        }
         tracing::info!(url = %parsed.url, "download prepared");
         Ok(Net {
             session,
@@ -832,9 +868,13 @@ impl Coordinator {
         }
     }
 
-    /// How many connections this download aims at.
+    /// How many connections this download aims at to begin with: a fixed number where the
+    /// controller is switched off, and otherwise what the controller starts with, which is one.
     fn connections_wanted(&self) -> usize {
-        self.config.fixed_connections.unwrap_or(1).max(1)
+        self.config
+            .fixed_connections
+            .unwrap_or(self.config.tuning.starting_connections as usize)
+            .max(1)
     }
 
     /// Fetches a file in spans: on the connection the first answer arrived on, and on further
@@ -859,6 +899,7 @@ impl Coordinator {
                 user_stop: self.user_stop.clone(),
                 identity: self.identity,
                 target: self.connections_wanted(),
+                cool_down: self.config.tuning.first_cool_down,
             },
             &first,
             &head,
@@ -913,6 +954,26 @@ impl Coordinator {
         let period = self.config.watch_interval.max(Duration::from_millis(10));
         let mut watch = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        // The controller, unless the number of connections is fixed. It decides once an epoch,
+        // and only for a file that could be fetched over more than one connection at all.
+        let mut epochs = self.config.fixed_connections.is_none().then(|| {
+            let mut tuning = self.config.tuning;
+            tuning.smallest_segment = self.config.smallest_segment;
+            let now = Instant::now();
+            let mut sampler = Sampler::new();
+            sampler.read(now);
+            Epochs {
+                controller: Controller::new(tuning),
+                sampler,
+                last_at: now,
+                last_bytes: self.board.bytes(),
+                last_wait_for_buffers: self.pool.waited(),
+            }
+        });
+        let epoch = self.config.epoch.max(Duration::from_millis(10));
+        let mut clock = tokio::time::interval_at(tokio::time::Instant::now() + epoch, epoch);
+        clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let sized = transfer.total().is_some();
 
         loop {
             if verdict.is_none()
@@ -950,17 +1011,86 @@ impl Coordinator {
                         transfer.wind_down();
                     }
                 }
-                // A download on one connection, with no further one to come, is not looked at
-                // from a timer at all: its connection says what there is to say.
+                // A download that is to stay on one connection is not looked at from a timer at
+                // all: its connection says what there is to say.
                 _ = watch.tick(), if verdict.is_none() && !falling_back && transfer.target() > 1 => {
                     if transfer.wrote_slowly_beyond_the_end() {
                         falling_back = true;
                         transfer.wind_down();
                     }
                 }
+                _ = clock.tick(), if epochs.is_some()
+                    && sized
+                    && verdict.is_none()
+                    && !falling_back
+                    && self.one_connection.is_none() =>
+                {
+                    if let Some(epochs) = epochs.as_mut() {
+                        self.decide(net, transfer, epochs);
+                    }
+                }
             }
         }
         verdict.map_or(Ok(()), Err)
+    }
+
+    /// The end of an epoch: the controller is told what the download did in it and says how many
+    /// connections the download should have (section 13).
+    fn decide(&mut self, net: &Arc<Net>, transfer: &Arc<Transfer>, epochs: &mut Epochs) {
+        let now = Instant::now();
+        let elapsed = now.saturating_duration_since(epochs.last_at);
+        if elapsed.is_zero() {
+            return;
+        }
+        let seconds = elapsed.as_secs_f64();
+        // The speed of this epoch: what arrived in it, over its length.
+        let bytes = self.board.bytes();
+        let rate = bytes.saturating_sub(epochs.last_bytes) as f64 / seconds;
+        let since = transfer.since_last_asked();
+        // A connection that was turned away and ended for it still counts for this epoch: one
+        // fewer than the download had is then what the server accepted.
+        let active = transfer.live() + since.turned_away_and_gone as usize;
+        // The share of the epoch the connections spent waiting for a buffer or for the writer.
+        let waited_for_buffers = self.pool.waited();
+        let waited =
+            waited_for_buffers.saturating_sub(epochs.last_wait_for_buffers) + since.waited_for_writer;
+        let disk_wait = (waited.as_secs_f64() / (seconds * active.max(1) as f64)).clamp(0.0, 1.0);
+        let (remaining, unrequested) = transfer.what_is_left();
+        let ceiling = net.session.slot().entitlement(&transfer.origin(), now);
+        let reading = epochs.sampler.read(now);
+
+        let before = transfer.target();
+        let decision = epochs.controller.decide(&Epoch {
+            now,
+            active: u32::try_from(active).unwrap_or(u32::MAX),
+            rate,
+            turned_away: since.turned_away,
+            failures: since.failures,
+            // The speed limiter arrives in Phase 6. Until then nothing waits for it.
+            limiter_wait: 0.0,
+            disk_wait,
+            remaining,
+            unrequested,
+            ceiling: u32::try_from(ceiling).unwrap_or(u32::MAX),
+            processor: reading.processor,
+            memory_available: reading.memory_available,
+        });
+        epochs.last_at = now;
+        epochs.last_bytes = bytes;
+        epochs.last_wait_for_buffers = waited_for_buffers;
+
+        let target = decision.target as usize;
+        transfer.set_target(target);
+        // A host that turns a connection away from now on is held for the cool-down that would
+        // begin: twice as long after each time.
+        transfer.set_cool_down(epochs.controller.cool_down());
+        tracing::debug!(active, target, rate, disk_wait, reason = ?decision.reason, "controller");
+        if target != before {
+            self.board.emit(Event::Connections {
+                target,
+                why: in_words(&decision.reason),
+            });
+        }
     }
 
     /// What the end of one connection means for the download. `Some` if it ends them all.
@@ -1204,6 +1334,8 @@ impl Coordinator {
             fence: self.fence,
             flush_after: self.config.flush_after,
             size_cap: self.request.size_cap,
+            // A stream has one connection and no controller to tell.
+            waited_for_writer: None,
         };
         pump.run(body, start, None, &mut handed_over).await
     }

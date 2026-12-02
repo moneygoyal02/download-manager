@@ -8,6 +8,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ipc_protocol::DownloadState;
+use network_manager::DownloadSlot;
 use segment_manager::WorkerId;
 use tokio::sync::{mpsc, watch};
 
@@ -37,6 +38,8 @@ struct Inner {
     total: Option<u64>,
     /// The connections of a ranged transfer, while one runs.
     phases: Vec<(WorkerId, Phase)>,
+    /// The download's permits for connections. How many it holds is how many connections it has.
+    slot: DownloadSlot,
 }
 
 impl Inner {
@@ -47,6 +50,7 @@ impl Inner {
             bytes: self.bytes,
             total: self.total,
             bytes_per_second: self.meter.bytes_per_second(),
+            connections: self.slot.connections().open,
         });
     }
 
@@ -84,6 +88,7 @@ impl Board {
         progress: watch::Sender<Progress>,
         events: mpsc::UnboundedSender<Event>,
         interval: Duration,
+        slot: DownloadSlot,
     ) -> Self {
         Self {
             events,
@@ -96,6 +101,7 @@ impl Board {
                 bytes: 0,
                 total: None,
                 phases: Vec::new(),
+                slot,
             }),
         }
     }
@@ -132,7 +138,8 @@ impl Board {
         inner.publish(Instant::now());
     }
 
-    /// The last word of a download: its final state and count, at a speed of nothing.
+    /// The last word of a download: its final state and count, at a speed of nothing and with
+    /// no connection. Whatever it still has open is not used again and is being closed.
     pub(crate) fn finish(&self, state: DownloadState, bytes: u64) {
         let mut inner = self.inner();
         if inner.state != state {
@@ -149,6 +156,7 @@ impl Board {
             bytes,
             total,
             bytes_per_second: 0,
+            connections: 0,
         });
     }
 
@@ -188,6 +196,11 @@ impl Board {
         inner.total = None;
         inner.meter = RateMeter::new(now);
         inner.phases.clear();
+    }
+
+    /// Bytes of the file received in this generation, over all connections.
+    pub(crate) fn bytes(&self) -> u64 {
+        self.inner().bytes
     }
 
     pub(crate) fn publish_now(&self) {
@@ -250,18 +263,32 @@ impl Board {
 mod tests {
     use super::*;
     use ipc_protocol::ErrorCode;
+    use network_manager::{Ceilings, ConnectionManager, Origin, Scheme};
 
     const FIRST: WorkerId = WorkerId(0);
     const SECOND: WorkerId = WorkerId(1);
 
-    fn board() -> (Board, watch::Receiver<Progress>, mpsc::UnboundedReceiver<Event>) {
+    /// A board, and the permits of its download.
+    fn board_with_permits() -> (
+        Board,
+        watch::Receiver<Progress>,
+        mpsc::UnboundedReceiver<Event>,
+        DownloadSlot,
+    ) {
         let (progress, numbers) = watch::channel(Progress::initial());
         let (events, said) = mpsc::unbounded_channel();
+        let slot = ConnectionManager::new(Ceilings::BALANCED).register(1);
         (
-            Board::new(progress, events, Duration::from_millis(250)),
+            Board::new(progress, events, Duration::from_millis(250), slot.clone()),
             numbers,
             said,
+            slot,
         )
+    }
+
+    fn board() -> (Board, watch::Receiver<Progress>, mpsc::UnboundedReceiver<Event>) {
+        let (board, numbers, said, _slot) = board_with_permits();
+        (board, numbers, said)
     }
 
     fn states(said: &mut mpsc::UnboundedReceiver<Event>) -> Vec<DownloadState> {
@@ -321,6 +348,34 @@ mod tests {
             (last.state, last.bytes, last.bytes_per_second),
             (DownloadState::Stopped, 77, 0)
         );
+    }
+
+    #[test]
+    fn the_numbers_say_how_many_connections_the_download_has() {
+        let (board, numbers, _said, slot) = board_with_permits();
+        let origin = Origin {
+            scheme: Scheme::Https,
+            host: "files.test".to_owned(),
+            port: 443,
+        };
+        let now = Instant::now();
+        board.enter(DownloadState::Connecting);
+        assert_eq!(numbers.borrow().connections, 0);
+
+        // A permit is a connection, open or being opened: the number follows the permits.
+        let first = slot.try_acquire(&origin, now).unwrap();
+        let second = slot.try_acquire(&origin, now).unwrap();
+        board.publish_now();
+        assert_eq!(numbers.borrow().connections, 2);
+        drop(first);
+        board.received(10, now + Duration::from_secs(1));
+        assert_eq!(numbers.borrow().connections, 1);
+
+        // The last word is of a download that has let go of its connections, even if one of
+        // them is still being closed.
+        board.finish(DownloadState::Completed, 10);
+        assert_eq!(numbers.borrow().connections, 0);
+        drop(second);
     }
 
     #[test]

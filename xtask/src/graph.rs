@@ -42,6 +42,7 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
             "platform-services",
             "network-manager",
             "segment-manager",
+            "resource-manager",
         ],
     ),
     ("storage", &["ipc-protocol", "platform-services"]),

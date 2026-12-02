@@ -177,6 +177,29 @@ pub(crate) struct Transfer {
     user_stop: watch::Receiver<bool>,
     /// Raised by the coordinator when every worker has to end.
     wind_down: watch::Sender<bool>,
+    /// How long a host that turns a connection away is held to what it accepted, in milliseconds:
+    /// the controller's cool-down.
+    cool_down: AtomicU64,
+    /// What happened since the controller last asked.
+    turned_away: AtomicU32,
+    failures: AtomicU32,
+    /// Workers that ended because they were turned away.
+    turned_away_and_gone: AtomicU32,
+    /// Nanoseconds the workers waited for the writer to take a block.
+    waited_for_writer: AtomicU64,
+}
+
+/// What a download's connections went through since the controller last asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Since {
+    /// Connections a server turned away.
+    pub(crate) turned_away: u32,
+    /// Connections that failed to open, were reset or stopped answering.
+    pub(crate) failures: u32,
+    /// Of those that were turned away, how many have ended for it.
+    pub(crate) turned_away_and_gone: u32,
+    /// How long the connections waited for the writer, all together.
+    pub(crate) waited_for_writer: Duration,
 }
 
 /// Everything a transfer is made of.
@@ -193,6 +216,8 @@ pub(crate) struct Parts {
     pub(crate) user_stop: watch::Receiver<bool>,
     pub(crate) identity: IdentityStrength,
     pub(crate) target: usize,
+    /// How long a host that turns a connection away is held to what it accepted, to begin with.
+    pub(crate) cool_down: Duration,
 }
 
 impl Transfer {
@@ -237,6 +262,39 @@ impl Transfer {
             target: AtomicUsize::new(parts.target.max(1)),
             user_stop: parts.user_stop,
             wind_down,
+            cool_down: AtomicU64::new(u64::try_from(parts.cool_down.as_millis()).unwrap_or(u64::MAX)),
+            turned_away: AtomicU32::new(0),
+            failures: AtomicU32::new(0),
+            turned_away_and_gone: AtomicU32::new(0),
+            waited_for_writer: AtomicU64::new(0),
+        }
+    }
+
+    /// What happened since this was last asked. The counts begin anew.
+    pub(crate) fn since_last_asked(&self) -> Since {
+        Since {
+            turned_away: self.turned_away.swap(0, Ordering::AcqRel),
+            failures: self.failures.swap(0, Ordering::AcqRel),
+            turned_away_and_gone: self.turned_away_and_gone.swap(0, Ordering::AcqRel),
+            waited_for_writer: Duration::from_nanos(self.waited_for_writer.swap(0, Ordering::AcqRel)),
+        }
+    }
+
+    /// How long a host that turns a connection away now is held to what it accepted.
+    pub(crate) fn set_cool_down(&self, lasts: Duration) {
+        self.cool_down.store(
+            u64::try_from(lasts.as_millis()).unwrap_or(u64::MAX),
+            Ordering::Release,
+        );
+    }
+
+    /// Bytes still to fetch, and the largest part nobody has asked a server for.
+    pub(crate) fn what_is_left(&self) -> (u64, u64) {
+        match &*self.ledger() {
+            Ledger::Map(map) => (map.remaining(), map.largest_unrequested()),
+            Ledger::Open { cursor, total, .. } => {
+                (total.map_or(u64::MAX, |total| total.saturating_sub(*cursor)), 0)
+            }
         }
     }
 
@@ -1134,6 +1192,7 @@ impl Worker {
                 fence: transfer.fence.load(Ordering::Acquire),
                 flush_after: transfer.config.flush_after,
                 size_cap: transfer.size_cap,
+                waited_for_writer: Some(&transfer.waited_for_writer),
             };
             pump.run(
                 &mut body,
@@ -1202,6 +1261,7 @@ impl Worker {
         self.progressed = false;
 
         if turned_away {
+            transfer.turned_away.fetch_add(1, Ordering::AcqRel);
             let others = transfer.live().saturating_sub(1);
             if others > 0 {
                 // The connection that was turned away is closed before the host is counted.
@@ -1210,13 +1270,17 @@ impl Worker {
             let origin = transfer.origin();
             let slot = transfer.net.session.slot();
             let now = Instant::now();
-            slot.manager()
-                .turned_away(&origin, now, transfer.config.turned_away_lasts);
+            let lasts = Duration::from_millis(transfer.cool_down.load(Ordering::Acquire));
+            slot.manager().turned_away(&origin, now, lasts);
             if others >= slot.entitlement(&origin, now) {
                 // The download has as many connections as the host accepts: this one is not
                 // asked for again while that lasts.
+                transfer.turned_away_and_gone.fetch_add(1, Ordering::AcqRel);
                 return Err(WorkerEnd::Retired);
             }
+        } else if matches!(failure.code, ErrorCode::NetReset | ErrorCode::NetTimeout) {
+            // A connection that broke, could not be opened or stopped answering.
+            transfer.failures.fetch_add(1, Ordering::AcqRel);
         }
 
         if transfer

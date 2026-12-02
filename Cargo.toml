@@ -27,6 +27,7 @@ download-engine = { path = "crates/download-engine" }
 ipc-protocol = { path = "crates/ipc-protocol" }
 network-manager = { path = "crates/network-manager" }
 platform-services = { path = "crates/platform-services" }
+resource-manager = { path = "crates/resource-manager" }
 segment-manager = { path = "crates/segment-manager" }
 service-host = { path = "crates/service-host" }
 storage = { path = "crates/storage" }

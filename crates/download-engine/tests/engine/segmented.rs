@@ -226,6 +226,41 @@ async fn stopping_closes_every_connection_and_keeps_the_partial_file() {
     assert_private(&finished.report, &[&server]);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_numbers_of_a_download_say_how_many_connections_it_has() {
+    let content = Content::new(641, 2 * 1024 * KIB);
+    let server = steady_server(content, 256 * KIB);
+    let lab = several(4);
+
+    let download = lab.engine().start(lab.request(&server.url("/counted.bin")));
+    let mut progress = download.watch_progress();
+    let mut most = 0;
+    loop {
+        let now = *progress.borrow_and_update();
+        // In no reading more than the download was given.
+        assert!(now.connections <= 4, "{now:?}");
+        most = most.max(now.connections);
+        if progress.changed().await.is_err() {
+            break;
+        }
+    }
+    let finished = download.finished().await;
+
+    let Outcome::Completed(completed) = &finished.outcome else {
+        panic!("the download did not complete: {:?}", finished.outcome);
+    };
+    assert_file_is(&completed.path, content);
+    // While it ran, the numbers showed its four connections; its last word is of a download
+    // that has none.
+    assert_eq!(most, 4);
+    let last = *progress.borrow();
+    assert_eq!((last.state, last.connections), (DownloadState::Completed, 0));
+    assert_eq!(last.bytes, content.len());
+    assert_eq!(finished.report.most_connections, 4);
+    assert_eq!(server.peak_connections(), 4);
+    assert_private(&finished.report, &[&server]);
+}
+
 // ---------------------------------------------------------------------------------------------
 // One connection fails, the others go on
 // ---------------------------------------------------------------------------------------------

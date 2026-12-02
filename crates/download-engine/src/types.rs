@@ -31,6 +31,9 @@ pub struct DownloadRequest {
     pub referrer: Option<String>,
     /// The download stops when it grows beyond this many bytes.
     pub size_cap: Option<u64>,
+    /// The most connections this download may have, where that is fewer than the mode allows.
+    /// One is a download as Phase 4A built it.
+    pub max_connections: Option<usize>,
 }
 
 impl DownloadRequest {
@@ -45,6 +48,7 @@ impl DownloadRequest {
             origin: RequestOrigin::Typed,
             referrer: None,
             size_cap: None,
+            max_connections: None,
         }
     }
 }
@@ -268,6 +272,8 @@ pub enum Event {
     },
     /// The download starts over from the beginning.
     StartedOver { reason: Failure, generation: u64 },
+    /// The controller changed how many connections the download should have, and says why.
+    Connections { target: usize, why: String },
     /// Something the user may want to know that changes nothing about the outcome.
     Note(String),
 }
@@ -280,6 +286,9 @@ pub struct Progress {
     pub bytes: u64,
     pub total: Option<u64>,
     pub bytes_per_second: u64,
+    /// The connections the download has at this moment: open, or being opened. It is the count
+    /// the ceilings are held against. A download that has ended has none.
+    pub connections: usize,
 }
 
 impl Progress {
@@ -289,6 +298,7 @@ impl Progress {
             bytes: 0,
             total: None,
             bytes_per_second: 0,
+            connections: 0,
         }
     }
 }

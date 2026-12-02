@@ -16,6 +16,7 @@ testing = ["network-manager/testing", "segment-manager/testing"]
 ipc-protocol = { workspace = true }
 network-manager = { workspace = true }
 platform-services = { workspace = true }
+resource-manager = { workspace = true }
 segment-manager = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }

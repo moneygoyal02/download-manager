@@ -5,14 +5,15 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use network_manager::{Ceilings, Resolver, SystemResolver};
+use resource_manager::{Mode, Tuning};
 use segment_manager::{SMALLEST_SEGMENT, SpanLimits};
 
 use crate::clock::{Clock, SystemClock};
 use crate::retry::Backoff;
 
 /// How the engine behaves. [`EngineConfig::default`] holds the initial values of
-/// docs/download-engine.md for the Balanced mode; the other modes arrive in Phase 4B, and Phase 10
-/// replaces every number here with a measured one.
+/// docs/download-engine.md for the Balanced mode, and [`EngineConfig::for_mode`] those of each
+/// mode. Phase 10 replaces every number here with a measured one.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EngineConfig {
     /// Sent as `User-Agent`. A placeholder until the product has a name.
@@ -26,9 +27,14 @@ pub struct EngineConfig {
     /// How many connections there may be: for the whole engine, to one host, and for one download.
     pub ceilings: Ceilings,
     /// For tests and measurements: a download uses this many connections from the start, where
-    /// the file and the ceilings allow, and nothing decides otherwise while it runs. Without it a
-    /// download has one.
+    /// the file and the ceilings allow, and the controller is switched off. Without it a download
+    /// begins on one connection and the controller decides (docs/download-engine.md, section 13).
     pub fixed_connections: Option<usize>,
+    /// The numbers of the controller: what an added connection must bring, how long it waits
+    /// after errors and after an addition that did not pay, and what forbids an addition.
+    pub tuning: Tuning,
+    /// How often the controller decides.
+    pub epoch: Duration,
     pub spans: SpanLimits,
     /// The smallest part of a file that is worth a connection of its own. A further connection
     /// is given the upper half of a part that nobody has asked for only if both halves are at
@@ -42,8 +48,6 @@ pub struct EngineConfig {
     pub slow_write: Duration,
     /// How often the coordinator looks at a transfer over several connections.
     pub watch_interval: Duration,
-    /// How long a host that turned a connection away is held to the connections it accepted.
-    pub turned_away_lasts: Duration,
     /// The size of one block of the buffer pool.
     pub block_size: usize,
     /// How many blocks the pool of the engine has. Block size times this is all the memory the
@@ -67,25 +71,41 @@ pub struct EngineConfig {
 }
 
 impl Default for EngineConfig {
+    /// The Balanced mode.
     fn default() -> Self {
+        Self::for_mode(Mode::default())
+    }
+}
+
+impl EngineConfig {
+    /// The settings of a resource mode (docs/download-engine.md, section 16): its ceilings on
+    /// connections, the engine's pool and its buffers, the rate of progress events, and the
+    /// controller's threshold, epoch and ceilings. Everything else is the same in every mode.
+    pub fn for_mode(mode: Mode) -> Self {
+        let settings = mode.settings();
         Self {
             user_agent: concat!("dlm/", env!("CARGO_PKG_VERSION")).to_owned(),
             connect_timeout: Duration::from_secs(15),
             stall_timeout: Duration::from_secs(30),
             idle_timeout: Duration::from_secs(30),
-            ceilings: Ceilings::BALANCED,
+            ceilings: Ceilings {
+                engine: settings.connections_in_all as usize,
+                per_host: settings.connections_per_host as usize,
+                per_download: settings.connections_per_download as usize,
+            },
             fixed_connections: None,
+            tuning: Tuning::for_mode(&settings),
+            epoch: settings.epoch,
             spans: SpanLimits::default(),
             smallest_segment: SMALLEST_SEGMENT,
             space_reserve: 200 * 1024 * 1024,
             slow_write: Duration::from_secs(1),
             watch_interval: Duration::from_secs(1),
-            turned_away_lasts: Duration::from_secs(30),
-            block_size: 1024 * 1024,
-            pool_blocks: 16,
+            block_size: settings.block_bytes,
+            pool_blocks: settings.pool_blocks(),
             write_queue: 16,
             flush_after: Duration::from_secs(1),
-            progress_interval: Duration::from_millis(250),
+            progress_interval: settings.progress_interval,
             backoff: Backoff::default(),
             max_attempts: Some(30),
             max_restarts: 3,
@@ -234,5 +254,55 @@ mod tests {
         assert_eq!(config.progress_interval, Duration::from_millis(250));
         assert_eq!(config.spans, SpanLimits::default());
         assert!(!config.allow_link_local);
+    }
+
+    #[test]
+    fn each_mode_brings_its_ceilings_and_its_budgets() {
+        const KIB: usize = 1024;
+        const MIB: usize = 1024 * KIB;
+        assert_eq!(EngineConfig::default(), EngineConfig::for_mode(Mode::Balanced));
+
+        let ceilings = |mode: Mode| {
+            let config = EngineConfig::for_mode(mode);
+            (
+                config.ceilings.per_download,
+                config.ceilings.per_host,
+                config.ceilings.engine,
+            )
+        };
+        assert_eq!(ceilings(Mode::Economy), (2, 2, 4));
+        assert_eq!(ceilings(Mode::Balanced), (8, 8, 16));
+        assert_eq!(ceilings(Mode::Performance), (16, 16, 32));
+
+        let economy = EngineConfig::for_mode(Mode::Economy);
+        let performance = EngineConfig::for_mode(Mode::Performance);
+        // The pool of the engine and its buffers.
+        assert_eq!((economy.block_size, economy.pool_blocks), (256 * KIB, 16));
+        assert_eq!(economy.block_size * economy.pool_blocks, 4 * MIB);
+        assert_eq!(performance.block_size * performance.pool_blocks, 48 * MIB);
+        // Two progress events a second in Economy, four in the others.
+        assert_eq!(economy.progress_interval, Duration::from_millis(500));
+        assert_eq!(performance.progress_interval, Duration::from_millis(250));
+        // The controller: its epoch, and what an added connection must bring.
+        assert_eq!(
+            [economy.epoch, EngineConfig::default().epoch, performance.epoch],
+            [5, 3, 3].map(Duration::from_secs)
+        );
+        assert_eq!(
+            [
+                economy.tuning.required_gain,
+                EngineConfig::default().tuning.required_gain,
+                performance.tuning.required_gain
+            ],
+            [0.60, 0.35, 0.15]
+        );
+        for mode in Mode::ALL {
+            let config = EngineConfig::for_mode(mode);
+            // Every download begins on one connection, and the controller decides from there.
+            assert_eq!(config.fixed_connections, None, "{mode}");
+            assert_eq!(config.tuning.starting_connections, 1, "{mode}");
+            // The controller and the map agree on what is worth a connection.
+            assert_eq!(config.tuning.smallest_segment, config.smallest_segment, "{mode}");
+        }
     }
 }

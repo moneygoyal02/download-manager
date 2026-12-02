@@ -14,6 +14,11 @@ use std::time::Duration;
 
 use arguments::{Command, USAGE};
 
+/// How many threads serve the sockets. One does: it serves every connection of a download, and
+/// what is heavy in a download, writing to the disk and hashing, is not done on it. A build for
+/// measurements can be told another number for one run, to see what more threads would bring.
+pub const ASYNC_THREADS: usize = 1;
+
 fn main() -> ExitCode {
     let words = std::env::args_os()
         .skip(1)
@@ -37,11 +42,17 @@ fn main() -> ExitCode {
         Command::Download(_) | Command::Inspect { .. } => {}
     }
     #[cfg(feature = "measurement")]
-    eprintln!("dlm-engine: this is a build for measurements; it accepts `--trust-root` and `--hold-writes`");
+    eprintln!(
+        "dlm-engine: this is a build for measurements; it accepts `--trust-root`, `--hold-writes`, `--connections` and `--threads`"
+    );
 
-    // One thread serves the sockets of the one connection a download has. Writing to the disk and
-    // hashing happen on a few threads of their own, which end when they have been idle for a while.
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let threads = match &command {
+        Command::Download(arguments) => arguments.threads.unwrap_or(ASYNC_THREADS),
+        _ => ASYNC_THREADS,
+    };
+    // Writing to the disk and hashing happen on a few threads of their own, which end when they
+    // have been idle for a while.
+    let runtime = scheduler(threads)
         .enable_all()
         .max_blocking_threads(8)
         .thread_keep_alive(Duration::from_secs(10))
@@ -54,6 +65,25 @@ fn main() -> ExitCode {
         }
     };
     ExitCode::from(runtime.block_on(run::run(command, std::io::stdout())))
+}
+
+/// The runtime of a plain build: one thread serves the sockets, whatever is asked.
+#[cfg(not(feature = "measurement"))]
+fn scheduler(_threads: usize) -> tokio::runtime::Builder {
+    tokio::runtime::Builder::new_current_thread()
+}
+
+/// The runtime of a build for measurements: one thread as in a plain build, or as many as
+/// `--threads` asked for.
+#[cfg(feature = "measurement")]
+fn scheduler(threads: usize) -> tokio::runtime::Builder {
+    if threads > 1 {
+        let mut builder = tokio::runtime::Builder::new_multi_thread();
+        builder.worker_threads(threads);
+        builder
+    } else {
+        tokio::runtime::Builder::new_current_thread()
+    }
 }
 
 #[cfg(feature = "measurement")]

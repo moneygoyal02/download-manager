@@ -2,7 +2,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use download_engine::{
     DownloadRequest, DownloadState, Engine, EngineConfig, Environment, ErrorCode, Outcome, RequestOrigin,
@@ -11,7 +11,7 @@ use platform_services::{AppIdentity, AppPaths};
 use tokio::time::MissedTickBehavior;
 
 use crate::arguments::{Command, DownloadArguments, EventFormat};
-use crate::output::Printer;
+use crate::output::{Asked, Printer};
 
 /// The download completed, or was skipped by the policy the user chose.
 pub const EXIT_COMPLETED: u8 = 0;
@@ -75,11 +75,19 @@ fn environment(arguments: &DownloadArguments) -> Environment {
 }
 
 async fn download(arguments: DownloadArguments, out: impl Write) -> u8 {
-    let mut printer = Printer::new(out, arguments.events);
-    let mut config = EngineConfig::default();
+    let mut config = EngineConfig::for_mode(arguments.mode);
     if let Some(limit) = arguments.max_attempts {
         config.max_attempts = Some(limit);
     }
+    // Only a build for measurements can have read a fixed number of connections. Without one the
+    // download begins on one connection and the engine's controller decides about the others.
+    config.fixed_connections = arguments.connections;
+    let asked = Asked {
+        mode: arguments.mode,
+        max_connections: arguments.max_connections,
+        fixed_connections: arguments.connections,
+        threads: arguments.threads.unwrap_or(crate::ASYNC_THREADS),
+    };
     let engine = Engine::new(config, environment(&arguments));
 
     let mut request = DownloadRequest::new(arguments.url, arguments.folder);
@@ -88,10 +96,12 @@ async fn download(arguments: DownloadArguments, out: impl Write) -> u8 {
     request.conflict = arguments.on_conflict;
     request.referrer = arguments.referrer;
     request.size_cap = arguments.max_bytes;
+    request.max_connections = arguments.max_connections;
     // An address on the command line was typed by the person who runs the harness.
     request.origin = RequestOrigin::Typed;
 
-    let started = Instant::now();
+    // The printer's clock is the clock of the download: what it prints says when it happened.
+    let mut printer = Printer::new(out, arguments.events);
     let mut download = engine.start(request);
     if arguments.events == EventFormat::None {
         // Nothing is printed on the way, so nothing needs to wake this task until the end.
@@ -118,7 +128,7 @@ async fn download(arguments: DownloadArguments, out: impl Write) -> u8 {
     }
     let finished = download.finished().await;
     let code = exit_code(&finished.outcome);
-    printer.finished(&finished, started.elapsed(), code);
+    printer.finished(&finished, &asked, code);
     code
 }
 
@@ -514,6 +524,187 @@ mod tests {
             printed.contains(&format!("connected to {}", server.address())),
             "{printed}"
         );
+        server.assert_downloads_only();
+    }
+
+    #[tokio::test]
+    async fn the_final_object_says_what_was_asked_about_connections_and_what_the_download_had() {
+        let content = Content::new(310, 400_000);
+        let server = file_server(content);
+        let folder = scratch_dir();
+        let directory = folder.path().to_str().unwrap();
+        let url = server.url("/plain.bin");
+
+        // Nothing asked: the Balanced mode, no ceiling of the download's own, one thread.
+        let (code, printed) = harness(&["download", &url, "--dir", directory, "--events", "none"]).await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        let finished = last_object(&printed);
+        assert_eq!(finished["resource_mode"], "balanced");
+        assert_eq!(finished["max_connections"], Value::Null);
+        assert_eq!(finished["fixed_connections"], Value::Null);
+        assert_eq!(finished["async_threads"], 1);
+        // A file this small is over before a second connection could pay.
+        assert_eq!(finished["most_connections"], 1);
+        assert_eq!(finished["connections_opened"], 1);
+        assert_eq!(finished["one_connection"], Value::Null);
+        // The pool of the Balanced mode: sixteen blocks of one mebibyte.
+        assert_eq!(finished["pool"]["block_size"], 1024 * 1024);
+        assert_eq!(finished["pool"]["capacity"], 16);
+
+        // The mode of the command line is the engine's: Economy has a pool of sixteen blocks of
+        // 256 KiB. The ceiling of the download is reported as it was asked for.
+        let (code, printed) = harness(&[
+            "download",
+            &url,
+            "--dir",
+            directory,
+            "--name",
+            "economy.bin",
+            "--mode",
+            "economy",
+            "--max-connections",
+            "3",
+            "--events",
+            "none",
+        ])
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        let finished = last_object(&printed);
+        assert_eq!(finished["resource_mode"], "economy");
+        assert_eq!(finished["max_connections"], 3);
+        assert_eq!(finished["pool"]["block_size"], 256 * 1024);
+        assert_eq!(finished["pool"]["capacity"], 16);
+        assert_eq!(finished["most_connections"], 1);
+
+        let (code, printed) = harness(&[
+            "download",
+            &url,
+            "--dir",
+            directory,
+            "--name",
+            "performance.bin",
+            "--mode=performance",
+            "--events",
+            "none",
+        ])
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        let finished = last_object(&printed);
+        assert_eq!(finished["resource_mode"], "performance");
+        assert_eq!(finished["pool"]["capacity"], 48);
+
+        for name in ["plain.bin", "economy.bin", "performance.bin"] {
+            let path = folder.path().join(name);
+            assert_eq!(
+                hex(&sha256_of_file(&path).unwrap()),
+                content.sha256_hex(),
+                "{name}"
+            );
+        }
+        assert_eq!(server.peak_connections(), 1);
+        server.assert_downloads_only();
+    }
+
+    #[tokio::test]
+    async fn the_text_format_ends_with_the_connections_of_the_download() {
+        let server = file_server(Content::new(311, 90_000));
+        let folder = scratch_dir();
+
+        let (code, printed) = harness(&[
+            "download",
+            &server.url("/counted.bin"),
+            "--dir",
+            folder.path().to_str().unwrap(),
+            "--mode",
+            "economy",
+            "--max-connections",
+            "2",
+        ])
+        .await;
+
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        assert!(
+            printed.contains(
+                "\n  connections: 1 at most at once, 1 opened in all (mode economy, at most 2 asked for)\n"
+            ),
+            "{printed}"
+        );
+        server.assert_downloads_only();
+    }
+
+    /// A build for measurements can fix the number of connections. The file is sent slowly
+    /// enough for all of them to be at work together, and the server counts them.
+    #[cfg(feature = "measurement")]
+    #[tokio::test]
+    async fn a_measurement_build_downloads_over_a_fixed_number_of_connections() {
+        const MIB: u64 = 1024 * 1024;
+        let content = Content::new(312, 12 * MIB + 5);
+        let file = FileResource::new(content);
+        let server = TestServer::start(move |request| file.respond(request).throttled(3 * MIB));
+        let folder = scratch_dir();
+        let directory = folder.path().to_str().unwrap();
+        let url = server.url("/four.bin");
+
+        let (code, printed) = harness(&[
+            "download",
+            &url,
+            "--dir",
+            directory,
+            "--connections",
+            "4",
+            "--events",
+            "json",
+        ])
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        let finished = last_object(&printed);
+        assert_eq!(finished["fixed_connections"], 4);
+        assert_eq!(finished["max_connections"], Value::Null);
+        assert_eq!(finished["most_connections"], 4);
+        assert_eq!(finished["connections_opened"], 4);
+        assert_eq!(finished["one_connection"], Value::Null);
+        assert_eq!(server.peak_connections(), 4);
+        assert_eq!(server.connections(), 4);
+        // The number is fixed: nothing decided about connections on the way.
+        assert!(!printed.contains("\"event\":\"connections\""), "{printed}");
+        let path = folder.path().join("four.bin");
+        assert_eq!(hex(&sha256_of_file(&path).unwrap()), content.sha256_hex());
+        assert!(server.content_coverage(content.len()).is_exact());
+        server.assert_downloads_only();
+    }
+
+    /// The ceiling of the command line holds against a fixed number that is larger.
+    #[cfg(feature = "measurement")]
+    #[tokio::test]
+    async fn the_ceiling_of_the_command_line_holds_against_a_fixed_number_of_connections() {
+        const MIB: u64 = 1024 * 1024;
+        let content = Content::new(313, 12 * MIB + 5);
+        let file = FileResource::new(content);
+        let server = TestServer::start(move |request| file.respond(request).throttled(6 * MIB));
+        let folder = scratch_dir();
+
+        let (code, printed) = harness(&[
+            "download",
+            &server.url("/two.bin"),
+            "--dir",
+            folder.path().to_str().unwrap(),
+            "--connections",
+            "4",
+            "--max-connections",
+            "2",
+            "--events",
+            "none",
+        ])
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        let finished = last_object(&printed);
+        assert_eq!(finished["fixed_connections"], 4);
+        assert_eq!(finished["max_connections"], 2);
+        assert_eq!(finished["most_connections"], 2);
+        assert_eq!(server.peak_connections(), 2);
+        let path = folder.path().join("two.bin");
+        assert_eq!(hex(&sha256_of_file(&path).unwrap()), content.sha256_hex());
+        assert!(server.content_coverage(content.len()).is_exact());
         server.assert_downloads_only();
     }
 

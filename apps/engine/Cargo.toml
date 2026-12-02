@@ -11,10 +11,13 @@ name = "dlm-engine"
 path = "src/main.rs"
 
 [features]
-# A build for measurements over TLS against the test server. It accepts `--trust-root`, which adds
-# one certificate authority for one run. It is never a product build: `cargo xtask
-# check-architecture` judges the plain build, and refuses a program that is built with test hooks.
-measurement = ["download-engine/testing"]
+# A build for measurements against the test server. It accepts `--trust-root`, which adds one
+# certificate authority for one run; `--hold-writes`, which makes the disk the slow side;
+# `--connections`, which fixes the number of connections and switches the controller off; and
+# `--threads`, for which it carries the runtime that serves sockets on several threads. It is
+# never a product build: `cargo xtask check-architecture` judges the plain build, and refuses a
+# program that is built with test hooks.
+measurement = ["download-engine/testing", "tokio/rt-multi-thread"]
 
 [dependencies]
 download-engine = { workspace = true }

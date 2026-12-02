@@ -906,6 +906,7 @@ dependencies = [
  "network-manager",
  "platform-services",
  "proptest",
+ "resource-manager",
  "segment-manager",
  "test-support",
  "thiserror 2.0.21",

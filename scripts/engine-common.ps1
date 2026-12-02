@@ -149,23 +149,37 @@ function Stop-FaultServer {
     return $summary
 }
 
-# Runs the harness to its end and returns its exit code, what it printed, and its last line of
-# output read as JSON when it is JSON.
-function Invoke-Harness {
+# Starts the harness and returns at once, so that several can run at the same time. Wait-Harness
+# waits for one of them.
+function Start-Harness {
     param(
         [Parameter(Mandatory)][string]$Path,
-        [string[]]$Arguments = @(),
-        [int]$TimeoutSeconds = 600
+        [string[]]$Arguments = @()
     )
     $process = Start-CapturedProgram -Path $Path -Arguments $Arguments -CaptureErrors
-    $output = $process.StandardOutput.ReadToEndAsync()
-    $errors = $process.StandardError.ReadToEndAsync()
+    return [pscustomobject]@{
+        Process   = $process
+        Arguments = $Arguments
+        # Read while the program runs: a program whose output nobody reads stops when the pipe is full.
+        Output    = $process.StandardOutput.ReadToEndAsync()
+        Errors    = $process.StandardError.ReadToEndAsync()
+    }
+}
+
+# Waits for a harness that Start-Harness started and returns its exit code, what it printed, and
+# its last line of output read as JSON when it is JSON.
+function Wait-Harness {
+    param(
+        [Parameter(Mandatory)]$Started,
+        [int]$TimeoutSeconds = 600
+    )
+    $process = $Started.Process
     if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
         $process.Kill()
-        throw "dlm-engine did not end within $TimeoutSeconds seconds: $($Arguments -join ' ')"
+        throw "dlm-engine did not end within $TimeoutSeconds seconds: $($Started.Arguments -join ' ')"
     }
     $process.WaitForExit()
-    $text = $output.Result
+    $text = $Started.Output.Result
     $last = $null
     $lines = @($text -split "`r?`n" | Where-Object { $_ -ne "" })
     if ($lines.Count -gt 0 -and $lines[-1].StartsWith("{")) {
@@ -174,10 +188,22 @@ function Invoke-Harness {
     return [pscustomobject]@{
         ExitCode = $process.ExitCode
         Output   = $text
-        Errors   = $errors.Result
+        Errors   = $Started.Errors.Result
         Last     = $last
         Process  = $process
     }
+}
+
+# Runs the harness to its end and returns its exit code, what it printed, and its last line of
+# output read as JSON when it is JSON.
+function Invoke-Harness {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [string[]]$Arguments = @(),
+        [int]$TimeoutSeconds = 600
+    )
+    $started = Start-Harness -Path $Path -Arguments $Arguments
+    return Wait-Harness -Started $started -TimeoutSeconds $TimeoutSeconds
 }
 
 # The SHA-256 of a file, as lower-case hexadecimal digits.

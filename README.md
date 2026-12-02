@@ -72,8 +72,11 @@ dlm-engine download <url> --dir <folder> [--name <file name>] [--sha256 <hex>]
                           [--on-conflict ask|rename|overwrite|skip] [--referrer <url>]
                           [--max-bytes <n>] [--max-attempts <n>] [--events text|json|none]
                           [--partials-dir <folder>]
+                          [--mode economy|balanced|performance] [--max-connections <n>]
 dlm-engine inspect <url> [--events text|json]
 ```
+
+`--mode` chooses the ceilings and budgets the engine keeps to; Balanced is the default. A download begins on one connection in every mode and gets another only while that makes it faster. `--max-connections` lowers the ceiling for one download; with `1` the file comes over one connection. The final report says how many connections the download had at once at most, how many it opened in all, and why it stayed on one if something decided that it must. These two options belong to Phase 4B, which is not finished.
 
 Exit codes: `0` completed (or skipped, when that policy was chosen), `1` failed, `2` wrong usage, `3` a decision is needed (the file exists, the address expired, credentials are required), `4` the checksum did not match. It connects to the source of the download, and to wherever that source redirects it, and to nothing else. Its final report lists every address it connected to. The page named with `--referrer` is not sent unless the server refuses the first request without it; everything a download sends is listed in [docs/download-engine.md](docs/download-engine.md), section 4.4.
 
@@ -85,8 +88,8 @@ On Windows, seven scripts work on the built programs. None needs elevation. The 
 | `scripts\isolation-test.ps1 [-NetworkLog]` | Proves in the real WebView that the page cannot reach the network |
 | `scripts\measure.ps1` | Start-up times, and what the program uses while idle; about 40 minutes |
 | `scripts\clean-dev-data.ps1 [-Remove]` | Lists or removes what the development build has stored |
-| `scripts\engine-harness-test.ps1 [-Profile release]` | Every kind of outcome of the built harness: exit codes, the file's SHA-256, what is left behind |
-| `scripts\engine-network.ps1 [-Profile release]` | Asks Windows which sockets the running harness has: every connection goes to the source, and it listens on nothing |
+| `scripts\engine-harness-test.ps1 [-Profile release]` | Every kind of outcome of the built harness: exit codes, the file's SHA-256, what is left behind; and two downloads side by side, one that adds a connection by itself and one held to a single connection |
+| `scripts\engine-network.ps1 [-Profile release] [-Ceiling <n>]` | Asks Windows which sockets the running harness has, once held to one connection and once under a ceiling: every connection goes to the source, there are never more than the ceiling at once, and it listens on nothing |
 | `scripts\engine-measure.ps1 [-Scenarios <list>] [-OutputFolder <folder>]` | Throughput, processor time, memory, threads and bytes written for one connection, and the memory target of `docs/performance.md`; about seven minutes, and about 50 GiB of disk writes. Without `-OutputFolder` the scenarios it runs replace their rows in `docs\reports\data\phase-4a` |
 
 ## Documents

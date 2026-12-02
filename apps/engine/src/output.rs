@@ -4,24 +4,44 @@
 //! reports it without its query string, and credentials are not part of what it reports at all.
 
 use std::io::Write;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use download_engine::{
-    Completed, Event, Failure, Finished, Inspection, OriginMark, Outcome, Progress, Report, TransferMode,
+    Completed, Event, Failure, Finished, Inspection, Mode, OneConnection, OriginMark, Outcome, Progress,
+    Report, TransferMode,
 };
 use serde_json::{Value, json};
 
 use crate::arguments::EventFormat;
 
+/// What a run was asked for that shapes its numbers. It is printed with the result, so that a
+/// result is not read without its conditions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Asked {
+    pub mode: Mode,
+    /// The ceiling on the connections of this download, if one was given.
+    pub max_connections: Option<usize>,
+    /// The number of connections from the start, if a measurement fixed it.
+    pub fixed_connections: Option<usize>,
+    /// How many threads serve the sockets.
+    pub threads: usize,
+}
+
 /// Prints what happens to one download in the chosen format.
 pub struct Printer<W: Write> {
     out: W,
     format: EventFormat,
+    /// When the printer was made, which is when the download began.
+    started: Instant,
 }
 
 impl<W: Write> Printer<W> {
-    pub const fn new(out: W, format: EventFormat) -> Self {
-        Self { out, format }
+    pub fn new(out: W, format: EventFormat) -> Self {
+        Self {
+            out,
+            format,
+            started: Instant::now(),
+        }
     }
 
     /// Writes one line. A reader that has gone away is not a reason to stop a download.
@@ -30,16 +50,22 @@ impl<W: Write> Printer<W> {
         let _ = self.out.flush();
     }
 
+    /// Writes one object as a line, with the time since the download began: a script that reads
+    /// the lines can tell when a connection was added or taken back.
+    fn timed(&mut self, mut object: Value) {
+        if let Some(fields) = object.as_object_mut() {
+            fields.insert("at_ms".to_owned(), json!(milliseconds(self.started.elapsed())));
+        }
+        self.line(&object.to_string());
+    }
+
     pub fn event(&mut self, event: &Event) {
         match self.format {
             EventFormat::Text => {
                 let text = event_as_text(event);
                 self.line(&text);
             }
-            EventFormat::Json => {
-                let object = event_as_json(event);
-                self.line(&object.to_string());
-            }
+            EventFormat::Json => self.timed(event_as_json(event)),
             EventFormat::None => {}
         }
     }
@@ -56,36 +82,41 @@ impl<W: Write> Printer<W> {
                 let of_total = progress
                     .total
                     .map_or_else(String::new, |total| format!(" of {}", human_bytes(total)));
+                // One connection is what a download has unless something is said.
+                let connections = if progress.connections > 1 {
+                    format!(", {} connections", progress.connections)
+                } else {
+                    String::new()
+                };
                 let text = format!(
-                    "  {share}{}{of_total}, {}/s",
+                    "  {share}{}{of_total}, {}/s{connections}",
                     human_bytes(progress.bytes),
                     human_bytes(progress.bytes_per_second)
                 );
                 self.line(&text);
             }
-            EventFormat::Json => {
-                let object = json!({
-                    "event": "progress",
-                    "state": progress.state.as_str(),
-                    "bytes": progress.bytes,
-                    "total": progress.total,
-                    "bytes_per_second": progress.bytes_per_second,
-                });
-                self.line(&object.to_string());
-            }
+            EventFormat::Json => self.timed(json!({
+                "event": "progress",
+                "state": progress.state.as_str(),
+                "bytes": progress.bytes,
+                "total": progress.total,
+                "bytes_per_second": progress.bytes_per_second,
+                "connections": progress.connections,
+            })),
             EventFormat::None => {}
         }
     }
 
     /// The end of a download: in every format, also the one that prints nothing else.
-    pub fn finished(&mut self, finished: &Finished, elapsed: Duration, exit_code: u8) {
+    pub fn finished(&mut self, finished: &Finished, asked: &Asked, exit_code: u8) {
+        let elapsed = self.started.elapsed();
         match self.format {
             EventFormat::Text => {
-                let text = finished_as_text(finished, elapsed);
+                let text = finished_as_text(finished, asked, elapsed);
                 self.line(&text);
             }
             EventFormat::Json | EventFormat::None => {
-                let object = finished_as_json(finished, elapsed, exit_code);
+                let object = finished_as_json(finished, asked, elapsed, exit_code);
                 self.line(&object.to_string());
             }
         }
@@ -174,6 +205,10 @@ fn addresses(connected: &[std::net::SocketAddr]) -> Vec<String> {
     connected.iter().map(ToString::to_string).collect()
 }
 
+fn milliseconds(duration: Duration) -> u64 {
+    u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+}
+
 /// A number of bytes with a unit a person reads at a glance.
 pub fn human_bytes(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["bytes", "KiB", "MiB", "GiB", "TiB"];
@@ -230,6 +265,10 @@ fn event_as_text(event: &Event) -> String {
             "starting over from the first byte (generation {generation}): {}: {}",
             reason.code, reason.detail
         ),
+        Event::Connections { target, why } => {
+            let noun = if *target == 1 { "connection" } else { "connections" };
+            format!("{target} {noun}: {why}")
+        }
         Event::Note(text) => format!("note: {text}"),
     }
 }
@@ -262,7 +301,7 @@ fn event_as_json(event: &Event) -> Value {
             "code": failure.code.as_str(),
             "detail": failure.detail,
             "attempt": attempt,
-            "delay_ms": u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+            "delay_ms": milliseconds(*delay),
         }),
         Event::StartedOver { reason, generation } => json!({
             "event": "started_over",
@@ -270,11 +309,38 @@ fn event_as_json(event: &Event) -> Value {
             "detail": reason.detail,
             "generation": generation,
         }),
+        Event::Connections { target, why } => json!({
+            "event": "connections",
+            "target": target,
+            "why": why,
+        }),
         Event::Note(text) => json!({ "event": "note", "text": text }),
     }
 }
 
-fn report_lines(report: &Report, elapsed: Duration) -> String {
+/// The connections of a download in one line, with what was asked about them, and in a second
+/// line the reason if something kept the download on one.
+fn connection_lines(report: &Report, asked: &Asked) -> String {
+    let mut conditions = format!("mode {}", asked.mode);
+    if let Some(ceiling) = asked.max_connections {
+        conditions.push_str(&format!(", at most {ceiling} asked for"));
+    }
+    if let Some(fixed) = asked.fixed_connections {
+        conditions.push_str(&format!(", fixed at {fixed}"));
+    }
+    if asked.threads != crate::ASYNC_THREADS {
+        conditions.push_str(&format!(", {} threads for the sockets", asked.threads));
+    }
+    let reason = report.one_connection.as_ref().map_or_else(String::new, |reason| {
+        format!("\n  one connection only: {}", reason.in_words())
+    });
+    format!(
+        "  connections: {} at most at once, {} opened in all ({conditions}){reason}",
+        report.most_connections, report.connections_opened
+    )
+}
+
+fn report_lines(report: &Report, asked: &Asked, elapsed: Duration) -> String {
     let seconds = elapsed.as_secs_f64();
     let average = if seconds > 0.0 {
         format!("{}/s", human_bytes((report.bytes as f64 / seconds) as u64))
@@ -290,12 +356,16 @@ fn report_lines(report: &Report, elapsed: Duration) -> String {
         format!("\n  partial file kept: {}", path.display())
     });
     format!(
-        "  {} bytes in {seconds:.2} s, {average} on average\n  requests {}, retries {}, fresh starts {}\n  connected to {connected}{partial}",
-        report.bytes, report.requests, report.retries, report.generation
+        "  {} bytes in {seconds:.2} s, {average} on average\n  requests {}, retries {}, fresh starts {}\n{}\n  connected to {connected}{partial}",
+        report.bytes,
+        report.requests,
+        report.retries,
+        report.generation,
+        connection_lines(report, asked)
     )
 }
 
-fn finished_as_text(finished: &Finished, elapsed: Duration) -> String {
+fn finished_as_text(finished: &Finished, asked: &Asked, elapsed: Duration) -> String {
     let headline = match &finished.outcome {
         Outcome::Completed(completed) => {
             let digest = completed
@@ -322,7 +392,7 @@ fn finished_as_text(finished: &Finished, elapsed: Duration) -> String {
         ),
         Outcome::Stopped => "stopped".to_owned(),
     };
-    format!("{headline}\n{}", report_lines(&finished.report, elapsed))
+    format!("{headline}\n{}", report_lines(&finished.report, asked, elapsed))
 }
 
 fn completed_as_json(completed: &Completed) -> Value {
@@ -340,7 +410,7 @@ fn completed_as_json(completed: &Completed) -> Value {
     })
 }
 
-fn finished_as_json(finished: &Finished, elapsed: Duration, exit_code: u8) -> Value {
+fn finished_as_json(finished: &Finished, asked: &Asked, elapsed: Duration, exit_code: u8) -> Value {
     let mut object = match &finished.outcome {
         Outcome::Completed(completed) => completed_as_json(completed),
         Outcome::Skipped { existing } => json!({
@@ -385,6 +455,14 @@ fn finished_as_json(finished: &Finished, elapsed: Duration, exit_code: u8) -> Va
             .collect::<Vec<_>>(),
         "opened": addresses(&report.connections.opened),
         "connected": addresses(&report.connections.connected),
+        // What was asked about connections, and what the download then had.
+        "resource_mode": asked.mode.name(),
+        "max_connections": asked.max_connections,
+        "fixed_connections": asked.fixed_connections,
+        "async_threads": asked.threads,
+        "most_connections": report.most_connections,
+        "connections_opened": report.connections_opened,
+        "one_connection": report.one_connection.as_ref().map(OneConnection::in_words),
         "trust": report.trust.as_ref().map(|trust| json!({
             "built_in": trust.built_in,
             "from_system": trust.from_system,
@@ -398,7 +476,7 @@ fn finished_as_json(finished: &Finished, elapsed: Duration, exit_code: u8) -> Va
             "most_in_use": pool.most_in_use,
             "allocated": pool.allocated,
         })),
-        "elapsed_ms": u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        "elapsed_ms": milliseconds(elapsed),
     });
     if let (Some(object), Some(facts)) = (object.as_object_mut(), facts.as_object()) {
         for (key, value) in facts {
@@ -447,6 +525,162 @@ mod tests {
     }
 
     #[test]
+    fn every_line_of_json_says_when_it_was_printed() {
+        let mut printed = Vec::new();
+        let mut printer = Printer::new(&mut printed, EventFormat::Json);
+        printer.event(&Event::Connections {
+            target: 2,
+            why: "trying one more".to_owned(),
+        });
+        printer.progress(Progress {
+            state: download_engine::DownloadState::Downloading,
+            bytes: 10,
+            total: Some(100),
+            bytes_per_second: 5,
+            connections: 3,
+        });
+        let text = String::from_utf8(printed).unwrap();
+        let lines: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["event"], "connections");
+        assert_eq!(lines[0]["target"], 2);
+        assert_eq!(lines[0]["why"], "trying one more");
+        assert_eq!(lines[1]["event"], "progress");
+        assert_eq!(lines[1]["connections"], 3);
+        // Milliseconds since the download began, never running backwards.
+        let at = |line: &Value| line["at_ms"].as_u64().unwrap();
+        assert!(at(&lines[0]) <= at(&lines[1]), "{text}");
+        assert!(at(&lines[1]) < 60_000, "{text}");
+    }
+
+    /// A download that completed, with the given numbers about its connections.
+    fn finished_with(most: usize, opened: u64, one_connection: Option<OneConnection>) -> Finished {
+        Finished {
+            outcome: Outcome::Completed(Completed {
+                path: std::path::PathBuf::from("file.bin"),
+                bytes: 1_000,
+                integrity: download_engine::IntegrityLevel::SizeVerified,
+                sha256: None,
+                origin_mark: OriginMark::Applied,
+            }),
+            report: Report {
+                state: download_engine::DownloadState::Completed,
+                file_name: Some("file.bin".to_owned()),
+                total: Some(1_000),
+                bytes: 1_000,
+                mode: Some(TransferMode::Ranged),
+                range_support: download_engine::RangeSupport::Yes,
+                identity: download_engine::IdentityStrength::Strong,
+                generation: 0,
+                requests: 5,
+                retries: 0,
+                final_url: Some("http://files.test/file.bin".to_owned()),
+                partial_path: None,
+                connections: download_engine::ConnectionRecord::default(),
+                most_connections: most,
+                connections_opened: opened,
+                one_connection,
+                trust: None,
+                pool: None,
+            },
+        }
+    }
+
+    const AS_IT_COMES: Asked = Asked {
+        mode: Mode::Balanced,
+        max_connections: None,
+        fixed_connections: None,
+        threads: crate::ASYNC_THREADS,
+    };
+
+    fn final_object(finished: &Finished, asked: &Asked) -> Value {
+        let mut printed = Vec::new();
+        Printer::new(&mut printed, EventFormat::None).finished(finished, asked, 0);
+        serde_json::from_slice(&printed).unwrap()
+    }
+
+    fn final_text(finished: &Finished, asked: &Asked) -> String {
+        let mut printed = Vec::new();
+        Printer::new(&mut printed, EventFormat::Text).finished(finished, asked, 0);
+        String::from_utf8(printed).unwrap()
+    }
+
+    #[test]
+    fn the_final_object_lists_the_connections_and_what_was_asked_about_them() {
+        let object = final_object(&finished_with(4, 6, None), &AS_IT_COMES);
+        assert_eq!(object["event"], "finished");
+        assert_eq!(object["most_connections"], 4);
+        assert_eq!(object["connections_opened"], 6);
+        assert_eq!(object["one_connection"], Value::Null);
+        assert_eq!(object["resource_mode"], "balanced");
+        assert_eq!(object["max_connections"], Value::Null);
+        assert_eq!(object["fixed_connections"], Value::Null);
+        assert_eq!(object["async_threads"], 1);
+        // The way the bytes were fetched keeps its own word.
+        assert_eq!(object["mode"], "ranged");
+
+        let asked = Asked {
+            mode: Mode::Performance,
+            max_connections: Some(12),
+            fixed_connections: Some(8),
+            threads: 4,
+        };
+        let object = final_object(&finished_with(8, 8, None), &asked);
+        assert_eq!(object["resource_mode"], "performance");
+        assert_eq!(object["max_connections"], 12);
+        assert_eq!(object["fixed_connections"], 8);
+        assert_eq!(object["async_threads"], 4);
+    }
+
+    #[test]
+    fn the_reason_for_one_connection_is_reported_in_words() {
+        let reason = OneConnection::NoSparseFiles {
+            file_system: Some("exFAT".to_owned()),
+        };
+        let finished = finished_with(1, 1, Some(reason.clone()));
+
+        let object = final_object(&finished, &AS_IT_COMES);
+        assert_eq!(object["most_connections"], 1);
+        assert_eq!(object["one_connection"], reason.in_words().as_str());
+        assert!(reason.in_words().contains("exFAT"));
+
+        let text = final_text(&finished, &AS_IT_COMES);
+        assert!(
+            text.contains("\n  connections: 1 at most at once, 1 opened in all (mode balanced)\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("\n  one connection only: {}\n", reason.in_words())),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn the_text_report_names_the_connections_and_the_conditions_of_the_run() {
+        let text = final_text(&finished_with(3, 5, None), &AS_IT_COMES);
+        assert!(
+            text.contains("\n  connections: 3 at most at once, 5 opened in all (mode balanced)\n"),
+            "{text}"
+        );
+        assert!(!text.contains("one connection only"), "{text}");
+
+        let asked = Asked {
+            mode: Mode::Economy,
+            max_connections: Some(2),
+            fixed_connections: Some(2),
+            threads: 4,
+        };
+        let text = final_text(&finished_with(2, 2, None), &asked);
+        assert!(
+            text.contains("(mode economy, at most 2 asked for, fixed at 2, 4 threads for the sockets)"),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn the_quiet_format_prints_nothing_until_the_end() {
         let mut printed = Vec::new();
         let mut printer = Printer::new(&mut printed, EventFormat::None);
@@ -456,6 +690,7 @@ mod tests {
             bytes: 10,
             total: Some(100),
             bytes_per_second: 5,
+            connections: 1,
         });
         assert!(printed.is_empty());
     }
@@ -469,17 +704,37 @@ mod tests {
             bytes: 512 * 1024,
             total: Some(2 * 1024 * 1024),
             bytes_per_second: 3 * 1024 * 1024,
+            connections: 1,
         });
         printer.progress(Progress {
             state: download_engine::DownloadState::Downloading,
             bytes: 2_000,
             total: None,
             bytes_per_second: 0,
+            connections: 1,
         });
         let text = String::from_utf8(printed).unwrap();
         assert_eq!(
             text,
             "   25.0 %  512.0 KiB of 2.0 MiB, 3.0 MiB/s\n  2.0 KiB, 0 bytes/s\n"
+        );
+    }
+
+    #[test]
+    fn progress_as_text_names_the_connections_when_there_are_several() {
+        let mut printed = Vec::new();
+        let mut printer = Printer::new(&mut printed, EventFormat::Text);
+        printer.progress(Progress {
+            state: download_engine::DownloadState::Downloading,
+            bytes: 512 * 1024,
+            total: Some(2 * 1024 * 1024),
+            bytes_per_second: 3 * 1024 * 1024,
+            connections: 4,
+        });
+        let text = String::from_utf8(printed).unwrap();
+        assert_eq!(
+            text,
+            "   25.0 %  512.0 KiB of 2.0 MiB, 3.0 MiB/s, 4 connections\n"
         );
     }
 }

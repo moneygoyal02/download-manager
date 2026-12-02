@@ -4,13 +4,18 @@
 //! dlm-engine download <url> --dir <folder> [--name <file name>] [--sha256 <hex>]
 //!                           [--on-conflict ask|rename|overwrite|skip] [--referrer <url>]
 //!                           [--max-bytes <n>] [--max-attempts <n>] [--events text|json|none]
+//!                           [--partials-dir <folder>]
+//!                           [--mode economy|balanced|performance] [--max-connections <n>]
 //! dlm-engine inspect <url> [--events text|json]
 //! ```
+//!
+//! A build for measurements reads four more options of `download`, which a plain build refuses:
+//! `--trust-root <hex>`, `--hold-writes <ms>`, `--connections <n>` and `--threads <n>`.
 
 use std::path::PathBuf;
 use std::time::Duration;
 
-use download_engine::{ConflictPolicy, Sha256Digest};
+use download_engine::{ConflictPolicy, Mode, Sha256Digest};
 
 /// The text printed for `--help`, and after a mistake in the command line.
 pub const USAGE: &str = "\
@@ -33,6 +38,12 @@ Options of `download`:
                            final object).
   --partials-dir <folder>  Where the partial file is kept when the destination is inside a
                            folder that a cloud client synchronises.
+  --mode <mode>            economy, balanced (the default) or performance: how many connections
+                           and how much memory the engine allows itself. A download begins on
+                           one connection in every mode, and gets another only while that
+                           makes it faster.
+  --max-connections <n>    The most connections this download may have, where that is fewer
+                           than the mode allows. With 1 the file comes over one connection.
 
 Exit codes:
   0  completed (or skipped, by the policy the user chose)
@@ -66,6 +77,18 @@ pub struct DownloadArguments {
     pub max_attempts: Option<u32>,
     pub events: EventFormat,
     pub partials_dir: Option<PathBuf>,
+    /// The resource mode: the ceilings and the budgets the engine keeps to.
+    pub mode: Mode,
+    /// The most connections the download may have, where that is fewer than the mode allows.
+    pub max_connections: Option<usize>,
+    /// The download uses this many connections from its start, where the file and the ceilings
+    /// allow, and nothing decides about them on the way: for measurements with a number of
+    /// connections that is known beforehand. Always `None` in a plain build, which has no option
+    /// that could set it.
+    pub connections: Option<usize>,
+    /// How many threads serve the sockets, instead of the program's own number. Always `None` in
+    /// a plain build, which has no option that could set it.
+    pub threads: Option<usize>,
     /// Certificate authorities to trust for this run, in DER form. Always empty in a plain build,
     /// which has no option that could fill it.
     pub trust_roots: Vec<Vec<u8>>,
@@ -225,6 +248,26 @@ fn parse_number<T: std::str::FromStr>(found: &mut Found, name: &str) -> Result<O
     }
 }
 
+/// A number of things of which there must be at least one: connections, threads.
+fn parse_count(found: &mut Found, name: &str) -> Result<Option<usize>, UsageError> {
+    match parse_number::<usize>(found, name)? {
+        Some(0) => usage(format!("`--{name} 0`: at least 1 is expected")),
+        count => Ok(count),
+    }
+}
+
+fn parse_mode(found: &mut Found) -> Result<Mode, UsageError> {
+    match found.take("mode")? {
+        None => Ok(Mode::default()),
+        Some(word) => match word.parse() {
+            Ok(mode) => Ok(mode),
+            Err(_) => usage(format!(
+                "`--mode {word}`: the modes are economy, balanced and performance"
+            )),
+        },
+    }
+}
+
 fn parse_download(words: impl Iterator<Item = String>) -> Result<Command, UsageError> {
     let mut found = gather(words)?;
     let url = the_one_url(&mut found)?;
@@ -260,6 +303,10 @@ fn parse_download(words: impl Iterator<Item = String>) -> Result<Command, UsageE
         max_attempts: parse_number(&mut found, "max-attempts")?,
         events: parse_events(&mut found)?,
         partials_dir: found.take("partials-dir")?.map(PathBuf::from),
+        mode: parse_mode(&mut found)?,
+        max_connections: parse_count(&mut found, "max-connections")?,
+        connections: measured_count(&mut found, "connections")?,
+        threads: measured_count(&mut found, "threads")?,
         trust_roots: trust_roots(&mut found)?,
         hold_writes: hold_writes(&mut found)?,
     };
@@ -320,6 +367,25 @@ fn hold_writes(found: &mut Found) -> Result<Option<Duration>, UsageError> {
     }
 }
 
+/// A count that only a measurement build reads: the fixed number of connections of
+/// `--connections`, which switches the controller off, and the threads of `--threads`.
+#[cfg(feature = "measurement")]
+fn measured_count(found: &mut Found, name: &str) -> Result<Option<usize>, UsageError> {
+    parse_count(found, name)
+}
+
+/// A plain build decides about its connections and its threads itself. The options do not exist.
+#[cfg(not(feature = "measurement"))]
+fn measured_count(found: &mut Found, name: &str) -> Result<Option<usize>, UsageError> {
+    if found.take_all(name).is_empty() {
+        Ok(None)
+    } else {
+        usage(format!(
+            "`--{name}` exists only in a build for measurements; this is not one"
+        ))
+    }
+}
+
 #[cfg(feature = "measurement")]
 fn bytes_of_hex(text: &str) -> Option<Vec<u8>> {
     let text = text.trim();
@@ -370,6 +436,10 @@ mod tests {
                 max_attempts: None,
                 events: EventFormat::Text,
                 partials_dir: None,
+                mode: Mode::Balanced,
+                max_connections: None,
+                connections: None,
+                threads: None,
                 trust_roots: Vec::new(),
                 hold_writes: None,
             }
@@ -382,7 +452,8 @@ mod tests {
         let line = format!(
             "download --dir=out --name report.pdf --sha256 {digest} --on-conflict=rename \
              --referrer https://example.org/page --max-bytes=1048576 --max-attempts 3 \
-             --events json --partials-dir=parts https://example.org/get?id=7"
+             --events json --partials-dir=parts --mode performance --max-connections=4 \
+             https://example.org/get?id=7"
         );
         let arguments = download(&line);
         assert_eq!(arguments.url, "https://example.org/get?id=7");
@@ -395,6 +466,34 @@ mod tests {
         assert_eq!(arguments.max_attempts, Some(3));
         assert_eq!(arguments.events, EventFormat::Json);
         assert_eq!(arguments.partials_dir, Some(PathBuf::from("parts")));
+        assert_eq!(arguments.mode, Mode::Performance);
+        assert_eq!(arguments.max_connections, Some(4));
+    }
+
+    #[test]
+    fn each_mode_has_its_word_and_a_ceiling_on_connections_is_at_least_one() {
+        for mode in Mode::ALL {
+            let arguments = download(&format!("download http://a.test/f --dir d --mode {mode}"));
+            assert_eq!(arguments.mode, mode);
+        }
+        assert_eq!(
+            download("download http://a.test/f --dir d --mode=Economy").mode,
+            Mode::Economy
+        );
+        assert_eq!(
+            download("download http://a.test/f --dir d --max-connections 1").max_connections,
+            Some(1)
+        );
+
+        let message = mistake("download http://a.test/f --dir d --mode turbo");
+        assert!(message.contains("economy, balanced and performance"), "{message}");
+        let message = mistake("download http://a.test/f --dir d --max-connections 0");
+        assert!(message.contains("at least 1"), "{message}");
+        assert!(mistake("download http://a.test/f --dir d --max-connections many").contains("whole number"));
+        assert!(mistake("download http://a.test/f --dir d --max-connections -2").contains("whole number"));
+        // Asking a server about a file takes one request at a time: these are options of `download`.
+        assert!(mistake("inspect http://a.test/f --mode economy").contains("--mode"));
+        assert!(mistake("inspect http://a.test/f --max-connections 2").contains("--max-connections"));
     }
 
     #[test]
@@ -498,6 +597,36 @@ mod tests {
     fn a_plain_build_cannot_be_told_to_hold_its_writes_back() {
         let message = mistake("download https://a.test/f --dir d --hold-writes 5");
         assert!(message.contains("only in a build for measurements"), "{message}");
+    }
+
+    #[cfg(not(feature = "measurement"))]
+    #[test]
+    fn a_plain_build_decides_about_its_connections_and_its_threads_itself() {
+        for option in ["--connections 8", "--threads 4", "--connections=1", "--threads=1"] {
+            let message = mistake(&format!("download https://a.test/f --dir d {option}"));
+            assert!(
+                message.contains("only in a build for measurements"),
+                "{option}: {message}"
+            );
+        }
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn a_measurement_build_reads_a_fixed_number_of_connections_and_of_threads() {
+        let arguments = download("download https://a.test/f --dir d --connections 8 --threads=4");
+        assert_eq!(arguments.connections, Some(8));
+        assert_eq!(arguments.threads, Some(4));
+        let plain = download("download https://a.test/f --dir d");
+        assert_eq!((plain.connections, plain.threads), (None, None));
+        // A ceiling and a fixed number may be given together: the ceiling holds.
+        let both = download("download https://a.test/f --dir d --connections 8 --max-connections 2");
+        assert_eq!((both.connections, both.max_connections), (Some(8), Some(2)));
+        for option in ["--connections 0", "--threads 0"] {
+            let message = mistake(&format!("download https://a.test/f --dir d {option}"));
+            assert!(message.contains("at least 1"), "{option}: {message}");
+        }
+        assert!(mistake("download https://a.test/f --dir d --threads few").contains("whole number"));
     }
 
     #[cfg(feature = "measurement")]
