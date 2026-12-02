@@ -157,12 +157,22 @@ pub enum Framing {
     UntilClose,
 }
 
+/// How long the server leaves a client to read what was sent before it aborts the connection.
+///
+/// A reset destroys what its receiver has not read yet: Windows throws the unread part of the
+/// receive buffer away. A reset that follows the last byte at once can therefore overtake that
+/// byte, and on a busy machine even the head of the answer. A test that cuts an answer after a
+/// number of bytes means a client that received them; this pause is what makes that so, with a
+/// margin of many times the moment a waiting client needs to be woken.
+const BEFORE_A_RESET: Duration = Duration::from_millis(100);
+
 /// What the server does when it stops in the middle of a body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Then {
     /// Close in an orderly way, as a server does that believes it is finished.
     Close,
-    /// Abort the connection, so that the client sees a reset.
+    /// Abort the connection, so that the client sees a reset. The client is given a moment to
+    /// read what was sent before that.
     Reset,
     /// Send nothing more and keep the connection open for this long, then close.
     Stall(Duration),
@@ -1449,7 +1459,10 @@ async fn send_parts(
         connection.flush().await?;
         return Ok(match then {
             Then::Close => After::Close,
-            Then::Reset => After::Reset,
+            Then::Reset => {
+                tokio::time::sleep(BEFORE_A_RESET).await;
+                After::Reset
+            }
             Then::Stall(duration) => {
                 outlasts(connection, duration).await;
                 After::Close
