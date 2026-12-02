@@ -12,16 +12,32 @@
 //! The server also keeps watch: it records every request, counts connections, and notes any request
 //! that is not a GET or a HEAD without a body. Dropping a server that saw such a request fails the
 //! test, so every test that uses the server checks that the engine only ever downloads.
+//!
+//! For downloads over several connections it does three more things. It can hold a whole server to
+//! [`Limits`]: a rate for each connection, a rate for all of them together, a cap on how many there
+//! may be, a delay before every answer. It counts how many connections are open at the same moment
+//! and remembers the most there ever were. And it records which part of the content each answer
+//! carried, so that a test can show that a file was asked for exactly once ([`Coverage`]).
+//!
+//! How the count of open connections is kept exact: a client that closes one connection and then
+//! opens another has done so in that order, and the server must not see it the other way round.
+//! Every wait of the server therefore ends when its peer goes away, a body that is being sent looks
+//! for a departed peer before each piece, and a new connection is counted only after the tasks that
+//! are about to notice a departure have run. With one thread, which is what tests use, that makes
+//! the count the client's own. With several threads ([`Options::threads`], for measurements) a
+//! departure can still be noticed a moment late, and the peak can read one too many.
 
-use std::net::{IpAddr, Ipv4Addr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 use tokio_rustls::TlsAcceptor;
 
 use crate::content::Content;
+use crate::coverage::Coverage;
+use crate::pacing::{Schedule, piece_for};
 use crate::sockets::{Connection, LoopbackListener};
 use crate::tls::ServerTls;
 
@@ -30,8 +46,13 @@ const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const MAX_HEAD: usize = 64 * 1024;
 /// How much of a generated body is produced and written at a time when nothing slows it down.
 const PIECE: usize = 256 * 1024;
-/// A throttled body is sent in this many pieces per second.
-const THROTTLE_STEPS_PER_SECOND: u64 = 20;
+/// A body under a limit of its own is sent in this many pieces per second.
+const PIECES_PER_SECOND: u64 = 50;
+/// Under a limit on all connections together the pieces are smaller, so that each of many
+/// connections still gets one several times a second.
+const SHARED_PIECES_PER_SECOND: u64 = 200;
+/// How long the server waits before it tries again to take its port up.
+const LISTEN_AGAIN_AFTER: Duration = Duration::from_millis(10);
 
 /// One request as the server received it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +69,8 @@ pub struct Request {
     pub headers: Vec<(String, String)>,
     /// The length of the body the request announced. Anything but zero is a violation.
     pub announced_body: u64,
+    /// When its head had been read, measured from the start of the server.
+    pub at: Duration,
 }
 
 impl Request {
@@ -424,11 +447,177 @@ impl FileResource {
     }
 }
 
+/// What the server does with a connection that would take it beyond its cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Beyond {
+    /// Nothing listens while the server is full, so the system refuses whoever tries. An attempt
+    /// that was already waiting to be accepted when the server filled up is reset instead.
+    Refused,
+    /// The connection is accepted and aborted at once, before a byte of it is read.
+    Reset,
+    /// The connection is accepted. Each request on it gets this status, with `Retry-After` if a
+    /// number of seconds is given, and nothing else; then the server closes it.
+    Answered { status: u16, retry_after: Option<u64> },
+}
+
+/// A cap on how many connections a server has at the same moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ConnectionCap {
+    pub at_most: usize,
+    pub beyond: Beyond,
+}
+
+/// Limits that hold for a whole server, whatever a single reply says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Limits {
+    /// No connection sends more than this many bytes of body per second.
+    pub per_connection: Option<u64>,
+    /// All connections together send no more than this many bytes of body per second.
+    pub in_total: Option<u64>,
+    pub connections: Option<ConnectionCap>,
+    /// Every answer waits this long before its first byte, on top of what the reply asks for.
+    pub answer_delay: Duration,
+}
+
+impl Limits {
+    /// No limit at all.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub const fn per_connection(mut self, bytes_per_second: u64) -> Self {
+        self.per_connection = Some(bytes_per_second);
+        self
+    }
+
+    #[must_use]
+    pub const fn in_total(mut self, bytes_per_second: u64) -> Self {
+        self.in_total = Some(bytes_per_second);
+        self
+    }
+
+    #[must_use]
+    pub const fn at_most(mut self, connections: usize, beyond: Beyond) -> Self {
+        self.connections = Some(ConnectionCap {
+            at_most: connections,
+            beyond,
+        });
+        self
+    }
+
+    #[must_use]
+    pub const fn answering_after(mut self, delay: Duration) -> Self {
+        self.answer_delay = delay;
+        self
+    }
+}
+
+/// Everything about a server that is chosen before it starts.
+#[derive(Clone)]
+pub struct Options {
+    interface: IpAddr,
+    acceptor: Option<TlsAcceptor>,
+    limits: Limits,
+    threads: usize,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Options {
+    /// A plain server on `127.0.0.1`, without limits, on one thread.
+    pub fn new() -> Self {
+        Self {
+            interface: LOOPBACK,
+            acceptor: None,
+            limits: Limits::none(),
+            threads: 1,
+        }
+    }
+
+    /// Listens on another loopback address, for example `127.0.0.2` or `::1`.
+    #[must_use]
+    pub fn at(mut self, address: IpAddr) -> Self {
+        self.interface = address;
+        self
+    }
+
+    /// Serves over TLS with that certificate.
+    #[must_use]
+    pub fn tls(mut self, tls: &ServerTls) -> Self {
+        self.acceptor = Some(tls.acceptor());
+        self
+    }
+
+    #[must_use]
+    pub fn limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Serves its connections on that many threads instead of one: for measurements, where one
+    /// thread could not feed several connections as fast as the engine can take them. The count
+    /// of connections open at once is exact with one thread only (see the top of this file).
+    #[must_use]
+    pub fn threads(mut self, threads: usize) -> Self {
+        self.threads = threads.max(1);
+        self
+    }
+}
+
+/// One TCP connection as the server saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionSeen {
+    /// Its number, counted from zero in the order the connections were accepted.
+    pub id: u64,
+    /// When it was accepted, measured from the start of the server.
+    pub opened: Duration,
+    /// When the server learned that it was over, or ended it. `None` while it is open.
+    pub closed: Option<Duration>,
+    /// Whether the cap on connections turned it away.
+    pub turned_away: bool,
+}
+
+/// One answer as it went to the socket.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Served {
+    pub connection: u64,
+    /// The position of the request it answers among all requests of this server.
+    pub request: usize,
+    pub status: u16,
+    /// For a body of generated content: the offset in the content at which the body starts.
+    pub content_offset: Option<u64>,
+    /// How many bytes of the body the server handed to the socket. For a client that went away in
+    /// the middle this is more than arrived there.
+    pub sent: u64,
+    /// Whether the answer was handed to the socket to its end: the test did not cut it short and
+    /// the client did not leave first. A client that has received the last byte of an answer finds
+    /// it complete here.
+    pub complete: bool,
+}
+
+impl Served {
+    /// The part of the generated content this answer carried: for an answer with a success status
+    /// and at least one byte of generated content, the bytes that were handed to the socket.
+    pub fn content(&self) -> Option<Range<u64>> {
+        let offset = self.content_offset?;
+        ((200..300).contains(&self.status) && self.sent > 0).then(|| offset..offset + self.sent)
+    }
+}
+
 /// What the server saw, shared between its thread and the test.
 #[derive(Default)]
 struct Record {
     requests: Vec<Request>,
-    connections: u64,
+    connections: Vec<ConnectionSeen>,
+    /// How many connections are open now, and the most there were at the same moment.
+    open: usize,
+    peak: usize,
+    served: Vec<Served>,
     failed_handshakes: u64,
     violations: Vec<String>,
     violations_were_read: bool,
@@ -438,13 +627,122 @@ type Handler = dyn Fn(&Request) -> Reply + Send + Sync;
 
 struct Shared {
     handler: Box<Handler>,
+    limits: Limits,
+    started: Instant,
     record: Mutex<Record>,
+    /// The schedule of the limit on all connections together.
+    in_total: Mutex<Schedule>,
+    /// Signalled when a connection ends: a server that stopped listening while it was full waits
+    /// for it.
+    room: Notify,
+}
+
+/// What becomes of a connection that was just accepted.
+enum Admission {
+    /// It is served like any other.
+    Served(u64),
+    /// It is beyond the cap and every request on it gets this answer.
+    Answered(u64, Reply),
+    /// It is beyond the cap and is aborted at once.
+    Reset,
 }
 
 impl Shared {
     fn record(&self) -> MutexGuard<'_, Record> {
         // A panic in a handler must not hide what the server recorded.
         self.record.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The cap, if this server has one and stops listening when it is reached.
+    fn refusing_cap(&self) -> Option<usize> {
+        match self.limits.connections {
+            Some(ConnectionCap {
+                at_most,
+                beyond: Beyond::Refused,
+            }) => Some(at_most),
+            _ => None,
+        }
+    }
+
+    /// Waits until fewer than `at_most` connections are open.
+    async fn room_below(&self, at_most: usize) {
+        // A signal that arrives between the look and the wait is kept by `Notify`.
+        while self.record().open >= at_most {
+            self.room.notified().await;
+        }
+    }
+
+    /// Counts a connection that was just accepted and decides what becomes of it.
+    fn admit(&self) -> Admission {
+        let mut record = self.record();
+        let id = record.connections.len() as u64;
+        let now = self.started.elapsed();
+        let beyond = match self.limits.connections {
+            Some(cap) if record.open >= cap.at_most => Some(cap.beyond),
+            _ => None,
+        };
+        if beyond == Some(Beyond::Reset) {
+            record.connections.push(ConnectionSeen {
+                id,
+                opened: now,
+                closed: Some(now),
+                turned_away: true,
+            });
+            return Admission::Reset;
+        }
+        record.open += 1;
+        record.peak = record.peak.max(record.open);
+        record.connections.push(ConnectionSeen {
+            id,
+            opened: now,
+            closed: None,
+            turned_away: beyond.is_some(),
+        });
+        match beyond {
+            Some(Beyond::Answered { status, retry_after }) => {
+                let mut reply = Reply::empty(status).closing();
+                if let Some(seconds) = retry_after {
+                    reply = reply.with_header("Retry-After", &seconds.to_string());
+                }
+                Admission::Answered(id, reply.with_header("Connection", "close"))
+            }
+            _ => Admission::Served(id),
+        }
+    }
+
+    /// Notes that a connection is over. Only the first call for a connection counts.
+    fn ended(&self, id: u64) {
+        let mut record = self.record();
+        let now = self.started.elapsed();
+        let seen = usize::try_from(id)
+            .ok()
+            .and_then(|index| record.connections.get_mut(index));
+        if let Some(seen) = seen
+            && seen.closed.is_none()
+        {
+            seen.closed = Some(now);
+            record.open = record.open.saturating_sub(1);
+            drop(record);
+            self.room.notify_one();
+        }
+    }
+}
+
+/// Keeps a connection counted as open until it is told that the connection is over, or dropped.
+struct OpenConnection {
+    shared: Arc<Shared>,
+    id: u64,
+}
+
+impl OpenConnection {
+    fn ended(&self) {
+        self.shared.ended(self.id);
+    }
+}
+
+impl Drop for OpenConnection {
+    fn drop(&mut self) {
+        self.ended();
     }
 }
 
@@ -464,7 +762,7 @@ impl TestServer {
     ///
     /// If the server cannot be started.
     pub fn start(handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Self {
-        Self::launch(LOOPBACK, None, Box::new(handler))
+        Self::launch(Options::new(), Box::new(handler))
     }
 
     /// The same on another loopback address, for example `127.0.0.2` or `::1`: a second host for
@@ -474,7 +772,7 @@ impl TestServer {
     ///
     /// If the address is not a loopback address or the server cannot be started.
     pub fn start_at(address: IpAddr, handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Self {
-        Self::launch(address, None, Box::new(handler))
+        Self::launch(Options::new().at(address), Box::new(handler))
     }
 
     /// The same, over TLS with the given certificate.
@@ -483,13 +781,33 @@ impl TestServer {
     ///
     /// If the server cannot be started.
     pub fn start_tls(tls: &ServerTls, handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Self {
-        Self::launch(LOOPBACK, Some(tls.acceptor()), Box::new(handler))
+        Self::launch(Options::new().tls(tls), Box::new(handler))
     }
 
-    fn launch(interface: IpAddr, acceptor: Option<TlsAcceptor>, handler: Box<Handler>) -> Self {
+    /// The same with everything that can be chosen: the address, TLS, limits that hold for the
+    /// whole server, and the number of threads.
+    ///
+    /// # Panics
+    ///
+    /// If the address is not a loopback address or the server cannot be started.
+    pub fn start_with(options: Options, handler: impl Fn(&Request) -> Reply + Send + Sync + 'static) -> Self {
+        Self::launch(options, Box::new(handler))
+    }
+
+    fn launch(options: Options, handler: Box<Handler>) -> Self {
+        let Options {
+            interface,
+            acceptor,
+            limits,
+            threads,
+        } = options;
         let shared = Arc::new(Shared {
             handler,
+            limits,
+            started: Instant::now(),
             record: Mutex::new(Record::default()),
+            in_total: Mutex::new(Schedule::new()),
+            room: Notify::new(),
         });
         let secure = acceptor.is_some();
         let (stop, stopped) = oneshot::channel::<()>();
@@ -499,7 +817,14 @@ impl TestServer {
         let thread = std::thread::Builder::new()
             .name("test-server".to_owned())
             .spawn(move || {
-                let runtime = tokio::runtime::Builder::new_current_thread()
+                let mut runtime = if threads > 1 {
+                    let mut builder = tokio::runtime::Builder::new_multi_thread();
+                    builder.worker_threads(threads).thread_name("test-server-worker");
+                    builder
+                } else {
+                    tokio::runtime::Builder::new_current_thread()
+                };
+                let runtime = runtime
                     .enable_all()
                     .build()
                     .expect("the test server needs a runtime");
@@ -564,7 +889,45 @@ impl TestServer {
 
     /// How many TCP connections were accepted so far.
     pub fn connections(&self) -> u64 {
-        self.shared.record().connections
+        self.shared.record().connections.len() as u64
+    }
+
+    /// How many connections are open at this moment.
+    pub fn open_connections(&self) -> usize {
+        self.shared.record().open
+    }
+
+    /// The most connections that were open at the same moment.
+    pub fn peak_connections(&self) -> usize {
+        self.shared.record().peak
+    }
+
+    /// Every connection accepted so far, with the time it was opened and the time it ended.
+    pub fn connection_log(&self) -> Vec<ConnectionSeen> {
+        self.shared.record().connections.clone()
+    }
+
+    /// How many connections the cap on connections turned away after accepting them. Attempts
+    /// that were refused because nothing listened never reached the server and are not in it.
+    pub fn turned_away(&self) -> u64 {
+        let record = self.shared.record();
+        record
+            .connections
+            .iter()
+            .filter(|connection| connection.turned_away)
+            .count() as u64
+    }
+
+    /// Every answer so far, in the order the answers were begun.
+    pub fn served(&self) -> Vec<Served> {
+        self.shared.record().served.clone()
+    }
+
+    /// How the generated content that was sent with a success status lies over a file of `length`
+    /// bytes: what no answer carried, and what more than one did.
+    pub fn content_coverage(&self, length: u64) -> Coverage {
+        let record = self.shared.record();
+        Coverage::of(record.served.iter().filter_map(Served::content), length)
     }
 
     /// How many TLS handshakes failed, which is what a client that rejects the certificate causes.
@@ -613,29 +976,65 @@ impl Drop for TestServer {
 }
 
 async fn accept_connections(listener: LoopbackListener, acceptor: Option<TlsAcceptor>, shared: Arc<Shared>) {
+    let address: SocketAddr = listener.address();
+    let mut listener = Some(listener);
     loop {
-        let Ok(connection) = listener.accept().await else {
+        // A server whose cap refuses stops listening while it is full. The system itself then
+        // turns away whoever tries, as it does for any port on which nothing listens.
+        if let Some(at_most) = shared.refusing_cap() {
+            let open = shared.record().open;
+            if open >= at_most {
+                listener = None;
+                shared.room_below(at_most).await;
+                continue;
+            }
+        }
+        let listening = match listener.take() {
+            Some(listening) => listening,
+            None => match LoopbackListener::bind_exactly(address).await {
+                Ok(listening) => listening,
+                Err(_) => {
+                    tokio::time::sleep(LISTEN_AGAIN_AFTER).await;
+                    continue;
+                }
+            },
+        };
+        let accepted = listening.accept().await;
+        listener = Some(listening);
+        let Ok(connection) = accepted else {
             continue;
         };
-        let id = {
-            let mut record = shared.record();
-            record.connections += 1;
-            record.connections - 1
+
+        // A client that closed one connection before it opened this one did so in that order.
+        // The tasks that are about to notice the first get to run before this one is counted.
+        tokio::task::yield_now().await;
+        tokio::task::yield_now().await;
+
+        let (id, turn_away) = match shared.admit() {
+            Admission::Served(id) => (id, None),
+            Admission::Answered(id, reply) => (id, Some(reply)),
+            Admission::Reset => {
+                connection.reset();
+                continue;
+            }
+        };
+        let open = OpenConnection {
+            shared: Arc::clone(&shared),
+            id,
         };
         let acceptor = acceptor.clone();
-        let shared = Arc::clone(&shared);
         tokio::spawn(async move {
             let connection = match acceptor {
                 None => connection,
                 Some(acceptor) => match connection.secure(&acceptor).await {
                     Ok(connection) => connection,
                     Err(_) => {
-                        shared.record().failed_handshakes += 1;
+                        open.shared.record().failed_handshakes += 1;
                         return;
                     }
                 },
             };
-            serve(connection, id, &shared).await;
+            serve(connection, &open, turn_away).await;
         });
     }
 }
@@ -647,22 +1046,35 @@ enum After {
     Reset,
 }
 
-async fn serve(mut connection: Connection, id: u64, shared: &Shared) {
+async fn serve(mut connection: Connection, open: &OpenConnection, turn_away: Option<Reply>) {
+    let shared: &Shared = &open.shared;
     let mut pending: Vec<u8> = Vec::new();
+    // The limit on each connection is kept for as long as the connection lives, across its answers.
+    let mut pace = Schedule::new();
     loop {
         let Some(head) = read_head(&mut connection, &mut pending).await else {
+            open.ended();
             connection.close().await;
             return;
         };
-        let Some(mut request) = parse_head(&head, id) else {
+        let Some(mut request) = parse_head(&head, open.id) else {
             shared
                 .record()
                 .violations
                 .push(format!("unreadable request head: {:?}", head.lines().next()));
-            let _ = send(&mut connection, None, Reply::empty(400).closing()).await;
+            let _ = send(
+                &mut connection,
+                shared,
+                &mut pace,
+                None,
+                Reply::empty(400).closing(),
+            )
+            .await;
+            open.ended();
             connection.close().await;
             return;
         };
+        request.at = shared.started.elapsed();
 
         let downloads_only = {
             let mut record = shared.record();
@@ -687,19 +1099,34 @@ async fn serve(mut connection: Connection, id: u64, shared: &Shared) {
             // The announced body is read and thrown away first. Closing a connection with unread
             // data makes the system send a reset, and the client would lose the answer.
             discard_body(&mut connection, &mut pending, request.announced_body).await;
-            let _ = send(&mut connection, Some(&request), Reply::empty(400).closing()).await;
+            let _ = send(
+                &mut connection,
+                shared,
+                &mut pace,
+                Some(&request),
+                Reply::empty(400).closing(),
+            )
+            .await;
+            open.ended();
             connection.close().await;
             return;
         }
 
-        let reply = (shared.handler)(&request);
-        match send(&mut connection, Some(&request), reply).await {
+        let reply = match &turn_away {
+            Some(reply) => reply.clone(),
+            None => (shared.handler)(&request),
+        };
+        // The connection stops counting as open at the moment the server decides to end it, so
+        // that whatever the client opens in its place is never counted beside it.
+        match send(&mut connection, shared, &mut pace, Some(&request), reply).await {
             Ok(After::KeepOpen) => {}
             Ok(After::Close) | Err(_) => {
+                open.ended();
                 connection.close().await;
                 return;
             }
             Ok(After::Reset) => {
+                open.ended();
                 connection.reset();
                 return;
             }
@@ -773,17 +1200,171 @@ fn parse_head(head: &str, connection: u64) -> Option<Request> {
         version,
         headers,
         announced_body,
+        at: Duration::ZERO,
     })
+}
+
+/// Waits for `time`. `false` if the peer went away before it had passed.
+async fn outlasts(connection: &Connection, time: Duration) -> bool {
+    tokio::select! {
+        () = tokio::time::sleep(time) => true,
+        () = connection.peer_gone() => false,
+    }
+}
+
+/// The limits one body is sent under, and where its progress is written down.
+///
+/// The record is written before the bytes it speaks of are handed to the socket, never after: a
+/// client that has received the last byte of an answer must find that answer complete in the
+/// record, however soon it looks.
+struct Sending<'a> {
+    shared: &'a Shared,
+    /// The schedule of the limit on this connection.
+    connection_pace: &'a mut Schedule,
+    /// The schedule of the limit this reply asked for.
+    reply_pace: Schedule,
+    reply_rate: Option<u64>,
+    /// Which entry of the record of answers this body belongs to.
+    entry: Option<usize>,
+}
+
+impl Sending<'_> {
+    /// Whether any limit applies. A limited body is flushed after every piece.
+    fn is_limited(&self) -> bool {
+        let limits = &self.shared.limits;
+        self.reply_rate.is_some() || limits.per_connection.is_some() || limits.in_total.is_some()
+    }
+
+    /// The size of the pieces the body is sent in: a fraction of a second at the lowest rate.
+    fn piece_size(&self) -> usize {
+        let limits = &self.shared.limits;
+        [
+            self.reply_rate.map(|rate| piece_for(rate, PIECES_PER_SECOND)),
+            limits
+                .per_connection
+                .map(|rate| piece_for(rate, PIECES_PER_SECOND)),
+            limits
+                .in_total
+                .map(|rate| piece_for(rate, SHARED_PIECES_PER_SECOND)),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(PIECE)
+        .min(PIECE)
+    }
+
+    /// Waits until `bytes` may leave under every limit that applies. `false` if the peer went away
+    /// first; nothing more is sent then.
+    async fn turn(&mut self, connection: &Connection, bytes: u64) -> bool {
+        let limits = &self.shared.limits;
+        let now = Instant::now();
+        let mut at = now;
+        if let Some(rate) = self.reply_rate {
+            at = at.max(self.reply_pace.book(now, bytes, rate));
+        }
+        if let Some(rate) = limits.per_connection {
+            at = at.max(self.connection_pace.book(now, bytes, rate));
+        }
+        if let Some(rate) = limits.in_total {
+            let mut shared_pace = self
+                .shared
+                .in_total
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            at = at.max(shared_pace.book(now, bytes, rate));
+        }
+        if at <= now {
+            return !connection.peer_is_gone().await;
+        }
+        tokio::select! {
+            () = tokio::time::sleep_until(tokio::time::Instant::from_std(at)) => true,
+            () = connection.peer_gone() => false,
+        }
+    }
+
+    /// Changes this answer's entry in the record.
+    fn note(&self, change: impl FnOnce(&mut Served)) {
+        if let Some(entry) = self.entry
+            && let Some(served) = self.shared.record().served.get_mut(entry)
+        {
+            change(served);
+        }
+    }
+}
+
+/// Which part of an answer's body a call sends.
+#[derive(Clone, Copy)]
+struct Part {
+    /// Whether its bytes belong to the payload and go into the record of what was sent.
+    counted: bool,
+    /// Whether the answer is complete once the last piece of this part has been handed over.
+    completes: bool,
 }
 
 async fn send(
     connection: &mut Connection,
+    shared: &Shared,
+    pace: &mut Schedule,
     request: Option<&Request>,
     reply: Reply,
 ) -> std::io::Result<After> {
-    if !reply.delay.is_zero() {
-        tokio::time::sleep(reply.delay).await;
+    let delay = reply.delay + shared.limits.answer_delay;
+    if !delay.is_zero() && !outlasts(connection, delay).await {
+        return Ok(After::Close);
     }
+
+    let payload_length = reply.payload.len();
+    let (to_send, cut) = match reply.cut {
+        Some((after, then)) if after < payload_length => (after, Some(then)),
+        _ => (payload_length, None),
+    };
+    let chunked = reply.framing == Framing::Chunked;
+    // A HEAD is answered with the headers of the GET and no body.
+    let head_only = request.is_some_and(|request| request.method == "HEAD");
+    let nothing_follows_the_head =
+        head_only || (to_send == 0 && cut.is_none() && reply.surplus == 0 && !chunked);
+
+    let entry = request.map(|request| {
+        let mut record = shared.record();
+        record.served.push(Served {
+            connection: request.connection,
+            request: request.index,
+            status: reply.status,
+            content_offset: match &reply.payload {
+                Payload::Generated { range, .. } => Some(range.start),
+                Payload::Empty | Payload::Bytes(_) => None,
+            },
+            sent: 0,
+            complete: nothing_follows_the_head,
+        });
+        record.served.len() - 1
+    });
+    let mut sending = Sending {
+        shared,
+        connection_pace: pace,
+        reply_pace: Schedule::new(),
+        reply_rate: reply.bytes_per_second,
+        entry,
+    };
+
+    let outcome = send_parts(connection, &reply, &mut sending, (to_send, cut), head_only).await;
+    if !matches!(outcome, Ok(After::KeepOpen | After::Close) if cut.is_none()) {
+        // Cut short by the test, or the client did not take all of it.
+        sending.note(|served| served.complete = false);
+    }
+    outcome
+}
+
+/// Writes the head and whatever follows it. The entry in the record is marked complete before the
+/// last write; [`send`] takes that back if the answer did not get that far after all.
+async fn send_parts(
+    connection: &mut Connection,
+    reply: &Reply,
+    sending: &mut Sending<'_>,
+    (to_send, cut): (u64, Option<Then>),
+    head_only: bool,
+) -> std::io::Result<After> {
     let mut head = format!("HTTP/1.1 {} {}\r\n", reply.status, reply.reason);
     for (name, value) in &reply.headers {
         head.push_str(name);
@@ -800,17 +1381,19 @@ async fn send(
     } else {
         After::KeepOpen
     };
-    // A HEAD is answered with the headers of the GET and no body.
-    if request.is_some_and(|request| request.method == "HEAD") {
+    if head_only {
         return Ok(after_complete);
     }
 
-    let payload_length = reply.payload.len();
-    let (to_send, cut) = match reply.cut {
-        Some((after, then)) if after < payload_length => (after, Some(then)),
-        _ => (payload_length, None),
+    let chunked = reply.framing == Framing::Chunked;
+    let payload = Part {
+        counted: true,
+        completes: cut.is_none() && reply.surplus == 0 && !chunked,
     };
-    send_payload(connection, &reply, 0, to_send).await?;
+    if !send_payload(connection, reply, sending, 0, to_send, payload).await? {
+        // The client went away. Whatever was marked is taken back by the caller.
+        return Err(std::io::ErrorKind::ConnectionAborted.into());
+    }
 
     if let Some(then) = cut {
         connection.flush().await?;
@@ -818,16 +1401,31 @@ async fn send(
             Then::Close => After::Close,
             Then::Reset => After::Reset,
             Then::Stall(duration) => {
-                tokio::time::sleep(duration).await;
+                outlasts(connection, duration).await;
                 After::Close
             }
         });
     }
 
-    if reply.surplus > 0 {
-        send_payload(connection, &reply, payload_length, reply.surplus).await?;
+    let surplus = Part {
+        counted: false,
+        completes: !chunked,
+    };
+    if reply.surplus > 0
+        && !send_payload(
+            connection,
+            reply,
+            sending,
+            reply.payload.len(),
+            reply.surplus,
+            surplus,
+        )
+        .await?
+    {
+        return Err(std::io::ErrorKind::ConnectionAborted.into());
     }
-    if reply.framing == Framing::Chunked {
+    if chunked {
+        sending.note(|served| served.complete = true);
         connection.write_all(b"0\r\n\r\n").await?;
     }
     connection.flush().await?;
@@ -836,19 +1434,18 @@ async fn send(
 
 /// Sends `count` bytes of the reply's body, starting `start` bytes into it. Positions beyond the
 /// payload continue the generated content, or are zeros for a payload held in memory.
+///
+/// `false` when the peer went away before everything was sent.
 async fn send_payload(
     connection: &mut Connection,
     reply: &Reply,
+    sending: &mut Sending<'_>,
     start: u64,
     count: u64,
-) -> std::io::Result<()> {
-    let piece_size = match reply.bytes_per_second {
-        Some(rate) => usize::try_from((rate / THROTTLE_STEPS_PER_SECOND).max(1))
-            .unwrap_or(PIECE)
-            .min(PIECE),
-        None => PIECE,
-    };
-    let pause = Duration::from_millis(1000 / THROTTLE_STEPS_PER_SECOND);
+    part: Part,
+) -> std::io::Result<bool> {
+    let limited = sending.is_limited();
+    let piece_size = sending.piece_size();
     let mut piece = vec![
         0_u8;
         piece_size
@@ -858,6 +1455,9 @@ async fn send_payload(
     let mut sent = 0_u64;
     while sent < count {
         let length = (count - sent).min(piece.len() as u64) as usize;
+        if !sending.turn(connection, length as u64).await {
+            return Ok(false);
+        }
         let position = start + sent;
         match &reply.payload {
             Payload::Empty => piece[..length].fill(0),
@@ -873,6 +1473,16 @@ async fn send_payload(
                 content.fill(range.start + position, &mut piece[..length])
             }
         }
+        sent += length as u64;
+        let last = sent == count;
+        sending.note(|served| {
+            if part.counted {
+                served.sent += length as u64;
+            }
+            if part.completes && last {
+                served.complete = true;
+            }
+        });
         if reply.framing == Framing::Chunked {
             connection.write_all(format!("{length:X}\r\n").as_bytes()).await?;
             connection.write_all(&piece[..length]).await?;
@@ -880,15 +1490,11 @@ async fn send_payload(
         } else {
             connection.write_all(&piece[..length]).await?;
         }
-        sent += length as u64;
-        if reply.bytes_per_second.is_some() {
+        if limited {
             connection.flush().await?;
-            if sent < count {
-                tokio::time::sleep(pause).await;
-            }
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(test)]

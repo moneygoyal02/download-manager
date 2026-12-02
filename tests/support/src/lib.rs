@@ -4,12 +4,15 @@
 //! only.
 //!
 //! Besides scratch folders it holds what the engine is tested against: content that is generated
-//! from its offset ([`Content`]), a fault-injection HTTP server ([`TestServer`]), certificates made
-//! in memory ([`TestAuthority`]) and a listener that must never hear anything ([`CatchAll`]).
+//! from its offset ([`Content`]), a fault-injection HTTP server ([`TestServer`]) that can be held
+//! to [`Limits`] and says how its answers covered a file ([`Coverage`]), certificates made in memory
+//! ([`TestAuthority`]) and a listener that must never hear anything ([`CatchAll`]).
 
 pub mod catchall;
 pub mod content;
+pub mod coverage;
 pub mod encoding;
+pub mod pacing;
 pub mod server;
 pub mod sockets;
 pub mod tls;
@@ -18,7 +21,11 @@ use std::path::{Path, PathBuf};
 
 pub use catchall::{Capture, CatchAll};
 pub use content::{Content, hex, sha256_of, sha256_of_file};
-pub use server::{FileResource, Framing, Payload, Ranges, Reply, Request, TestServer, Then};
+pub use coverage::Coverage;
+pub use server::{
+    Beyond, ConnectionCap, ConnectionSeen, FileResource, Framing, Limits, Options, Payload, Ranges, Reply,
+    Request, Served, TestServer, Then,
+};
 pub use sockets::unused_port;
 pub use tempfile::TempDir;
 pub use tls::{Leaf, ServerIdentity, ServerTls, TestAuthority, TlsVersions};

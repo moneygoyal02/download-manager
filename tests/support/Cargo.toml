@@ -13,8 +13,9 @@ rustls = { workspace = true }
 sha2 = { workspace = true }
 tempfile = { workspace = true }
 # `net` is for the test server's listening socket on the loopback interface. No product crate
-# other than `network-manager` may enable it.
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+# other than `network-manager` may enable it. `rt-multi-thread` is for a server that feeds several
+# connections during measurements; in tests the server runs on one thread.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "sync", "time"] }
 tokio-rustls = { workspace = true }
 
 [lints]

@@ -49,6 +49,24 @@ impl LoopbackListener {
         Ok(Self { listener, address })
     }
 
+    /// Listens on exactly that address and port: for a server that stopped listening for a while
+    /// and takes the same port up again. Connections it accepted earlier may still be open.
+    ///
+    /// # Errors
+    ///
+    /// If the address is not a loopback address, or the socket cannot be bound.
+    pub async fn bind_exactly(address: SocketAddr) -> io::Result<Self> {
+        if !address.ip().is_loopback() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the test server listens on the loopback interface only",
+            ));
+        }
+        let listener = TcpListener::bind(address).await?;
+        let address = listener.local_addr()?;
+        Ok(Self { listener, address })
+    }
+
     pub const fn address(&self) -> SocketAddr {
         self.address
     }
@@ -146,6 +164,33 @@ impl Connection {
         match &mut self.stream {
             Stream::Plain(stream) => stream.flush().await,
             Stream::Tls(stream) => stream.flush().await,
+        }
+    }
+
+    /// Completes when the peer has closed or reset the connection.
+    ///
+    /// For the time between a request and the end of its answer, in which a client has nothing to
+    /// say. On a plain connection, bytes that arrive in that time are a request sent early and not
+    /// an end, and the wait then never completes. Over TLS the one thing a client sends in that
+    /// time is the notice that it is leaving, so anything that arrives counts as the end.
+    pub async fn peer_gone(&self) {
+        let (stream, secured) = match &self.stream {
+            Stream::Plain(stream) => (stream, false),
+            Stream::Tls(stream) => (stream.get_ref().0, true),
+        };
+        let mut byte = [0_u8; 1];
+        match stream.peek(&mut byte).await {
+            Ok(count) if count > 0 && !secured => std::future::pending().await,
+            _ => {}
+        }
+    }
+
+    /// Whether the peer is known to have closed or reset the connection, without waiting.
+    pub async fn peer_is_gone(&self) -> bool {
+        tokio::select! {
+            biased;
+            () = self.peer_gone() => true,
+            () = std::future::ready(()) => false,
         }
     }
 

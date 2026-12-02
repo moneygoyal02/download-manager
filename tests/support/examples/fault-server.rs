@@ -7,12 +7,18 @@
 //!
 //! ```text
 //! fault-server serve  [--size <bytes>] [--seed <n>] [--ranges honoured|without-total|ignored] [--tls]
+//!                     [--rate-per-connection <bytes per second>] [--rate-total <bytes per second>]
+//!                     [--max-connections <n> [--beyond refused|reset|429|503]]
+//!                     [--delay-ms <n>] [--threads <n>]
 //! fault-server sha256 [--size <bytes>] [--seed <n>]
 //! fault-server drain  --address <ip:port> [--path <path>] [--authority-der-hex <hex>]
 //! ```
 //!
 //! `serve` prints one line of JSON that says where it listens, waits for a line on its standard
-//! input, and then prints a second one with what it saw. Its paths:
+//! input, and then prints a second one with what it saw: requests, connections in all and the
+//! most at the same moment, and whether the bytes it sent covered the file exactly once. With
+//! `--threads` above one it can feed several connections at full speed; the most connections at
+//! the same moment can then read one too many (see `src/server.rs`). Its paths:
 //!
 //! | Path | Answer |
 //! |---|---|
@@ -27,9 +33,12 @@ use std::net::SocketAddr;
 use std::process::ExitCode;
 use std::time::Instant;
 
+use std::time::Duration;
+
 use test_support::sockets::{RawClient, RawTlsClient};
 use test_support::{
-    Content, FileResource, Leaf, Ranges, Reply, Request, TestAuthority, TestServer, Then, TlsVersions, hex,
+    Beyond, Content, FileResource, Leaf, Limits, Options, Ranges, Reply, Request, TestAuthority, TestServer,
+    Then, TlsVersions, hex,
 };
 
 const DEFAULT_SIZE: u64 = 16 * 1024 * 1024;
@@ -99,8 +108,58 @@ fn answer(file: &FileResource, request: &Request) -> Reply {
     }
 }
 
+/// The value of an option that is a whole number, if the option is there.
+fn optional_number(words: &[String], name: &str) -> Result<Option<u64>, String> {
+    match option(words, name) {
+        None => Ok(None),
+        Some(_) => number(words, name, 0).map(Some),
+    }
+}
+
+/// The limits that hold for the whole server, as the command line states them.
+fn limits_of(words: &[String]) -> Result<Limits, String> {
+    let mut limits = Limits::none();
+    if let Some(rate) = optional_number(words, "--rate-per-connection")? {
+        limits = limits.per_connection(rate.max(1));
+    }
+    if let Some(rate) = optional_number(words, "--rate-total")? {
+        limits = limits.in_total(rate.max(1));
+    }
+    if let Some(delay) = optional_number(words, "--delay-ms")? {
+        limits = limits.answering_after(Duration::from_millis(delay));
+    }
+    let beyond = match option(words, "--beyond") {
+        None | Some("503") => Beyond::Answered {
+            status: 503,
+            retry_after: None,
+        },
+        Some("429") => Beyond::Answered {
+            status: 429,
+            retry_after: None,
+        },
+        Some("refused") => Beyond::Refused,
+        Some("reset") => Beyond::Reset,
+        Some(other) => return Err(format!("`--beyond {other}`: refused, reset, 429 or 503")),
+    };
+    match optional_number(words, "--max-connections")? {
+        Some(connections) => {
+            let connections = usize::try_from(connections)
+                .map_err(|_| "`--max-connections`: the number is too large".to_owned())?;
+            limits = limits.at_most(connections.max(1), beyond);
+        }
+        None if option(words, "--beyond").is_some() => {
+            return Err("`--beyond` needs `--max-connections <n>`".to_owned());
+        }
+        None => {}
+    }
+    Ok(limits)
+}
+
 fn serve(words: &[String]) -> Result<(), String> {
     let content = content_of(words)?;
+    let threads = usize::try_from(number(words, "--threads", 1)?)
+        .map_err(|_| "`--threads`: the number is too large".to_owned())?;
+    let options = Options::new().limits(limits_of(words)?).threads(threads);
     let mut file = FileResource::new(content);
     file.ranges = match option(words, "--ranges") {
         None | Some("honoured") => Ranges::Honoured,
@@ -115,12 +174,15 @@ fn serve(words: &[String]) -> Result<(), String> {
     let (server, authority) = if flag(words, "--tls") {
         let authority = TestAuthority::new("Authority of one fault-server process");
         let identity = authority.issue(&Leaf::for_names(&["127.0.0.1", "localhost"]));
-        let server = TestServer::start_tls(&identity.tls(TlsVersions::Both), move |request| {
+        let server = TestServer::start_with(options.tls(&identity.tls(TlsVersions::Both)), move |request| {
             answer(&file, request)
         });
         (server, Some(hex(&authority.certificate_der())))
     } else {
-        (TestServer::start(move |request| answer(&file, request)), None)
+        (
+            TestServer::start_with(options, move |request| answer(&file, request)),
+            None,
+        )
     };
 
     // The digest takes a while for a large file. It is printed with the address, so a caller that
@@ -140,12 +202,18 @@ fn serve(words: &[String]) -> Result<(), String> {
     let _ = std::io::stdin().lock().read_line(&mut line);
 
     let violations = server.violations();
+    let coverage = server.content_coverage(content.len());
     say(&format!(
-        "{{\"requests\":{},\"connections\":{},\"failed_handshakes\":{},\"violations\":{}}}",
+        "{{\"requests\":{},\"connections\":{},\"peak_connections\":{},\"turned_away\":{},\"failed_handshakes\":{},\"violations\":{},\"served_exactly_once\":{},\"bytes_missing\":{},\"bytes_repeated\":{}}}",
         server.requests().len(),
         server.connections(),
+        server.peak_connections(),
+        server.turned_away(),
         server.failed_handshakes(),
         violations.len(),
+        coverage.is_exact(),
+        coverage.bytes_missing(),
+        coverage.bytes_repeated(),
     ));
     if violations.is_empty() {
         Ok(())
