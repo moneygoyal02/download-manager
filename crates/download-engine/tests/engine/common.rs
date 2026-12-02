@@ -247,6 +247,20 @@ impl Run {
     }
 }
 
+/// Waits until `condition` holds, for two seconds at most, and returns whether it did.
+///
+/// A server notices some things a moment after its client does: a handshake that the client
+/// broke off is counted when the server's side of it fails.
+pub async fn eventually(mut condition: impl FnMut() -> bool) -> bool {
+    for _ in 0..200 {
+        if condition() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    condition()
+}
+
 /// A server that serves `content` as a well-behaved file server would.
 pub fn file_server(content: Content) -> TestServer {
     let file = FileResource::new(content);

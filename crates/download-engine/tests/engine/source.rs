@@ -64,13 +64,16 @@ async fn a_file_replaced_between_two_spans_is_fetched_again_from_its_first_byte(
     expected.extend(spans_of(250_000));
     assert_eq!(ranges_of(&requests), expected);
     // The request that met the new file was conditional on the old tag, so the server answered it
-    // with the whole new file. That body was not read: the connection it came on was given up.
+    // with the whole new file. That body was not taken. (Whether its connection could be used
+    // again depends on how much of the body had arrived when it was let go, so the number of
+    // connections is one or two. The test with the decoy file shows that an unwanted body is
+    // never written.)
     assert_eq!(
         requests[2].header("if-range"),
         Some(format!("\"{:x}-{:x}\"", old_content.seed(), old_content.len()).as_str())
     );
     assert_eq!(requests[3].header("if-range"), None);
-    assert_eq!(server.connections(), 2);
+    assert!(server.connections() <= 2, "{}", server.connections());
     assert_eq!(lab.files(), ["replaced.bin"]);
     assert_private(&run.report, &[&server]);
 }

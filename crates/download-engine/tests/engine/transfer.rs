@@ -327,8 +327,8 @@ async fn a_file_that_became_shorter_than_what_arrived_is_fetched_again() {
 }
 
 #[tokio::test]
-async fn the_settings_a_product_build_starts_with_fetch_a_file_of_several_mebibytes() {
-    let content = Content::new(26, 5 * 1024 * KIB + 12_345);
+async fn the_settings_a_product_build_starts_with_fetch_a_file_of_32_mebibytes() {
+    let content = Content::new(26, 32 * 1024 * KIB + 12_345);
     let server = file_server(content);
     let mut lab = Lab::new();
     // Blocks of one mebibyte, a pool of sixteen, spans from one mebibyte up.
@@ -364,6 +364,133 @@ async fn a_download_is_the_same_on_a_runtime_with_several_threads() {
     // beside the one in use. No request is ever sent twice either way.
     assert!(server.connections() <= 2, "{}", server.connections());
     assert_private(&run.report, &[&server]);
+}
+
+#[tokio::test]
+async fn parts_without_a_declared_length_are_taken_to_the_end_of_their_range() {
+    let content = Content::new(29, 200_000);
+    // Each part arrives in chunks, or with nothing to mark its end but the closing connection. The
+    // range in `Content-Range` is then the only thing that says how long the part is.
+    for chunked in [true, false] {
+        let file = FileResource::new(content);
+        let server = TestServer::start(move |request| {
+            let reply = file.respond(request);
+            if reply.status != 206 {
+                reply
+            } else if chunked {
+                reply.chunked()
+            } else {
+                reply.until_close()
+            }
+        });
+        let lab = Lab::new();
+
+        let run = lab.fetch(&server.url("/framed.bin")).await;
+
+        let completed = run.completed();
+        assert_file_is(&completed.path, content);
+        assert_eq!(
+            completed.integrity,
+            IntegrityLevel::SizeVerified,
+            "chunked: {chunked}"
+        );
+        assert_eq!(
+            ranges_of(&server.requests()),
+            spans_of(200_000),
+            "chunked: {chunked}"
+        );
+        assert_eq!(run.report.retries, 0);
+        // A chunked body says where it ends, so its connection serves the next span as well. A body
+        // that ends with its connection needs a new one each time.
+        assert_eq!(server.connections(), if chunked { 1 } else { 4 });
+        assert_private(&run.report, &[&server]);
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_closes_after_every_answer_is_followed_on_new_connections() {
+    let content = Content::new(30, 200_000);
+    let file = FileResource::new(content);
+    let server =
+        TestServer::start(move |request| file.respond(request).with_header("Connection", "close").closing());
+    let lab = Lab::new();
+
+    let run = lab.fetch(&server.url("/one-at-a-time.bin")).await;
+
+    assert_file_is(&run.completed().path, content);
+    // Not a failure and not a retry: just one connection per span.
+    assert_eq!(run.report.retries, 0);
+    assert_eq!(server.connections(), 4);
+    assert_private(&run.report, &[&server]);
+}
+
+#[tokio::test]
+async fn a_host_name_is_resolved_by_the_engines_own_resolver_and_written_down() {
+    let content = Content::new(36, 100_000);
+    let server = file_server(content);
+    let lab = Lab::new();
+
+    let run = lab.fetch(&server.url_for_host("files.test", "/named.bin")).await;
+
+    assert_file_is(&run.completed().path, content);
+    // The record says which name was asked for, what it resolved to and what was connected to.
+    let connections = &run.report.connections;
+    assert_eq!(connections.requested, [format!("files.test:{}", server.port())]);
+    assert_eq!(
+        connections.resolved,
+        [("files.test".to_owned(), crate::common::LOOPBACK)]
+    );
+    assert_eq!(connections.connected, [server.address()]);
+    // The server is addressed by the name it was asked for.
+    assert_eq!(
+        server.requests()[0].header("host"),
+        Some(format!("files.test:{}", server.port()).as_str())
+    );
+    assert_private(&run.report, &[&server]);
+}
+
+#[tokio::test]
+async fn a_download_over_ipv6_is_like_any_other() {
+    let content = Content::new(37, 100_000);
+    let file = FileResource::new(content);
+    let server = TestServer::start_at("::1".parse().unwrap(), move |request| file.respond(request));
+    let lab = Lab::new();
+
+    let run = lab.fetch(&server.url("/six.bin")).await;
+
+    assert_file_is(&run.completed().path, content);
+    assert_eq!(run.report.connections.connected, [server.address()]);
+    assert!(server.address().is_ipv6());
+    assert_private(&run.report, &[&server]);
+}
+
+#[tokio::test]
+async fn downloads_that_run_at_the_same_time_do_not_share_anything() {
+    let lab = Lab::new();
+    let engine = lab.engine();
+    let mut running = Vec::new();
+    for index in 0..4_u64 {
+        let content = Content::new(40 + index, 150_000 + index * 10_000);
+        let server = file_server(content);
+        let download = engine.start(lab.request(&server.url(&format!("/parallel-{index}.bin"))));
+        running.push((content, server, download));
+    }
+
+    for (index, (content, server, download)) in running.into_iter().enumerate() {
+        let finished = download.finished().await;
+        let completed = match &finished.outcome {
+            download_engine::Outcome::Completed(completed) => completed,
+            other => panic!("{other:?}"),
+        };
+        assert_file_is(&completed.path, content);
+        assert_eq!(completed.path, lab.path().join(format!("parallel-{index}.bin")));
+        // Each download has a network side of its own: its record names its server and no other,
+        // and its server saw one connection.
+        assert_eq!(finished.report.connections.connected, [server.address()]);
+        assert_eq!(server.connections(), 1);
+        assert_private(&finished.report, &[&server]);
+    }
+    assert_eq!(lab.files().len(), 4);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -483,9 +610,10 @@ enum Wrong {
     LengthDisagrees,
     TwoValues,
     Encoded,
+    TotalContradictsTheRange,
 }
 
-const EVERY_WRONG: [Wrong; 7] = [
+const EVERY_WRONG: [Wrong; 8] = [
     Wrong::Missing,
     Wrong::Malformed,
     Wrong::OtherUnit,
@@ -493,6 +621,7 @@ const EVERY_WRONG: [Wrong; 7] = [
     Wrong::LengthDisagrees,
     Wrong::TwoValues,
     Wrong::Encoded,
+    Wrong::TotalContradictsTheRange,
 ];
 
 /// Bends a correct partial response into a wrong one.
@@ -510,6 +639,10 @@ fn bend(reply: Reply, wrong: Wrong, first: u64, last: u64, total: u64) -> Reply 
             reply.with_header("Content-Range", &format!("bytes {first}-{}/{total}", last - 1))
         }
         Wrong::Encoded => reply.with_header("Content-Encoding", "gzip"),
+        // A file that would end before the last byte of the part it is said to contain.
+        Wrong::TotalContradictsTheRange => {
+            reply.replacing_header("Content-Range", &format!("bytes {first}-{last}/{last}"))
+        }
     }
 }
 

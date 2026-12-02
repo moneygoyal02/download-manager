@@ -294,19 +294,10 @@ pub fn internal_dependencies(workspace: &Workspace) -> Check {
                 // A crate that names itself for its tests does so to switch on its own test hooks.
                 continue;
             }
-            if dependency.name == TEST_SUPPORT {
-                if !for_tests_only {
-                    check.problem(format!(
-                        "{} depends on {TEST_SUPPORT} outside its tests; it may only be a development dependency",
-                        member.name()
-                    ));
-                }
-            } else if !allowed.contains(&dependency.name.as_str()) {
-                check.problem(format!(
-                    "{} depends on {}, which the rules do not allow",
-                    member.name(),
-                    dependency.name
-                ));
+            if let Some(problem) =
+                internal_dependency_problem(member.name(), allowed, &dependency.name, for_tests_only)
+            {
+                check.problem(problem);
             }
         }
         if member.package.has_program() && !may_contain_a_program(member) {
@@ -327,6 +318,24 @@ pub fn internal_dependencies(workspace: &Workspace) -> Check {
 
     check.note(format!("{} crates", members.len()));
     check
+}
+
+/// What is wrong with a dependency of one first-party crate on another, if anything is.
+fn internal_dependency_problem(
+    member: &str,
+    allowed: &[&str],
+    dependency: &str,
+    for_tests_only: bool,
+) -> Option<String> {
+    if dependency == TEST_SUPPORT {
+        return (!for_tests_only).then(|| {
+            format!(
+                "{member} depends on {TEST_SUPPORT} outside its tests; it may only be a development dependency"
+            )
+        });
+    }
+    (!allowed.contains(&dependency))
+        .then(|| format!("{member} depends on {dependency}, which the rules do not allow"))
 }
 
 fn may_contain_a_program(member: &Member<'_>) -> bool {
@@ -1163,6 +1172,73 @@ tokio = net, rt, sync
             problems
                 .contains("tokio is built with features that were not reviewed: net (pulled in by storage)"),
             "{problems}"
+        );
+    }
+
+    fn allowed_for(member: &str) -> &'static [&'static str] {
+        INTERNAL_RULES
+            .iter()
+            .find(|(name, _)| *name == member)
+            .map(|(_, allowed)| *allowed)
+            .unwrap()
+    }
+
+    #[test]
+    fn no_crate_that_handles_file_content_can_reach_the_database() {
+        // The deliberate violation: each crate a downloaded byte passes through, made to depend on
+        // the crate that owns the database.
+        for member in [
+            "network-manager",
+            "segment-manager",
+            "download-engine",
+            "dlm-engine",
+        ] {
+            let problem = internal_dependency_problem(member, allowed_for(member), "storage", false);
+            assert_eq!(
+                problem,
+                Some(format!(
+                    "{member} depends on storage, which the rules do not allow"
+                )),
+            );
+        }
+        // What the rules allow is not reported.
+        assert_eq!(
+            internal_dependency_problem(
+                "download-engine",
+                allowed_for("download-engine"),
+                "segment-manager",
+                false
+            ),
+            None
+        );
+        // One crate may use the database, and the engine is not built on it.
+        let users: Vec<&str> = INTERNAL_RULES
+            .iter()
+            .filter(|(_, allowed)| allowed.contains(&"storage"))
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(users, ["service-host"]);
+        for member in [
+            "network-manager",
+            "segment-manager",
+            "download-engine",
+            "dlm-engine",
+        ] {
+            assert!(!allowed_for(member).contains(&"service-host"), "{member}");
+        }
+    }
+
+    #[test]
+    fn the_test_helpers_are_a_development_dependency_or_nothing() {
+        let allowed = allowed_for("download-engine");
+        assert!(internal_dependency_problem("download-engine", allowed, "test-support", true).is_none());
+        let problem = internal_dependency_problem("download-engine", allowed, "test-support", false).unwrap();
+        assert!(problem.contains("outside its tests"), "{problem}");
+        // No rule names the helpers as something a crate may be built from.
+        assert!(
+            INTERNAL_RULES
+                .iter()
+                .all(|(_, allowed)| !allowed.contains(&TEST_SUPPORT))
         );
     }
 

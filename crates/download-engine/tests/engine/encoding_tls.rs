@@ -1,7 +1,7 @@
 //! Content encodings a server applies unasked, and certificates (docs/phase-4a-plan.md, section
 //! 7.2: Forced content encoding, Bad certificates).
 
-use crate::common::{Lab, SPAN, assert_file_is, assert_private, ranges_of, spans_of};
+use crate::common::{Lab, SPAN, assert_file_is, assert_private, eventually, ranges_of, spans_of};
 use download_engine::{
     DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, RangeSupport, TransferMode,
 };
@@ -291,7 +291,9 @@ async fn a_certificate_that_cannot_be_trusted_ends_the_download_after_one_attemp
         assert_eq!(run.report.retries, 0, "{case}");
         assert!(lab.clock.waits().is_empty(), "{case}");
         assert!(run.retries().is_empty(), "{case}");
-        // The handshake was broken off, so the server never saw a request.
+        // The handshake was broken off, so the server never saw a request. The server counts the
+        // broken handshake when its own side of it fails, a moment after the engine has given up.
+        assert!(eventually(|| server.failed_handshakes() == 1).await, "{case}");
         assert!(server.requests().is_empty(), "{case}");
         assert_eq!(server.failed_handshakes(), 1, "{case}");
         assert!(lab.files().is_empty(), "{case}");
