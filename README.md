@@ -56,7 +56,7 @@ Requirements: Rust 1.100.1 (pinned in `rust-toolchain.toml`), Node.js 22 and pnp
 | `cargo clippy --workspace --all-targets -- -D warnings` | Lints, including the restrictions on sockets, process starting and `unsafe` |
 | `cargo xtask check-architecture` | Dependency rules, source rules, the one file that may contain `unsafe` code, the shell's configuration, placeholder list, and a self-test that the restrictions reject what they should |
 | `cargo xtask audit-binary engine-tests` | Compares what the engine-side program imports from the operating system with its reviewed baseline |
-| `cargo xtask audit-binary desktop` | The same for the desktop program as last built |
+| `cargo xtask audit-binary desktop` | The same for the desktop program as last built. With `--at <file>`, for a build that was made into another folder: a program that is running cannot be replaced by a new build |
 | `cargo xtask audit-binary engine` | The same for `dlm-engine` as last built: sockets are expected, the system's own HTTP stacks must be absent |
 | `cargo build --release --package dlm-engine` | Release build of the harness: `target/release/dlm-engine` |
 | `cargo xtask licenses` | Checks every third-party licence against the policy |

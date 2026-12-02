@@ -23,7 +23,7 @@ use crate::report::{Check, Report};
 const BASELINE_FOLDER: &str = "xtask/baselines/imports";
 
 const USAGE: &str = "\
-usage: cargo xtask audit-binary <program> [--record | --list]
+usage: cargo xtask audit-binary <program> [--record | --list] [--at <file>]
 
 programs:
   engine-tests   the engine-side crates linked into one program: the integration tests of
@@ -34,7 +34,10 @@ programs:
 
 --record writes the baseline from what the program imports now. Review the result, give every
 entry under [network], [certificates], [process] and [dynamic] its reason, and commit it.
---list prints every function the program imports, library by library, for that review.";
+--list prints every function the program imports, library by library, for that review.
+--at <file> audits the desktop program at that place instead of the one in target/release: a
+build that was made into another folder, as it has to be while the program in target/release is
+running and cannot be replaced. Only with `desktop`. A relative path starts at the repository.";
 
 /// What a program imports, grouped the way the baseline records it.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -63,23 +66,58 @@ impl Imports {
     }
 }
 
-pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
+/// What `audit-binary` was asked to do.
+#[derive(Debug, PartialEq, Eq)]
+struct Request<'a> {
+    program: &'a str,
+    record: bool,
+    list: bool,
+    /// The file to audit in place of the one a build leaves in `target/release`.
+    at: Option<PathBuf>,
+}
+
+fn parse(arguments: &[String]) -> Result<Request<'_>, String> {
     let mut record = false;
     let mut list = false;
     let mut program = None;
-    for argument in arguments {
+    let mut at = None;
+    let mut arguments = arguments.iter();
+    while let Some(argument) = arguments.next() {
         match argument.as_str() {
             "--record" => record = true,
             "--list" => list = true,
+            "--at" => match arguments.next() {
+                Some(place) if at.is_none() => at = Some(PathBuf::from(place)),
+                _ => return Err(USAGE.to_owned()),
+            },
             name if program.is_none() && !name.starts_with('-') => program = Some(name),
             _ => return Err(USAGE.to_owned()),
         }
     }
-    let (name, path) = match program {
-        Some("engine-tests") => ("engine-tests", build_engine_tests(repository)?),
-        Some("desktop") => ("desktop", built_desktop_program(repository)?),
-        Some("engine") => ("engine", build_engine_program(repository)?),
+    let program = match program {
+        Some(name @ ("engine-tests" | "desktop" | "engine")) => name,
         _ => return Err(USAGE.to_owned()),
+    };
+    // The two other programs are built by the audit itself, where cargo puts them.
+    if at.is_some() && program != "desktop" {
+        return Err(USAGE.to_owned());
+    }
+    Ok(Request {
+        program,
+        record,
+        list,
+        at,
+    })
+}
+
+pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
+    let request = parse(arguments)?;
+    let (record, list) = (request.record, request.list);
+    let name = request.program;
+    let path = match name {
+        "engine-tests" => build_engine_tests(repository)?,
+        "desktop" => built_desktop_program(repository, request.at.as_deref())?,
+        _ => build_engine_program(repository)?,
     };
     println!("program: {}", describe_file(&path));
     if list {
@@ -200,16 +238,34 @@ fn build_engine_program(repository: &Path) -> Result<PathBuf, String> {
 
 /// The desktop program as the last release build left it. Building it takes minutes and needs the
 /// JavaScript tools, so that is left to `pnpm build`.
-fn built_desktop_program(repository: &Path) -> Result<PathBuf, String> {
+///
+/// `at` names the program where a build into another folder left it. A program that is running
+/// cannot be replaced, so the one in `target/release` may be older than the sources; the same
+/// build made elsewhere is the same program.
+fn built_desktop_program(repository: &Path, at: Option<&Path>) -> Result<PathBuf, String> {
     let file_name = format!("dlm-desktop{}", std::env::consts::EXE_SUFFIX);
-    let path = repository.join("target").join("release").join(file_name);
+    let Some(at) = at else {
+        let path = repository.join("target").join("release").join(file_name);
+        return if path.is_file() {
+            Ok(path)
+        } else {
+            Err(format!(
+                "{} has not been built. Run `pnpm build` first.",
+                path.display()
+            ))
+        };
+    };
+    let path = repository.join(at);
+    if path.file_name().and_then(|name| name.to_str()) != Some(file_name.as_str()) {
+        return Err(format!(
+            "{} is not a file named {file_name}: only the desktop program is audited from another place",
+            path.display()
+        ));
+    }
     if path.is_file() {
         Ok(path)
     } else {
-        Err(format!(
-            "{} has not been built. Run `pnpm build` first.",
-            path.display()
-        ))
+        Err(format!("{} is not there", path.display()))
     }
 }
 
@@ -589,6 +645,51 @@ mod tests {
         let imports = read_imports(&program).unwrap();
         assert!(!imports.libraries.is_empty());
         assert_eq!(imports.network, BTreeSet::new(), "{imports:?}");
+    }
+
+    fn words(line: &str) -> Vec<String> {
+        line.split_whitespace().map(str::to_owned).collect()
+    }
+
+    #[test]
+    fn the_desktop_program_can_be_audited_where_another_build_left_it() {
+        let asked = words("desktop --at elsewhere/release/dlm-desktop.exe");
+        let request = parse(&asked).unwrap();
+        assert_eq!(request.program, "desktop");
+        assert_eq!(
+            request.at.as_deref(),
+            Some(Path::new("elsewhere/release/dlm-desktop.exe"))
+        );
+        assert!(!request.record && !request.list);
+
+        let asked = words("desktop --record");
+        let request = parse(&asked).unwrap();
+        assert!(request.record && request.at.is_none());
+
+        // The programs the audit builds itself are audited where cargo puts them.
+        for refused in [
+            "engine --at somewhere/dlm-engine.exe",
+            "engine-tests --at somewhere/host.exe",
+            "desktop --at",
+            "desktop --at one --at two",
+            "desktop engine",
+            "browser",
+            "",
+        ] {
+            assert!(parse(&words(refused)).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn only_a_file_with_the_name_of_the_desktop_program_is_taken_from_another_place() {
+        let here = std::env::current_exe().unwrap();
+        let folder = here.parent().unwrap();
+        // This test program exists, and is not the desktop program.
+        let other = built_desktop_program(folder, Some(Path::new(here.file_name().unwrap())));
+        assert!(other.unwrap_err().contains("is not a file named"));
+        let name = format!("dlm-desktop{}", std::env::consts::EXE_SUFFIX);
+        let missing = built_desktop_program(folder, Some(&Path::new("no-such-folder").join(name)));
+        assert!(missing.unwrap_err().contains("is not there"));
     }
 
     #[test]
