@@ -36,7 +36,7 @@ Assumed trustworthy: the operating system, the browser itself, and software alre
 | Path traversal, writing outside the chosen folder | The server never supplies directories; the final path must resolve inside the destination folder |
 | Symlink and junction attacks | Exclusive create, no link following on the final path component, destination re-checked at rename time |
 | Overwriting existing files | Rename without replace unless the user chose overwrite |
-| Tampered content in transit | TLS validation with the OS trust store; no bypass option |
+| Tampered content in transit | TLS validation by rustls against the operating system's list of authorities together with a built-in copy of Mozilla's list (`roadmap.md`, D19); TLS 1.2 and 1.3 only; no bypass option. Nothing is contacted to check a certificate, so revoked certificates are not detected |
 | Corrupt or substituted content | Integrity levels in `download-engine.md` §11 |
 | Endless or oversized responses | Free-space reserve, optional per-download size cap, bounded buffers |
 | Executing downloads | Nothing is opened automatically. Opening is always a user action, with a warning for executable types. Files carry the OS origin mark |

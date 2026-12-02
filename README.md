@@ -23,7 +23,7 @@ One thing on screen is not the application's own code. The window is drawn by th
 
 ## Status
 
-**Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phase 4A, the first part of the download engine, is planned in [docs/phase-4a-plan.md](docs/phase-4a-plan.md) and waits for the owner's approval.** Phases 1 and 2 were approved on 2026-12-01. What exists is the foundation the engine will plug into, and a window around it: the message protocol, per-user paths, the SQLite settings store, the command router, a desktop shell with a tray icon, and an interface that offers two settings and a diagnostics panel. **There is no download engine yet: the program cannot download anything.** What was built, every test result, the measurements and the owner's review are in [docs/reports/phase-3.md](docs/reports/phase-3.md).
+**Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phase 4A, the first part of the download engine, was approved the same day and is being built as planned in [docs/phase-4a-plan.md](docs/phase-4a-plan.md).** Phases 1 and 2 were approved on 2026-12-01. What exists is the foundation the engine will plug into, and a window around it: the message protocol, per-user paths, the SQLite settings store, the command router, a desktop shell with a tray icon, and an interface that offers two settings and a diagnostics panel. **There is no download engine yet: the program cannot download anything.** What was built, every test result, the measurements and the owner's review are in [docs/reports/phase-3.md](docs/reports/phase-3.md).
 
 | Item | State |
 |---|---|
@@ -64,7 +64,7 @@ On Windows, four scripts work on the built program. None needs elevation; the fi
 | Document | Contents |
 |---|---|
 | [docs/roadmap.md](docs/roadmap.md) | Environment inspection, decision record, implementation order, phases with exit criteria, Definition of Done tracker |
-| [docs/phase-4a-plan.md](docs/phase-4a-plan.md) | The next phase as planned, waiting for approval: scope, the decisions needed, dependencies and licences, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
+| [docs/phase-4a-plan.md](docs/phase-4a-plan.md) | The current phase as approved: scope, the owner's decisions, dependencies and licences, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
 | [docs/phase-3-plan.md](docs/phase-3-plan.md) | Phase 3 as planned: owner conditions, installations, work breakdown, dependencies, tests, exit criteria, measurements, privacy checks, commitments, and what happened along the way |
 | [docs/reports/phase-3.md](docs/reports/phase-3.md) | The Phase 3 report: what was built, tests and results, measurements, known issues, remaining tasks |
 | [docs/feature-spec.md](docs/feature-spec.md) | Feature inventory, expected behaviour, challenges, platform differences, stated limits |

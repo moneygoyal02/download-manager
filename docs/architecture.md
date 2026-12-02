@@ -359,7 +359,7 @@ All OS-specific code sits behind traits in `platform-services`.
 | `Paths` | Local app data; Known Folders | `~/Library` Application Support, Caches, Logs | XDG data, config, cache, state and runtime directories |
 | `FileAllocator` | Sparse flag after capability check | `F_PREALLOCATE`, `ftruncate` | `fallocate`, sparse fallback |
 | `AtomicFs` | Move without replace; reparse-point checks | Exclusive rename; no-follow opens | Exclusive rename with a hard-link fallback; no-follow opens |
-| `OriginTagger` | Attachment Execution Services (Mark of the Web, registered scanner) | Quarantine attribute | Origin extended attributes |
+| `OriginTagger` | Mark of the Web written directly, zone only, since Phase 4A. The Attachment Execution Services call (registered scanner, source address in the mark) is decided in Phase 11 | Quarantine attribute, when CI can test it | Origin extended attributes, when CI can test them |
 | `IpcTransport` | Named pipe with explicit access control | Unix socket with peer credentials | Unix socket with peer credentials |
 | `SecretStore` | Credential Manager | Keychain | Secret Service, in-memory fallback |
 | `Autostart`, `ServiceLifecycle` | Start-up entry or logon task | LaunchAgent | systemd user unit, XDG autostart |
@@ -497,7 +497,8 @@ Section 18.3 describes how these are enforced and tested.
 
 | Connection | When | What is sent | Control |
 |---|---|---|---|
-| The download's source hosts and their redirects | A download or preflight the user started | The request for that file: its URL and headers, plus that site's cookies or credentials only if the user provided them | Per download |
+| The download's source hosts and their redirects | A download or preflight the user started | The request for that file: its URL and headers, plus that site's cookies or credentials only if the user provided them. `phase-4a-plan.md` §4.2 lists every header | Per download |
+| The DNS server of the user's own connection | Before the first connection to a host that is given by name | The host name, asked by the operating system on the engine's behalf. Which server is asked, and how, is the operating system's and the network's setting | Inherent in connecting to a named host |
 | A proxy | Only when the user configured one | The same requests, through the proxy | Settings |
 | A media site, through yt-dlp | A media URL the user submitted | The tool's requests to that site | Per item |
 | Tool release hosts | The user chose to install or update yt-dlp, FFmpeg or the JavaScript runtime | A request for the release file | Per action |
@@ -574,7 +575,8 @@ The baseline also records every library the program is linked against, and the i
 | Phase | Added |
 |---|---|
 | 3 | Layer 1 for the crates that exist; layer 2; the layer 3 baseline for the shell; the page isolation self-test and idle silence on Windows |
-| 4A | Request type, connection log, method check, canary values, database content scan; the no-route and sandboxed runs once CI exists |
+| 4A | Request type, connection log, method check, canary values; the no-route and sandboxed runs once CI exists. The engine does not open the database in this phase, so there is nothing for the content scan to read; instead the dependency rules keep the engine crates away from `storage`, and a test checks that a download creates no file but its own |
+| 4C | Database content scan, from the first phase in which the engine writes to the database |
 | 7 | Bridge audit with an empty allow-list; extension policy |
 | 8, 9 | The process-start restriction exercised by the media tools; FFmpeg run without network protocols |
 

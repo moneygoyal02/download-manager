@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | **Waiting for the owner's approval.** No engine code is written before that. Section 2 lists what I need answered |
-| Revision | 1 (2026-12-02) |
+| Status | **Approved by the owner on 2026-12-02 and in progress.** Section 14 records the answers. Sections 1 to 13 are the plan as it was approved |
+| Revision | 2 (2026-12-02): the owner's answers recorded in section 14. Revision 1 was the plan as presented |
 | Builds on | `roadmap.md` §4 (row 4A), `download-engine.md`, `security.md`, `architecture.md` §4, §13 and §18 |
 
 ## 1. Scope, conditions and order
@@ -519,3 +519,13 @@ Nothing below is changed before the owner has answered; the approved design stay
 | `architecture.md` | §11: the origin mark. §18.2: the name lookup, and under option 3 the system's certificate checks. §18.3: the database scan starts in 4C |
 | `api.md` | §1.8: the added codes |
 | `xtask/baselines/licences.txt` | Under option 2 only: CDLA-Permissive-2.0, with the decision that accepts it |
+
+## 14. The owner's answers (2026-12-02)
+
+| Asked in | Answer | Recorded as |
+|---|---|---|
+| 2.1, Decision A | Option 2: the system's list of authorities plus the built-in list. CDLA-Permissive-2.0 is accepted for it | `roadmap.md` D19; `xtask/baselines/licences.txt` |
+| 2.2, Decision B | Yes. The address is `https://cdimage.ubuntu.com/ubuntu-mini-iso/releases/noble/release/ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso` | `roadmap.md` D20 |
+| 2.3, the plan and its twelve differences | Approved | `roadmap.md` D21 |
+
+The documents and the licence list of section 13 were brought into line on the same day, before any engine code was written. One detail was added to `download-engine.md` §4.1 while doing so, because "decoded as a browser would save it" requires it: a gzip file that a server labels with both a gzip content type and a gzip content encoding is saved as it arrives, as browsers do.

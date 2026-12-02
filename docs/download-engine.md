@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Phase | 2 — Architecture (built in Phases 4–6, tuned in Phase 10) |
-| Status | Approved by the project owner on 2026-12-01, on condition that the partial-file strategy is tested across filesystems and keeps a reliable fallback (sections 8.3 and 8.5). Nothing here has been built or measured |
+| Status | Approved by the project owner on 2026-12-01, on condition that the partial-file strategy is tested across filesystems and keeps a reliable fallback (sections 8.3 and 8.5). Amended on 2026-12-02 with the decisions taken for Phase 4A (`roadmap.md`, D19 and D21): sections 4.1, 12, 15 and 18. Phase 4A is building the single-connection part; nothing has been measured yet |
 | Crates | `download-engine`, `network-manager`, `segment-manager`, `resource-manager` |
 | Brief sections | §5, §6, §13, §21 |
 
@@ -108,7 +108,7 @@ No separate round trip is spent on discovery, which also protects single-use lin
 | `200` | Range ignored or unsupported | The same body is streamed as a sequential download. Marked not resumable |
 | `206` with missing, malformed or mismatching `Content-Range` | Unreliable server | Abort the body without writing; retry once without `Range`; treat as not range-capable |
 | `416` at offset 0 | Empty file, or broken range handling | `bytes */0` completes an empty file; otherwise retry once without `Range` |
-| `Content-Encoding` other than identity | Byte offsets do not describe the stored file | No segmentation. Sequential, decoded as a browser would save it, not resumable |
+| `Content-Encoding` other than identity | Byte offsets do not describe the stored file | No segmentation. Sequential, decoded as a browser would save it, not resumable. gzip and deflate are decoded; Brotli, zstd and anything unknown end in `encoding_unsupported` until a need for them is shown. One exception, which browsers make as well: a gzip file that a server labels with both a gzip content type and a gzip content encoding is saved as it arrives |
 | `3xx` | Redirect | Followed under the redirect policy in `security.md` |
 | `4xx` / `5xx` | Error | Section 15 |
 
@@ -308,9 +308,9 @@ A computed hash with nothing to compare against is shown as a computed value, no
 - **Per-host memory** (in memory, expiring): a connection ceiling learned from `429`/`503` or refused connections, recent TTFB, and whether the host handled ranges correctly.
 - **Reuse**: keep-alive pooling. Idle connections are closed after 30 s, and the pool is emptied when the last download for a host ends.
 - **Timeouts**: connect 15 s; no overall timeout; a read stall of 30 s without bytes replaces the connection; an optional low-speed threshold does the same.
-- **HTTP version**: segmented transfers use HTTP/1.1, one TCP connection per segment. HTTP/2 streams share a single TCP connection, and with it one congestion window and any per-connection rate limit, so segmenting over them gains little. HTTP/2 is a fallback for servers that refuse HTTP/1.1. HTTP/3 is not in v1.
-- **TLS**: rustls with the operating system's trust store. TLS 1.2 and 1.3 only. Certificate errors are never bypassed.
-- **Proxies**: system proxy by default; manual HTTP(S) or SOCKS5 with credentials held in the OS keychain.
+- **HTTP version**: Phase 4A speaks HTTP/1.1 only. Segmented transfers use HTTP/1.1, one TCP connection per segment. HTTP/2 streams share a single TCP connection, and with it one congestion window and any per-connection rate limit, so segmenting over them gains little. HTTP/2 is a fallback for servers that refuse HTTP/1.1. HTTP/3 is not in v1.
+- **TLS**: rustls checks certificates itself, against the operating system's list of authorities together with Mozilla's list compiled into the program (`roadmap.md`, D19). No other host is contacted while a certificate is checked: there is no revocation lookup and no fetching of missing certificates, so a server that sends an incomplete chain fails. TLS 1.2 and 1.3 only. Certificate errors are never bypassed.
+- **Proxies**: system proxy by default; manual HTTP(S) or SOCKS5 with credentials held in the OS keychain. Built in Phase 4B. Until then every connection is direct, and proxy settings and proxy environment variables are ignored.
 
 ## 13. Adaptive concurrency
 
@@ -405,6 +405,18 @@ Each bucket uses virtual scheduling instead of a refill timer. With rate $r$ and
 
 Backoff is $\min(60\,\text{s},\ 1\,\text{s} \cdot 2^k)$ with ±20 % jitter. Eight consecutive failures without progress on a segment move the download to `waiting_retry` with a longer delay (up to 10 min); any progress resets the counters. A configurable total attempt limit ends in `failed` with the last error preserved.
 
+Cases the table does not name, settled for Phase 4A:
+
+| Condition | Code | Automatic behaviour |
+|---|---|---|
+| More than 10 redirects, or a loop | `redirect_limit` | Fail |
+| A redirect without a usable target | `redirect_invalid` | Fail |
+| A redirect to an address or scheme the policy refuses, or one that would carry credentials from `https` to `http` | `url_blocked` | Fail, naming the hop |
+| Brotli, zstd or an unknown content encoding | `encoding_unsupported` | Fail before anything is written |
+| Any other status | `http_error`, with the number | `408` and `425` are retried like a timeout. Other `5xx` are retried like `500`, except `501` and `505`. Everything else fails |
+| More bytes than an optional size cap allows | `size_limit` | Stop; the partial file is kept |
+| A refused connection | `net_reset` | Backoff retry |
+
 ## 16. Resource modes
 
 | Parameter | Economy | Balanced (default) | Performance |
@@ -448,7 +460,7 @@ The scheduler sleeps in slices because monotonic clocks may not advance during s
 2. Verify size, then the digest if a reference exists.
 3. Record the intended final path in SQLite while the download is still `verifying`.
 4. Rename the partial file to the final name without replacing an existing file unless the conflict policy says overwrite.
-5. Tag the file with its origin: Mark of the Web through the Attachment Execution Services on Windows, the quarantine attribute on macOS, origin extended attributes on Linux.
+5. Tag the file with its origin. On Windows the engine writes the Mark of the Web itself: the file's `Zone.Identifier` stream with `ZoneId=3` and nothing else, so the source address is not recorded in the file. The call to the Attachment Execution Services, which also asks the registered scanner and records the source address, is decided in Phase 11. The quarantine attribute on macOS and origin extended attributes on Linux are built when CI can compile and test them; until then those systems report the mark as not applied.
 6. Mark `completed`, emit the event, and delete stored secrets for the download.
 
 On start-up, a download found in `verifying` is reconciled by checking which of the two files exists: a final file of the right size with no partial file means the rename happened, and the download is marked `completed`.

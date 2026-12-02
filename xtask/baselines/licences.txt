@@ -34,6 +34,7 @@ Unicode-3.0
 Unlicense
 CC0-1.0
 MPL-2.0  # Owner's decision D16, 2026-12-01: accepted for packages used unmodified. The notices file names the source of each one
+CDLA-Permissive-2.0  # Owner's decision D19, 2026-12-02: accepted for the list of certificate authorities in `webpki-roots`, used unmodified. The notices file carries its licence text
 
 [accepted-for-tools]
 # Additionally accepted for build-time and development packages, which are never distributed.

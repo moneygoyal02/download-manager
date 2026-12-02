@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | Phases 1 and 2 approved on 2026-12-01. Phase 3 closed on 2026-12-02, verified on Windows only (`reports/phase-3.md`). Phase 4A is planned in `phase-4a-plan.md` and waits for the owner's approval; no engine code is written before that |
-| Revision | 6 (2026-12-02); history in section 9 |
+| Status | Phases 1 and 2 approved on 2026-12-01. Phase 3 closed on 2026-12-02, verified on Windows only (`reports/phase-3.md`). Phase 4A was approved on 2026-12-02 (`phase-4a-plan.md`, decisions D19 to D21) and is in progress |
+| Revision | 7 (2026-12-02); history in section 9 |
 
 ## 1. Repository and environment inspection
 
@@ -55,12 +55,14 @@ Decisions made by the project owner on 2026-12-01, in two reviews.
 | D16 | Third-party licences that are not permissive | **Decided 2026-12-01** | MPL-2.0 is accepted for third-party packages that are used unmodified, and the notices file names the source of each. CC-BY-4.0 is accepted for data packages used only by development tools. No third-party file is changed or copied into the repository without a new decision; the licence check refuses any package that is not the registry's own copy. Everything else outside the list still comes to the owner. Background in `phase-3-plan.md` §11.4 |
 | D17 | Library for interface component tests | **Decided 2026-12-01** | jsdom 29.1.1, the newest release that runs on the installed Node.js 22.14.0. Test-only. To be revisited when Node.js is next updated |
 | D18 | The system WebView's own connection on Windows | **Decided 2026-12-02** | Measured in Phase 3: while the window is open, Microsoft's WebView2 runtime holds a connection to a Microsoft server, made outside the WebView's network code; nothing tried stops it (`reports/phase-3.md` §5.3, §7.1). Decision: accept it and state it plainly (the README does), and at Phase 7 investigate running the interface process, WebView included, in a Windows AppContainer without network capability. The result of that investigation is reported before anything depends on it |
+| D19 | Which certificate authorities the engine trusts | **Decided 2026-12-02** | The system's list of authorities together with Mozilla's list compiled into the program (option 2 of `phase-4a-plan.md` §2.1). rustls checks certificates itself, so nothing but the download's source is contacted. Known costs, accepted with it: no revocation check; the built-in list is as old as the release; an authority removed from the system's list stays trusted if it is on the built-in one; a server that sends an incomplete certificate chain fails. The licence of the built-in list, CDLA-Permissive-2.0, is accepted for the package `webpki-roots` used unmodified and is added to the policy (section 2.3) |
+| D20 | One check against a real site | **Approved 2026-12-02** | One download by hand with the harness, after the engine's tests pass, from the address the owner named: `https://cdimage.ubuntu.com/ubuntu-mini-iso/releases/noble/release/ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso`. It is the only connection to a public address in Phase 4A besides cargo fetching crates. The outcome and the connection log are reported |
+| D21 | Phase 4A plan | **Approved 2026-12-02** | `phase-4a-plan.md`, with the twelve differences from the approved design listed in its §2.3. The documents they touch were brought into line the same day |
 
 ### 2.1 Still open
 
 | Item | Must be settled by | Reason |
 |---|---|---|
-| Which certificate authorities the engine trusts, and with it the licence of the built-in list | Before Phase 4A starts | The approved design says "the operating system's trust store" and leaves open how. The three ways differ in whether anything but the download's source is contacted. `phase-4a-plan.md` §2.1 sets them out with a recommendation; the plan also asks whether one check against a real site is wanted (§2.2) |
 | Page isolation on macOS and Linux | Before either system is called supported | The measures that cut the WebView off from the network exist for WebView2 only. WebKit needs its own, and the isolation self-test must pass on each system |
 | Branding (D2) | Before Phase 7 starts, and before any build leaves this machine | Phase 7 is the first time identifiers are registered outside the app's own folders: native-messaging host names and extension ids |
 | Project licence (D9) | Before the repository or any build is shared with anyone else | The licence file, the dependency policy and tool distribution depend on it |
@@ -85,7 +87,7 @@ Decisions made by the project owner on 2026-12-01, in two reviews.
 
 - No licence file is added and no licence is declared in package metadata. Packages are marked private and unpublishable.
 - The dependency allow-list contains only licences that suit both a proprietary and an open-source outcome. Anything else fails CI and is brought to the owner as an explicit decision.
-- The list is `xtask/baselines/licences.txt`. `cargo xtask licenses` reads every package from the resolved graphs of both ecosystems and judges it by the strongest role it plays: shipped, build-time or development. Licences waiting for the owner are listed there under their own heading and fail the check until answered. D16 settled the first such case.
+- The list is `xtask/baselines/licences.txt`. `cargo xtask licenses` reads every package from the resolved graphs of both ecosystems and judges it by the strongest role it plays: shipped, build-time or development. Licences waiting for the owner are listed there under their own heading and fail the check until answered. D16 settled the first such case, and D19 the second: CDLA-Permissive-2.0, for the built-in list of certificate authorities.
 - Third-party notices are generated from the real dependency graph from Phase 3 on.
 
 ## 3. Implementation order
@@ -120,8 +122,8 @@ Each phase ends with the report in section 6 and does not start until the previo
 | 1 Research | Feature inventory, expected behaviour, challenges, platform differences | Done: `feature-spec.md` approved |
 | 2 Architecture | System, engine, IPC, database, security, platform abstractions | Done: documents approved with the conditions in section 2 |
 | 3 Foundation and shell skeleton | See `phase-3-plan.md` | See `phase-3-plan.md` §6 |
-| 4A Reliable HTTP/HTTPS | Single-connection transfers: probe, metadata, redirects, URL policy, response validation, bounded write path, sequential mode, retries and the error table, CLI harness, fault-injection server | Every non-segmented case in `architecture.md` §13 "Engine integration" passes; memory-flatness test passes; hashes match in every test; baseline for S2 (one connection) and S6 recorded |
-| 4B Adaptive segmentation | Segment map, work stealing, bounded request spans, connection manager, adaptive controller, resource modes, allocation strategies and the sequential fallback | Segmented tests and controller scenarios pass; the filesystem matrix in `download-engine.md` §8.5 has run, and every filesystem either passes segmented mode or demonstrably falls back with a correct file; untested rows are listed as untested; S2 (eight connections), S3 and S4 recorded |
+| 4A Reliable HTTP/HTTPS | See `phase-4a-plan.md`. Single-connection transfers: probe, metadata, redirects, URL policy, response validation, bounded write path, consecutive request spans on one connection, sequential mode, retries and the error table, CLI harness, fault-injection server | Every non-segmented case in `architecture.md` §13 "Engine integration" passes; memory-flatness test passes; hashes match in every test; baseline for S2 (one connection) and S6 recorded |
+| 4B Adaptive segmentation | Segment map, work stealing over the request spans built in 4A, connection manager, proxies, adaptive controller, resource modes, allocation strategies and the sequential fallback | Segmented tests and controller scenarios pass; the filesystem matrix in `download-engine.md` §8.5 has run, and every filesystem either passes segmented mode or demonstrably falls back with a correct file; untested rows are listed as untested; S2 (eight connections), S3 and S4 recorded |
 | 4C Pause, resume, crash recovery | Checkpoint ordering, `downloads` and `segments` persistence, resume revalidation, start-up recovery | Kill-and-restart loop of at least 200 random kill points produces correct files; changed-source and pause/resume tests pass |
 | 5A Local persistence | Full schema, list queries, event history, retention, backups, attention flows, migrations | Every state survives restart; migration tests pass; S5 and the engine side of S12 recorded |
 | 5B Desktop integration | Download list, Add URL and batch dialogs, toolbar actions, details, attention prompts, tray actions, background settings, notifications; browser-driven and WebDriver tests | End-to-end add, pause, resume, reload mid-download and close-window mid-download pass on Windows and Linux; S9, S11 and the interface side of S12 recorded |
@@ -211,3 +213,4 @@ A feature is reported as complete only when its engine behaviour exists and is t
 | 4 | 2026-12-01 | Environment table updated after Steps A and B; open decisions D16 (licences) and D17 (component-test library); where the licence policy lives |
 | 5 | 2026-12-02 | Phase 3 built and tested on Windows; D16 and D17 recorded as decided; two open items added: the system WebView's own connection on Windows, and page isolation on macOS and Linux |
 | 6 | 2026-12-02 | Phase 3 closed: the owner confirmed the visual checklist and decided D18 (accept the system WebView's own connection and disclose it; investigate operating-system isolation at Phase 7). Phase 4A plan written; its open decision on certificate authorities added to section 2.1 |
+| 7 | 2026-12-02 | Phase 4A plan approved. D19 (trusted certificate authorities: the system's list plus a built-in one; CDLA-Permissive-2.0 accepted for it), D20 (one check against a real site) and D21 (the plan and its differences from the design) recorded. Request spans moved from 4B to 4A, proxies placed in 4B |
