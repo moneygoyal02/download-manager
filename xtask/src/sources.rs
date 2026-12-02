@@ -141,6 +141,11 @@ const EXCEPTIONS: &[Exception] = &[
         reason: "the one place where a connection is handed to the HTTP library, with a request body type that cannot hold a byte",
     },
     Exception {
+        path: UNSAFE_FILE,
+        lint: "unsafe_code",
+        reason: "the one file with `unsafe` code: five calls to Windows that have no safe form, each behind a safe function (docs/roadmap.md, D26)",
+    },
+    Exception {
         path: "tests/support/src/sockets.rs",
         lint: "clippy::disallowed_types",
         reason: "the test server and the catch-all listener: loopback sockets for tests, never part of a product build",
@@ -204,18 +209,23 @@ pub fn lint_exceptions(workspace: &Workspace) -> Check {
     ));
 
     // Every crate takes its lint levels from the workspace, and the workspace forbids `unsafe`.
+    // One crate has tables of its own, which must be the workspace's with `unsafe` denied in place
+    // of forbidden: the crate of the one file that may allow it.
+    let workspace_manifest = workspace.read("Cargo.toml").unwrap_or_default();
     for member in workspace.members() {
         let manifest = format!("{}/Cargo.toml", member.folder);
-        let inherits = workspace
-            .read(&manifest)
-            .and_then(|text| manifest_value(&text, "lints", "workspace"));
-        if inherits.as_deref() != Some("true") {
+        let text = workspace.read(&manifest).unwrap_or_default();
+        if manifest == UNSAFE_CRATE_MANIFEST {
+            for problem in own_lint_table_problems(&workspace_manifest, &text) {
+                check.problem(format!("{manifest}: {problem}"));
+            }
+            continue;
+        }
+        if manifest_value(&text, "lints", "workspace").as_deref() != Some("true") {
             check.problem(format!("{manifest} does not take its lints from the workspace"));
         }
     }
-    let forbids_unsafe = workspace
-        .read("Cargo.toml")
-        .and_then(|text| manifest_value(&text, "workspace.lints.rust", "unsafe_code"));
+    let forbids_unsafe = manifest_value(&workspace_manifest, "workspace.lints.rust", "unsafe_code");
     if forbids_unsafe.as_deref() != Some("\"forbid\"") {
         check.problem("the workspace no longer forbids `unsafe` code");
     }
@@ -299,6 +309,202 @@ fn manifest_value(manifest: &str, section: &str, key: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The keys and values of `[section]` of a manifest, as written. Comments are left out.
+fn manifest_table(manifest: &str, section: &str) -> BTreeMap<String, String> {
+    let mut table = BTreeMap::new();
+    let mut current = "";
+    for line in manifest.lines() {
+        let line = line.trim();
+        if let Some(name) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
+            current = name.trim();
+        } else if current == section
+            && !line.starts_with('#')
+            && let Some((name, value)) = line.split_once('=')
+        {
+            table.insert(name.trim().to_owned(), value.trim().to_owned());
+        }
+    }
+    table
+}
+
+/// What is wrong with the lint tables of the one crate that has its own: they must be the
+/// workspace's, key for key, with `unsafe_code` denied where the workspace forbids it.
+pub fn own_lint_table_problems(workspace_manifest: &str, crate_manifest: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    if manifest_value(crate_manifest, "lints", "workspace").is_some() {
+        problems.push(
+            "it takes its lints from the workspace, where `unsafe` is forbidden, and has a file that allows it"
+                .to_owned(),
+        );
+        return problems;
+    }
+    for group in ["rust", "clippy"] {
+        let expected = manifest_table(workspace_manifest, &format!("workspace.lints.{group}"));
+        let own = manifest_table(crate_manifest, &format!("lints.{group}"));
+        for (key, value) in &expected {
+            let wanted = if group == "rust" && key == "unsafe_code" {
+                "\"deny\""
+            } else {
+                value.as_str()
+            };
+            match own.get(key) {
+                Some(found) if found == wanted => {}
+                Some(found) => problems.push(format!(
+                    "[lints.{group}] sets {key} = {found}; it must be {wanted}"
+                )),
+                None => problems.push(format!(
+                    "[lints.{group}] lacks {key} = {wanted}, which the workspace sets"
+                )),
+            }
+        }
+        for key in own.keys().filter(|key| !expected.contains_key(*key)) {
+            problems.push(format!(
+                "[lints.{group}] sets {key}, which the workspace does not set"
+            ));
+        }
+    }
+    problems
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rule 10: `unsafe` code in one file, and five calls in it
+// ---------------------------------------------------------------------------------------------
+
+/// The one file that may contain `unsafe` code (docs/roadmap.md, decision D26).
+pub const UNSAFE_FILE: &str = "crates/platform-services/src/windows.rs";
+
+/// The manifest of the crate that file belongs to: the one crate with lint tables of its own.
+pub const UNSAFE_CRATE_MANIFEST: &str = "crates/platform-services/Cargo.toml";
+
+/// The calls that file may make. A sixth needs a decision of the owner, and then a line here.
+pub const UNSAFE_CALLS: &[&str] = &[
+    "GetVolumeInformationByHandleW",
+    "DeviceIoControl",
+    "GetDiskFreeSpaceExW",
+    "GetProcessTimes",
+    "GlobalMemoryStatusEx",
+];
+
+pub fn unsafe_code(workspace: &Workspace) -> Check {
+    let mut check =
+        Check::new("`unsafe` code is in one file, which makes the five approved calls and no other");
+    let mut sources: Vec<(&str, String)> = Vec::new();
+    for path in workspace.files_ending_with(&[".rs"]) {
+        if let Some(source) = workspace.read(path) {
+            sources.push((path, source));
+        }
+    }
+    let files = sources.len();
+    for problem in unsafe_code_problems(sources.iter().map(|(path, source)| (*path, source.as_str()))) {
+        check.problem(problem);
+    }
+    check.note(format!(
+        "{files} Rust files; `unsafe` only in {UNSAFE_FILE}: {}",
+        UNSAFE_CALLS.join(", ")
+    ));
+    check
+}
+
+/// What is wrong with the `unsafe` code in a set of source files, given as path and text.
+///
+/// Outside the one file the word may not appear in code at all. Inside it, every use must be a
+/// block that consists of one of the approved calls and nothing else, with arguments in which
+/// nothing is called or dereferenced; and each approved call must be made in exactly one place.
+pub fn unsafe_code_problems<'files>(
+    files: impl IntoIterator<Item = (&'files str, &'files str)>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut seen_the_file = false;
+    for (path, source) in files {
+        let code = rust_code_only(source);
+        let uses: Vec<usize> = words(&code, is_rust_word_byte)
+            .into_iter()
+            .filter(|(_, word)| *word == "unsafe")
+            .map(|(position, _)| position)
+            .collect();
+        if path != UNSAFE_FILE {
+            for position in uses {
+                problems.push(format!(
+                    "{path}:{}: `unsafe` code; only {UNSAFE_FILE} may contain any",
+                    line_of(&code, position)
+                ));
+            }
+            continue;
+        }
+
+        seen_the_file = true;
+        let mut made: BTreeMap<&str, usize> = BTreeMap::new();
+        for position in uses {
+            match approved_call_in_block(&code, position) {
+                Ok(call) => *made.entry(call).or_default() += 1,
+                Err(what) => problems.push(format!("{path}:{}: {what}", line_of(&code, position))),
+            }
+        }
+        for call in UNSAFE_CALLS {
+            match made.get(call).copied().unwrap_or(0) {
+                1 => {}
+                0 => problems.push(format!(
+                    "{path}: {call} is approved and is not called; remove it from the list in xtask/src/sources.rs"
+                )),
+                times => problems.push(format!(
+                    "{path}: {call} is called in {times} places; each call is made in one place, behind one safe function"
+                )),
+            }
+        }
+    }
+    if !seen_the_file {
+        problems.push(format!(
+            "{UNSAFE_FILE} does not exist; remove the rule for it, and the lint tables of its crate"
+        ));
+    }
+    problems
+}
+
+/// The approved call that the `unsafe` block at `position` consists of, or what is wrong with it.
+fn approved_call_in_block(code: &str, position: usize) -> Result<&'static str, String> {
+    let bytes = code.as_bytes();
+    let open = skip_white_space(bytes, position + "unsafe".len());
+    if bytes.get(open) != Some(&b'{') {
+        return Err(
+            "`unsafe` is used for something other than a block; only blocks with one approved call are permitted"
+                .to_owned(),
+        );
+    }
+    let Some(close) = matching_close(bytes, open, b'{', b'}') else {
+        return Err("an `unsafe` block that does not end".to_owned());
+    };
+    let block = code[open + 1..close].trim();
+
+    let name_length = block.bytes().take_while(|byte| is_rust_word_byte(*byte)).count();
+    let name = &block[..name_length];
+    let Some(call) = UNSAFE_CALLS.iter().copied().find(|call| *call == name) else {
+        return Err(format!(
+            "an `unsafe` block that begins with `{}`; it must consist of one of the approved calls: {}",
+            block.chars().take(40).collect::<String>(),
+            UNSAFE_CALLS.join(", ")
+        ));
+    };
+    // The call's own parentheses must be all that follows its name inside the block.
+    let rest = block[name_length..].trim_start();
+    let whole_block = || format!("the `unsafe` block with {call} holds more than that one call");
+    if !rest.starts_with('(') {
+        return Err(whole_block());
+    }
+    let end = matching_close(rest.as_bytes(), 0, b'(', b')').ok_or_else(whole_block)?;
+    if !rest[end + 1..].trim().is_empty() {
+        return Err(whole_block());
+    }
+    let inner = &rest[1..end];
+    // Names, borrows and numbers only: whatever needs a call or a dereference is prepared in safe
+    // code before the block.
+    if let Some(found) = inner.chars().find(|character| "(){};*".contains(*character)) {
+        return Err(format!(
+            "the arguments of {call} contain `{found}`; nothing may be called, dereferenced or computed inside an `unsafe` block"
+        ));
+    }
+    Ok(call)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -930,6 +1136,135 @@ mod tests {
             .into_iter()
             .map(|(_, key)| key)
             .collect()
+    }
+
+    #[test]
+    fn the_word_unsafe_is_found_in_code_and_not_in_comments_text_or_longer_words() {
+        let elsewhere = "crates/storage/src/lib.rs";
+        let five: String = UNSAFE_CALLS
+            .iter()
+            .map(|call| format!("fn f() {{ unsafe {{ {call}(handle, &raw mut output) }}; }}\n"))
+            .collect();
+        let the_file = (UNSAFE_FILE, five.as_str());
+
+        // Comments, strings, and words that only contain it are not code that is unsafe.
+        let harmless = "#![forbid(unsafe_code)]\n// unsafe { }\nconst TEXT: &str = \"unsafe { }\";\nfn unsafe_free() {}\n";
+        assert!(unsafe_code_problems([(elsewhere, harmless), the_file]).is_empty());
+
+        let block = "fn f(p: *const u8) -> u8 {\n    unsafe { *p }\n}\n";
+        let problems = unsafe_code_problems([(elsewhere, block), the_file]);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].starts_with("crates/storage/src/lib.rs:2: `unsafe` code"),
+            "{problems:?}"
+        );
+
+        // Without the one file there is nothing for the rule to be about.
+        let problems = unsafe_code_problems([(elsewhere, harmless)]);
+        assert!(problems[0].contains("does not exist"), "{problems:?}");
+    }
+
+    #[test]
+    fn the_one_file_must_make_each_approved_call_once_in_a_block_of_its_own() {
+        let block = |call: &str| {
+            format!(
+                "fn f() {{\n    let _ = unsafe {{\n        {call}(\n            handle,\n            &raw mut output,\n        )\n    }};\n}}\n"
+            )
+        };
+        let five: String = UNSAFE_CALLS.iter().map(|call| block(call)).collect();
+        assert!(unsafe_code_problems([(UNSAFE_FILE, five.as_str())]).is_empty());
+
+        // One of the five is missing.
+        let four: String = UNSAFE_CALLS[1..].iter().map(|call| block(call)).collect();
+        let problems = unsafe_code_problems([(UNSAFE_FILE, four.as_str())]);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("GetVolumeInformationByHandleW is approved and is not called"));
+
+        // Another function, a second use, another kind of `unsafe`, and a block that does more.
+        for (addition, expected) in [
+            (
+                "fn g() { unsafe { CreateFileW(name) }; }\n",
+                "must consist of one of the approved calls",
+            ),
+            (
+                "fn g() { unsafe { GetProcessTimes(a, b) }; }\n",
+                "GetProcessTimes is called in 2 places",
+            ),
+            ("unsafe impl Send for Handle {}\n", "something other than a block"),
+            (
+                "unsafe extern \"system\" { fn Sleep(ms: u32); }\n",
+                "something other than a block",
+            ),
+        ] {
+            let text = format!("{five}{addition}");
+            let problems = unsafe_code_problems([(UNSAFE_FILE, text.as_str())]);
+            assert!(
+                problems.iter().any(|problem| problem.contains(expected)),
+                "{addition}: {problems:?}"
+            );
+        }
+        for (argument, found) in [
+            ("file.as_raw_handle()", "`(`"),
+            ("*pointer", "`*`"),
+            ("{ let x = 1; x }", "`{`"),
+        ] {
+            let text = five.replacen("handle,", &format!("{argument},"), 1);
+            let problems = unsafe_code_problems([(UNSAFE_FILE, text.as_str())]);
+            assert!(
+                problems.iter().any(|problem| problem.contains(found)),
+                "{argument}: {problems:?}"
+            );
+        }
+        let text = five.replacen(")\n    };", ");\n        other()\n    };", 1);
+        let problems = unsafe_code_problems([(UNSAFE_FILE, text.as_str())]);
+        assert!(
+            problems[0].contains("holds more than that one call"),
+            "{problems:?}"
+        );
+    }
+
+    #[test]
+    fn the_crate_of_the_one_file_has_the_workspaces_lints_with_unsafe_denied() {
+        let workspace = "[workspace.lints.rust]\nunsafe_code = \"forbid\"\nunused_must_use = \"deny\"\n\n[workspace.lints.clippy]\nall = { level = \"warn\", priority = -1 }\ntodo = \"deny\"\n";
+        let good = "[lints.rust]\n# a comment\nunsafe_code = \"deny\"\nunused_must_use = \"deny\"\n\n[lints.clippy]\nall = { level = \"warn\", priority = -1 }\ntodo = \"deny\"\n";
+        assert!(own_lint_table_problems(workspace, good).is_empty());
+
+        let cases = [
+            // Inherited: then nothing could allow `unsafe`, and the file could not compile.
+            (
+                "[lints]\nworkspace = true\n",
+                "takes its lints from the workspace",
+            ),
+            // `unsafe` merely warned about, or not mentioned.
+            (
+                "[lints.rust]\nunsafe_code = \"warn\"\nunused_must_use = \"deny\"\n\n[lints.clippy]\nall = { level = \"warn\", priority = -1 }\ntodo = \"deny\"\n",
+                "sets unsafe_code = \"warn\"; it must be \"deny\"",
+            ),
+            (
+                "[lints.rust]\nunused_must_use = \"deny\"\n\n[lints.clippy]\nall = { level = \"warn\", priority = -1 }\ntodo = \"deny\"\n",
+                "lacks unsafe_code = \"deny\"",
+            ),
+            // A lint of the workspace left out, weakened, or one of the crate's own added.
+            (
+                "[lints.rust]\nunsafe_code = \"deny\"\nunused_must_use = \"deny\"\n\n[lints.clippy]\nall = { level = \"warn\", priority = -1 }\n",
+                "lacks todo = \"deny\"",
+            ),
+            (
+                "[lints.rust]\nunsafe_code = \"deny\"\nunused_must_use = \"deny\"\n\n[lints.clippy]\nall = { level = \"warn\", priority = -1 }\ntodo = \"allow\"\n",
+                "sets todo = \"allow\"; it must be \"deny\"",
+            ),
+            (
+                "[lints.rust]\nunsafe_code = \"deny\"\nunused_must_use = \"deny\"\ndead_code = \"allow\"\n\n[lints.clippy]\nall = { level = \"warn\", priority = -1 }\ntodo = \"deny\"\n",
+                "sets dead_code, which the workspace does not set",
+            ),
+        ];
+        for (manifest, expected) in cases {
+            let problems = own_lint_table_problems(workspace, manifest);
+            assert!(
+                problems.iter().any(|problem| problem.contains(expected)),
+                "{expected}: {problems:?}"
+            );
+        }
     }
 
     #[test]

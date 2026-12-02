@@ -81,9 +81,17 @@ unicode-normalization = "0.1.26"
 url = "2.5.9"
 # Mozilla's list of certificate authorities, compiled in (roadmap.md, D19).
 webpki-roots = "1.0.12"
+# Declarations of Windows functions. `platform-services` names it for five calls that have no safe
+# form in the standard library, all of them in one file (roadmap.md, D26). It is the version that
+# `directories` already brings into that crate.
+windows-sys = "0.101.0"
 
 [workspace.lints.rust]
-# Raw operating-system calls are confined to `platform-services` (architecture.md, section 4, rule 10).
+# No crate contains `unsafe` code, and none can allow it for itself: `forbid` cannot be lowered from
+# inside a crate. The one exception is `platform-services`, which has lint tables of its own with
+# `deny` here, so that one file of it can hold five calls to Windows (architecture.md, section 4,
+# rule 10; roadmap.md, D26). `cargo xtask check-architecture` checks that its tables are these in
+# everything else, and that the file is the only one.
 unsafe_code = "forbid"
 unused_must_use = "deny"
 

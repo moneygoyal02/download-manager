@@ -33,9 +33,9 @@ thiserror-impl  # macros for thiserror; runs at build time
 directories   # the folder conventions of each operating system
 dirs-sys      # part of directories
 option-ext    # part of directories. MPL-2.0: see xtask/baselines/licences.txt
-windows-sys = Win32, Win32_Foundation, Win32_Globalization, Win32_Storage, Win32_Storage_FileSystem, Win32_System, Win32_System_Com, Win32_System_Console, Win32_System_SystemInformation, Win32_UI, Win32_UI_Shell, default  # known-folder lookup for dirs-sys, console support for the development-only `ts` feature; no networking API set is enabled
+windows-sys = Win32, Win32_Foundation, Win32_Globalization, Win32_Storage, Win32_Storage_FileSystem, Win32_System, Win32_System_Com, Win32_System_Console, Win32_System_IO, Win32_System_SystemInformation, Win32_System_Threading, Win32_UI, Win32_UI_Shell, default  # known-folder lookup for dirs-sys, console support for the development-only `ts` feature, and the five calls of platform-services' windows.rs (docs/roadmap.md, D26): what a volume can do and its free space (Storage_FileSystem), marking a file sparse (System_IO), the processor time of this process (System_Threading), the memory of the system (System_SystemInformation). No networking API set is enabled. Calling any of it needs `unsafe`, which only that one file may contain
 windows-link  # linking support for windows-sys
-libc          # C library declarations for dirs-sys on Unix; calling them needs `unsafe`, which this workspace forbids
+libc          # C library declarations for dirs-sys on Unix; calling them needs `unsafe`, which no file of this project but platform-services' windows.rs may contain, and that one is not compiled on Unix
 redox_users   # dirs-sys on Redox only, a platform this project does not build for
 libredox      # part of redox_users
 
@@ -194,7 +194,7 @@ crc32fast                                     # the checksum of the gzip format
 tokio = default, libc, mio, net, rt, socket2, sync, time, windows-sys  # the runtime. Only this crate may enable `net`: sockets for the engine's connections, and the lookup of host names. `time` is for the timeouts of a connection
 mio = net, os-ext, os-poll  # tokio's event loop with sockets
 socket2 = all               # socket options for hyper-util's connector and for tokio
-windows-sys = Wdk, Wdk_Foundation, Wdk_Storage, Wdk_Storage_FileSystem, Wdk_System, Wdk_System_IO, Win32, Win32_Foundation, Win32_Networking, Win32_Networking_WinSock, Win32_Security, Win32_Security_Authentication, Win32_Security_Authentication_Identity, Win32_Security_Credentials, Win32_Security_Cryptography, Win32_Storage, Win32_Storage_FileSystem, Win32_System, Win32_System_IO, Win32_System_LibraryLoader, Win32_System_Memory, Win32_System_Pipes, Win32_System_SystemInformation, Win32_System_SystemServices, Win32_System_Threading, Win32_System_WindowsProgramming, default  # Windows declarations: sockets for mio and socket2, the certificate store for schannel. Calling any of it needs `unsafe`, which this workspace forbids
+windows-sys = Wdk, Wdk_Foundation, Wdk_Storage, Wdk_Storage_FileSystem, Wdk_System, Wdk_System_IO, Win32, Win32_Foundation, Win32_Networking, Win32_Networking_WinSock, Win32_Security, Win32_Security_Authentication, Win32_Security_Authentication_Identity, Win32_Security_Credentials, Win32_Security_Cryptography, Win32_Storage, Win32_Storage_FileSystem, Win32_System, Win32_System_IO, Win32_System_LibraryLoader, Win32_System_Memory, Win32_System_Pipes, Win32_System_SystemInformation, Win32_System_SystemServices, Win32_System_Threading, Win32_System_WindowsProgramming, default  # Windows declarations: sockets for mio and socket2, the certificate store for schannel. Calling any of it needs `unsafe`, which no file of this project but platform-services' windows.rs may contain
 
 # Present in the graph for platforms this project does not build for, or for an older version of a
 # crate above. Never compiled on its own account

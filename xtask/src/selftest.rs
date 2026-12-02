@@ -15,6 +15,7 @@ use std::path::Path;
 
 use crate::process;
 use crate::report::Check;
+use crate::sources::{self, UNSAFE_CALLS, UNSAFE_CRATE_MANIFEST, UNSAFE_FILE};
 use crate::workspace::Workspace;
 
 const SCRATCH: &str = "target/xtask/restriction-probe";
@@ -231,6 +232,106 @@ const NETWORK_PROBE_LIBRARIES: &[(&str, &str)] = &[
 const OVERRIDE_ERROR: &str = "E0453";
 const OVERRIDE_SOURCE: &str = "#![allow(unsafe_code)]\n\npub fn probe(value: &u8) -> u8 {\n    let pointer: *const u8 = value;\n    unsafe { *pointer }\n}\n";
 
+/// A crate with the lint tables of the one crate that may contain `unsafe` code. It has a file that
+/// allows it for itself, as that crate's `windows.rs` does, and a second file that does not. The
+/// compiler must accept the first and refuse the second.
+const PERMITTED_FILE: &str = "windows";
+const SECOND_FILE: &str = "elsewhere";
+const UNSAFE_LINT: &str = "unsafe_code";
+const UNSAFE_BODY: &str =
+    "pub fn probe(value: &u8) -> u8 {\n    let pointer: *const u8 = value;\n    unsafe { *pointer }\n}\n";
+
+/// What the rule on the one file's content must refuse, written as that file. `{calls}` stands
+/// for the five approved calls, each in a block of its own.
+struct ContentProbe {
+    what: &'static str,
+    /// The path the text is given as.
+    path: &'static str,
+    /// Added to the five approved calls.
+    extra: &'static str,
+    /// Whether the five approved calls are in the text at all.
+    with_the_five: bool,
+    /// What the refusal has to say.
+    expected: &'static str,
+}
+
+const CONTENT_PROBES: &[ContentProbe] = &[
+    ContentProbe {
+        what: "`unsafe` code in a second file",
+        path: "crates/platform-services/src/files.rs",
+        extra: "pub fn probe(value: &u8) -> u8 {\n    let pointer: *const u8 = value;\n    unsafe { *pointer }\n}\n",
+        with_the_five: false,
+        expected: "only crates/platform-services/src/windows.rs may contain any",
+    },
+    ContentProbe {
+        what: "a sixth call in the one file",
+        path: UNSAFE_FILE,
+        extra: "fn sixth(name: *const u16) {\n    unsafe { DeleteFileW(name) };\n}\n",
+        with_the_five: true,
+        expected: "it must consist of one of the approved calls",
+    },
+    ContentProbe {
+        what: "an approved call made in a second place",
+        path: UNSAFE_FILE,
+        extra: "fn again(status: *mut MEMORYSTATUSEX) {\n    unsafe { GlobalMemoryStatusEx(status) };\n}\n",
+        with_the_five: true,
+        expected: "GlobalMemoryStatusEx is called in 2 places",
+    },
+    ContentProbe {
+        what: "an `unsafe` function",
+        path: UNSAFE_FILE,
+        extra: "unsafe fn read(pointer: *const u8) -> u8 {\n    *pointer\n}\n",
+        with_the_five: true,
+        expected: "used for something other than a block",
+    },
+    ContentProbe {
+        what: "a second statement inside an `unsafe` block",
+        path: UNSAFE_FILE,
+        extra: "",
+        with_the_five: false,
+        expected: "holds more than that one call",
+    },
+    ContentProbe {
+        what: "a call inside the arguments of an approved call",
+        path: UNSAFE_FILE,
+        extra: "",
+        with_the_five: false,
+        expected: "nothing may be called, dereferenced or computed inside an `unsafe` block",
+    },
+];
+
+/// The five approved calls, each in a block of its own, as a source text.
+fn the_five_calls() -> String {
+    UNSAFE_CALLS
+        .iter()
+        .map(|call| {
+            format!(
+                "fn call_{}() {{\n    let _ = unsafe {{ {call}(argument, &raw mut output) }};\n}}\n",
+                call.to_lowercase()
+            )
+        })
+        .collect()
+}
+
+/// The text of a content probe.
+fn content_of(probe: &ContentProbe) -> String {
+    let five = the_five_calls();
+    match probe.expected {
+        // The first call gets a statement after it inside its block.
+        "holds more than that one call" => five.replacen(
+            "(argument, &raw mut output) }",
+            "(argument, &raw mut output); argument.len() }",
+            1,
+        ),
+        // The first call gets an argument that is itself a call.
+        "nothing may be called, dereferenced or computed inside an `unsafe` block" => {
+            five.replacen("(argument,", "(argument.as_ptr(),", 1)
+        }
+        _ if probe.with_the_five => format!("{five}{}", probe.extra),
+        _ => probe.extra.to_owned(),
+    }
+}
+
 pub fn restrictions(workspace: &Workspace) -> Result<Check, String> {
     let mut check = Check::new("the restrictions reject each violation they are meant to reject");
     let scratch = workspace.root.join(SCRATCH);
@@ -254,9 +355,46 @@ pub fn restrictions(workspace: &Workspace) -> Result<Check, String> {
         check.problem("a crate could switch the `unsafe` restriction off for itself");
     }
 
+    // The one crate whose lint tables let a file allow `unsafe` for itself: only that file may.
+    let refused = refusals(&scratch, "probe-platform")?;
+    if !refused.contains(&(SECOND_FILE.to_owned(), UNSAFE_LINT.to_owned())) {
+        check.problem(format!(
+            "`unsafe` code in a second file of the crate of {UNSAFE_FILE} was not rejected by the compiler"
+        ));
+    }
+    if refused.iter().any(|(file, _)| file == PERMITTED_FILE) {
+        check.problem(
+            "the file that allows `unsafe` for itself was rejected: the probe no longer shows what the crate does",
+        );
+    }
+
+    // The rule on what the one file contains, given a file that breaks it in each way.
+    let five = the_five_calls();
+    if !sources::unsafe_code_problems([(UNSAFE_FILE, five.as_str())]).is_empty() {
+        check.problem("the rule on the one file with `unsafe` code rejects the form it is meant to accept");
+    }
+    for probe in CONTENT_PROBES {
+        let text = content_of(probe);
+        let mut files = vec![(probe.path, text.as_str())];
+        if probe.path != UNSAFE_FILE {
+            files.push((UNSAFE_FILE, five.as_str()));
+        }
+        let problems = sources::unsafe_code_problems(files);
+        if !problems.iter().any(|problem| problem.contains(probe.expected)) {
+            check.problem(format!(
+                "{} was not rejected by the rule on `unsafe` code (it said: {problems:?})",
+                probe.what
+            ));
+        }
+    }
+
     check.note(format!(
         "{} violations rejected, and an attempt to re-allow `unsafe` inside a crate refused",
         PROBES.len() + NETWORK_PROBES.len()
+    ));
+    check.note(format!(
+        "`unsafe` in one file: a second file refused by the compiler, and {} breaches of the form of that file refused by the rule",
+        CONTENT_PROBES.len()
     ));
     Ok(check)
 }
@@ -272,7 +410,13 @@ fn write_scratch_workspace(workspace: &Workspace, scratch: &Path) -> Result<(), 
     let lint_sources = scratch.join("lints").join("src");
     let override_sources = scratch.join("override").join("src");
     let network_sources = scratch.join("network").join("src");
-    for folder in [&lint_sources, &override_sources, &network_sources] {
+    let platform_sources = scratch.join("platform").join("src");
+    for folder in [
+        &lint_sources,
+        &override_sources,
+        &network_sources,
+        &platform_sources,
+    ] {
         std::fs::create_dir_all(folder)
             .map_err(|error| format!("could not create {}: {error}", folder.display()))?;
     }
@@ -281,7 +425,7 @@ fn write_scratch_workspace(workspace: &Workspace, scratch: &Path) -> Result<(), 
     write(
         &scratch.join("Cargo.toml"),
         &format!(
-            "[workspace]\nresolver = \"3\"\nmembers = [\"lints\", \"override\", \"network\"]\n\n{lints}"
+            "[workspace]\nresolver = \"3\"\nmembers = [\"lints\", \"override\", \"network\", \"platform\"]\n\n{lints}"
         ),
     )?;
     // The same locked versions as the repository, so that nothing has to be resolved or fetched.
@@ -328,7 +472,46 @@ fn write_scratch_workspace(workspace: &Workspace, scratch: &Path) -> Result<(), 
         &scratch.join("override").join("Cargo.toml"),
         &package_manifest("probe-override"),
     )?;
-    write(&override_sources.join("lib.rs"), OVERRIDE_SOURCE)
+    write(&override_sources.join("lib.rs"), OVERRIDE_SOURCE)?;
+
+    // The lint tables of the one crate that has its own, copied verbatim from its manifest.
+    let own_lints = own_lints(&read(&repository.join(UNSAFE_CRATE_MANIFEST))?);
+    if !own_lints.contains(UNSAFE_LINT) {
+        return Err(format!(
+            "the lint tables of {UNSAFE_CRATE_MANIFEST} could not be read"
+        ));
+    }
+    write(
+        &scratch.join("platform").join("Cargo.toml"),
+        &format!(
+            "[package]\nname = \"probe-platform\"\nversion = \"0.0.0\"\nedition = \"2024\"\npublish = false\n\n{own_lints}"
+        ),
+    )?;
+    write(
+        &platform_sources.join("lib.rs"),
+        &format!("pub mod {PERMITTED_FILE};\npub mod {SECOND_FILE};\n"),
+    )?;
+    write(
+        &platform_sources.join(format!("{PERMITTED_FILE}.rs")),
+        &format!("#![allow(unsafe_code)]\n\n{UNSAFE_BODY}"),
+    )?;
+    write(&platform_sources.join(format!("{SECOND_FILE}.rs")), UNSAFE_BODY)
+}
+
+/// The `[lints.*]` tables of a crate's manifest, as written.
+fn own_lints(manifest: &str) -> String {
+    let mut tables = String::new();
+    let mut inside = false;
+    for line in manifest.lines() {
+        if line.trim_start().starts_with('[') {
+            inside = line.trim_start().starts_with("[lints");
+        }
+        if inside {
+            tables.push_str(line);
+            tables.push('\n');
+        }
+    }
+    tables
 }
 
 /// The version of a third-party crate that the repository's lockfile holds. The probes are built
@@ -443,6 +626,40 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copies_the_lint_tables_a_crate_has_of_its_own() {
+        let manifest = "[package]\nname = \"x\"\n\n[lints.rust]\nunsafe_code = \"deny\"\n\n[lints.clippy]\ntodo = \"deny\"\n\n[features]\na = []\n";
+        assert_eq!(
+            own_lints(manifest),
+            "[lints.rust]\nunsafe_code = \"deny\"\n\n[lints.clippy]\ntodo = \"deny\"\n\n"
+        );
+        assert_eq!(
+            own_lints("[lints]\nworkspace = true\n"),
+            "[lints]\nworkspace = true\n"
+        );
+    }
+
+    #[test]
+    fn the_form_the_rule_accepts_and_each_way_of_breaking_it() {
+        let five = the_five_calls();
+        assert!(sources::unsafe_code_problems([(UNSAFE_FILE, five.as_str())]).is_empty());
+
+        for probe in CONTENT_PROBES {
+            let text = content_of(probe);
+            assert_ne!(text, five, "{}: the probe changes nothing", probe.what);
+            let mut files = vec![(probe.path, text.as_str())];
+            if probe.path != UNSAFE_FILE {
+                files.push((UNSAFE_FILE, five.as_str()));
+            }
+            let problems = sources::unsafe_code_problems(files);
+            assert!(
+                problems.iter().any(|problem| problem.contains(probe.expected)),
+                "{}: {problems:?}",
+                probe.what
+            );
+        }
+    }
 
     #[test]
     fn copies_only_the_lint_tables() {

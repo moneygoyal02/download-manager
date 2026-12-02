@@ -1,0 +1,49 @@
+The rule that `unsafe` code is in one file, tried against the real repository on 2026-12-02.
+Each time one deliberate violation was written into a file, the checks were run, and the file was restored.
+
+An `unsafe` block added to crates/platform-services/src/files.rs:
+  cargo check -p platform-services: exit code 101
+    error: usage of an `unsafe` block
+    196 |     unsafe { *pointer }
+    = note: requested on the command line with `-D unsafe-code`
+    error: could not compile `platform-services` (lib) due to 1 previous error
+  cargo xtask check-architecture: exit code 1
+    FAIL  each library crate builds on its own
+    ! download-engine does not build on its own:
+    ! platform-services does not build on its own:
+    ! segment-manager does not build on its own:
+    ! service-host does not build on its own:
+    FAIL  `unsafe` code is in one file, which makes the five approved calls and no other
+    ! crates/platform-services/src/files.rs:196: `unsafe` code; only crates/platform-services/src/windows.rs may contain any
+    xtask: architecture check: 2 of 15 checks failed
+
+An `unsafe` block added to crates/storage/src/lib.rs:
+  cargo check -p storage: exit code 101
+    error: usage of an `unsafe` block
+    101 |     unsafe { *pointer }
+    = note: requested on the command line with `-F unsafe-code`
+    error: could not compile `storage` (lib) due to 1 previous error
+  cargo xtask check-architecture: exit code 1
+    FAIL  each library crate builds on its own
+    ! service-host does not build on its own:
+    ! storage does not build on its own:
+    FAIL  `unsafe` code is in one file, which makes the five approved calls and no other
+    ! crates/storage/src/lib.rs:101: `unsafe` code; only crates/platform-services/src/windows.rs may contain any
+    xtask: architecture check: 2 of 15 checks failed
+
+A second place that makes one of the five calls, added to crates/platform-services/src/windows.rs:
+  cargo check -p platform-services: exit code 0 (the compiler accepts it: the file may contain `unsafe`. The rule must not.)
+  cargo xtask check-architecture: exit code 1
+    FAIL  `unsafe` code is in one file, which makes the five approved calls and no other
+    ! crates/platform-services/src/windows.rs: GlobalMemoryStatusEx is called in 2 places; each call is made in one place, behind one safe function
+    xtask: architecture check: 1 of 15 checks failed
+
+A sixth call, to a function that the enabled features of windows-sys already declare, added to crates/platform-services/src/windows.rs:
+  cargo check -p platform-services: exit code 0 (the compiler accepts it: the file may contain `unsafe`. The rule must not.)
+  cargo xtask check-architecture: exit code 1
+    FAIL  `unsafe` code is in one file, which makes the five approved calls and no other
+    ! crates/platform-services/src/windows.rs:222: an `unsafe` block that begins with `windows_sys::Win32::System::Threading::G`; it must consist of one of the approved calls: GetVolumeInformationByHandleW, DeviceIoControl, GetDiskFreeSpaceExW, GetProcessTimes, GlobalMemoryStatusEx
+    xtask: architecture check: 1 of 15 checks failed
+
+With every file restored: cargo xtask check-architecture exits with 0.
+  architecture check: passed (15 checks)

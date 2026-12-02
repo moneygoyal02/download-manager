@@ -10,8 +10,36 @@ publish.workspace = true
 directories = { workspace = true }
 thiserror = { workspace = true }
 
+# Five calls to Windows that have no safe form in Rust's standard library (docs/roadmap.md, D26):
+# what a volume can do, marking a file sparse, free space, the processor time of this process and
+# the memory of the system. They are made in src/windows.rs and nowhere else. A sixth call, or a
+# feature beyond these, needs a new decision of the owner.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }
+
 [dev-dependencies]
 test-support = { workspace = true }
 
-[lints]
-workspace = true
+# This crate does not take its lints from the workspace, and it is the only one that does not. The
+# tables below are the workspace's with one difference: `unsafe` code is denied here, not
+# forbidden, so that src/windows.rs can allow it for itself. Every other file of the crate is still
+# refused by the compiler. `cargo xtask check-architecture` compares these tables with the
+# workspace's line by line, and fails if any file but that one allows or contains `unsafe`.
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "deny"
+disallowed_methods = "deny"
+disallowed_types = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
