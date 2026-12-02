@@ -320,6 +320,99 @@ async fn waiting_for_a_permit_is_not_counted_against_the_server() {
     assert_eq!(server.peak_connections(), 1);
 }
 
+#[tokio::test]
+async fn a_permit_that_rests_on_a_line_is_the_one_its_next_connection_uses() {
+    let manager = one_connection_in_all();
+    let content = Content::new(406, 100 * KIB);
+    let server = {
+        let file = FileResource::new(content);
+        TestServer::start(move |request| file.respond(request))
+    };
+    let other = {
+        let file = FileResource::new(content);
+        TestServer::start(move |request| file.respond(request))
+    };
+    let session = Session::new(config(&manager)).unwrap();
+    let address = url(&server.url("/file"));
+    let elsewhere = url(&other.url("/file"));
+
+    // The one permit there is, taken before the connection: it counts from that moment.
+    let line = session.line();
+    assert!(!line.holds_a_permit());
+    line.hold(
+        session
+            .slot()
+            .try_acquire(&address.origin(), Instant::now())
+            .unwrap(),
+    );
+    assert!(line.holds_a_permit() && !line.has_connection());
+    assert_eq!(manager.open(), 1);
+    assert_eq!(server.connections(), 0);
+
+    // The line opens its connection with it and asks for no other: with one connection in all,
+    // a line that asked would wait for the permit it holds itself.
+    let response = tokio::time::timeout(
+        Duration::from_secs(5),
+        line.send(&span(&address, 0, 10 * KIB), Hop::First),
+    )
+    .await
+    .expect("the line waited for a permit although one rested on it")
+    .unwrap();
+    assert!(!line.holds_a_permit());
+    assert_eq!(manager.open(), 1);
+    let mut body = response.into_body();
+    assert!(read_all(&mut body).await.unwrap() == content.bytes(0..10 * KIB));
+    assert!(body.ends_here().await);
+    assert!(line.has_connection());
+    assert_eq!((manager.open(), server.connections()), (1, 1));
+
+    // A permit that is not used is given back when the line is closed, and when it is dropped.
+    line.close();
+    assert_eq!(manager.open(), 0);
+    line.hold(
+        session
+            .slot()
+            .try_acquire(&address.origin(), Instant::now())
+            .unwrap(),
+    );
+    assert_eq!(manager.open(), 1);
+    line.close();
+    assert!(!line.holds_a_permit());
+    assert_eq!(manager.open(), 0);
+    line.hold(
+        session
+            .slot()
+            .try_acquire(&address.origin(), Instant::now())
+            .unwrap(),
+    );
+    drop(line);
+    assert_eq!(manager.open(), 0);
+
+    // A permit for one origin is not used for a connection to another. It is given back, and
+    // the connection gets a permit of its own: with one connection in all, that can only be
+    // had if the first one came back.
+    let line = session.line();
+    line.hold(
+        session
+            .slot()
+            .try_acquire(&address.origin(), Instant::now())
+            .unwrap(),
+    );
+    let response = tokio::time::timeout(
+        Duration::from_secs(5),
+        line.send(&span(&elsewhere, 0, 10 * KIB), Hop::First),
+    )
+    .await
+    .expect("the permit for another origin was kept, and none was left for this connection")
+    .unwrap();
+    assert!(!line.holds_a_permit());
+    assert_eq!(manager.open(), 1);
+    drop(response);
+    assert_eq!(manager.open(), 0);
+    assert_eq!((server.connections(), other.connections()), (1, 1));
+    assert_eq!(manager.host(&address.origin(), Instant::now()).open, 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn several_lines_of_one_download_stay_under_its_ceiling() {
     const LINES: u64 = 12;

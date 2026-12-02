@@ -10,13 +10,19 @@ use std::time::{Duration, Instant};
 
 use download_engine::testing::{Hooks, SinkWrapper};
 use download_engine::{
-    AttentionKind, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, OneConnection, Outcome,
-    PARTIAL_EXTENSION, TransferMode,
+    AttentionKind, DownloadRequest, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel,
+    OneConnection, Outcome, PARTIAL_EXTENSION, TransferMode,
 };
 use segment_manager::testing::Faulty;
-use test_support::{Beyond, Content, FileResource, Limits, Options, Reply, TestServer, Then};
+use test_support::{
+    Beyond, Content, FileResource, Leaf, Limits, Options, Ranges, Reply, TestAuthority, TestServer, Then,
+    TlsVersions,
+};
 
-use crate::common::{KIB, Lab, SPAN, assert_file_is, assert_private, eventually, ranges_of, spans_of};
+use crate::common::{
+    KIB, Lab, SPAN, assert_connections_are_accounted_for, assert_file_is, assert_private,
+    assert_private_among_others, eventually, ranges_of, spans_of,
+};
 
 /// A place for a download over `connections` connections. A part of a file is worth a
 /// connection of its own from one span on, so that files of a mebibyte or two have work for
@@ -406,6 +412,200 @@ async fn a_server_that_answers_a_fourth_connection_with_503_or_429_is_left_with_
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_server_that_refuses_a_fourth_connection_is_left_with_three() {
+    let content = Content::new(631, 8 * 1024 * KIB);
+    let file = FileResource::new(content);
+    // Beyond three connections this server does not listen: a fourth is refused by the system
+    // it runs on, and never reaches it. A connection that the system had taken in before the
+    // server stopped listening is reset when it does, which is how a full server looks to the
+    // connections that were a moment too early.
+    let limits = Limits::none()
+        .per_connection(512 * KIB)
+        .at_most(3, Beyond::Refused);
+    let server = TestServer::start_with(Options::new().limits(limits), move |request| {
+        file.respond(request)
+    });
+    let lab = several(6);
+    let engine = lab.engine();
+    let url = server.url("/refused.bin");
+
+    let finished = engine.start(lab.request(&url)).finished().await;
+
+    let Outcome::Completed(completed) = &finished.outcome else {
+        panic!("{:?}", finished.outcome);
+    };
+    assert_file_is(&completed.path, content);
+    // The server served its three, and nothing more ever reached it.
+    assert_eq!(server.peak_connections(), 3);
+    assert_eq!(server.connections(), 3);
+    // The download was given six connections, three more than the server takes. A connection
+    // that was refused was not tried again in the five seconds the download took. One that
+    // was reset had failed like any connection that breaks, was tried once more, and was
+    // refused then: two attempts at most for each of the three.
+    let attempts = finished.report.connections_opened;
+    assert!((4..=9).contains(&attempts), "{attempts}");
+    // A refusal while others work is no failure of the download, and costs no wait. A reset
+    // is retried after the ordinary wait: one retry at most for each of the three.
+    assert!(finished.report.retries <= 3, "{}", finished.report.retries);
+    assert!(lab.clock.waits().len() <= 3, "{:?}", lab.clock.waits());
+    assert_eq!(finished.report.one_connection, None);
+    // The host is held to the three it accepted, for this download and for the next.
+    let origin = network_manager::parse_url(&url).unwrap().url.origin();
+    let facts = engine.connections().host(&origin, Instant::now());
+    assert_eq!(facts.learned_ceiling, Some(3), "{facts:?}");
+    assert!(server.content_coverage(content.len()).is_exact());
+    assert_private(&finished.report, &[&server]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_that_closes_after_every_answer_is_followed_on_four_connections_at_a_time() {
+    let content = Content::new(638, 1_500_000);
+    let file = FileResource::new(content);
+    // Every answer ends its connection, so every span needs a new one: each of the four workers
+    // opens a connection beside the others again and again.
+    let server = TestServer::start_with(
+        Options::new().limits(Limits::none().per_connection(512 * KIB)),
+        move |request| file.respond(request).with_header("Connection", "close").closing(),
+    );
+    let lab = several(4);
+
+    let run = lab.fetch(&server.url("/one-span-each.bin")).await;
+
+    assert_file_is(&run.completed().path, content);
+    // Not a failure and not a retry: one connection for each span, and never more than four
+    // of them at the same moment, by the server's count and by the download's own.
+    assert_eq!(run.report.retries, 0);
+    assert_eq!(server.peak_connections(), 4);
+    assert_eq!(run.report.most_connections, 4);
+    let spans = server.requests().len() as u64;
+    assert!(spans >= content.len() / SPAN, "{spans}");
+    assert_eq!(server.connections(), spans);
+    // A permit was taken for every connection and for nothing else.
+    assert_eq!(run.report.connections_opened, spans);
+    let coverage = server.content_coverage(content.len());
+    assert!(coverage.is_exact(), "{coverage:?}");
+    assert_eq!(run.report.one_connection, None);
+    assert_private(&run.report, &[&server]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Files that cannot be divided, and connections with TLS
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_whose_size_is_not_known_stays_on_one_connection() {
+    // A server that honours ranges and never says how long the file is: there is nothing to
+    // divide, so the spans follow each other on one connection, as in Phase 4A.
+    let content = Content::new(632, 600_000);
+    let mut file = FileResource::new(content);
+    file.ranges = Ranges::HonouredWithoutTotal;
+    let server = TestServer::start_with(
+        Options::new().limits(Limits::none().per_connection(1024 * KIB)),
+        move |request| file.respond(request),
+    );
+    let lab = several(4);
+
+    let run = lab.fetch(&server.url("/no-total.bin")).await;
+
+    assert_file_is(&run.completed().path, content);
+    assert_eq!(run.report.mode, Some(TransferMode::Ranged));
+    assert_eq!(server.connections(), 1);
+    assert_eq!(run.report.most_connections, 1);
+    // Nothing decided that it must: a file without a size has no parts to hand out.
+    assert_eq!(run.report.one_connection, None);
+    assert_private(&run.report, &[&server]);
+
+    // A server that ignores ranges sends one stream, over one connection.
+    let content = Content::new(633, 600_000);
+    let mut file = FileResource::new(content);
+    file.ranges = Ranges::Ignored;
+    let server = TestServer::start_with(
+        Options::new().limits(Limits::none().per_connection(1024 * KIB)),
+        move |request| file.respond(request),
+    );
+    let lab = several(4);
+
+    let run = lab.fetch(&server.url("/one-stream.bin")).await;
+
+    assert_file_is(&run.completed().path, content);
+    assert_eq!(run.report.mode, Some(TransferMode::Sequential));
+    assert_eq!(server.connections(), 1);
+    assert_eq!(server.requests().len(), 1);
+    assert_eq!(run.report.most_connections, 1);
+    assert_eq!(run.report.one_connection, None);
+    assert_private(&run.report, &[&server]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_is_fetched_over_four_connections_with_tls_as_well() {
+    let authority = TestAuthority::new("Test Authority");
+    let identity = authority.issue(&Leaf::for_names(&["files.test"]));
+    for versions in [TlsVersions::Only12, TlsVersions::Only13] {
+        let content = Content::new(634, 1_500_000);
+        let file = FileResource::new(content);
+        let server = TestServer::start_with(
+            Options::new()
+                .tls(&identity.tls(versions))
+                .limits(Limits::none().per_connection(512 * KIB)),
+            move |request| file.respond(request),
+        );
+        let lab = several(4).trusting(&authority);
+
+        let run = lab
+            .fetch(&server.url_for_host("files.test", "/secure-in-parts.bin"))
+            .await;
+
+        let completed = run.completed();
+        assert_file_is(&completed.path, content);
+        assert_eq!(completed.integrity, IntegrityLevel::SizeVerified, "{versions:?}");
+        // Four connections, each with a handshake of its own that checked the certificate.
+        assert_eq!(server.peak_connections(), 4, "{versions:?}");
+        assert_eq!(server.connections(), 4, "{versions:?}");
+        assert_eq!(server.failed_handshakes(), 0, "{versions:?}");
+        assert_eq!(
+            (run.report.most_connections, run.report.connections_opened),
+            (4, 4),
+            "{versions:?}"
+        );
+        let coverage = server.content_coverage(content.len());
+        assert!(coverage.is_exact(), "{versions:?}: {coverage:?}");
+        assert_eq!((run.report.retries, run.report.generation), (0, 0));
+        let trust = run.report.trust.as_ref().unwrap();
+        assert_eq!(trust.added_by_test, 1);
+        assert_private(&run.report, &[&server]);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_certificate_that_cannot_be_trusted_is_refused_before_a_second_connection_exists() {
+    // The first connection of a download is the one that meets the certificate. A download
+    // that may have four never opens a second to a host it does not trust.
+    let content = Content::new(635, 1_000_000);
+    let trusted = TestAuthority::new("An authority the engine is told to trust");
+    let stranger = TestAuthority::new("An authority nobody told the engine about");
+    let identity = stranger.issue(&Leaf::for_names(&["files.test"]));
+    let file = FileResource::new(content);
+    let server = TestServer::start_with(
+        Options::new()
+            .tls(&identity.tls(TlsVersions::Both))
+            .limits(Limits::none().per_connection(512 * KIB)),
+        move |request| file.respond(request),
+    );
+    let lab = several(4).trusting(&trusted);
+
+    let run = lab
+        .fetch(&server.url_for_host("files.test", "/untrusted-host.bin"))
+        .await;
+
+    assert_eq!(run.failure().code, ErrorCode::TlsError);
+    assert!(eventually(|| server.failed_handshakes() == 1).await);
+    assert_eq!(server.connections(), 1);
+    assert!(server.requests().is_empty());
+    assert_eq!(run.report.bytes, 0);
+    assert!(lab.files().is_empty(), "{:?}", lab.files());
+}
+
 // ---------------------------------------------------------------------------------------------
 // Ranges that cannot be trusted
 // ---------------------------------------------------------------------------------------------
@@ -455,6 +655,7 @@ async fn a_host_that_answers_further_connections_wrongly_is_left_with_the_one_th
         let url = server.url("/untrusted.bin");
 
         let finished = engine.start(lab.request(&url)).finished().await;
+        let first_report = finished.report.clone();
 
         let Outcome::Completed(completed) = &finished.outcome else {
             panic!("{wrong:?}: {:?}", finished.outcome);
@@ -500,7 +701,9 @@ async fn a_host_that_answers_further_connections_wrongly_is_left_with_the_one_th
             Some(OneConnection::RangesNotTrusted),
             "{wrong:?}"
         );
-        assert_private(&finished.report, &[&server]);
+        // Both downloads used the one server: its count of connections is theirs together.
+        assert_private_among_others(&finished.report, &[&server]);
+        assert_connections_are_accounted_for(&[&first_report, &finished.report], &[&server]);
     }
 }
 
@@ -803,4 +1006,147 @@ async fn a_volume_too_full_for_the_file_stops_the_download_before_a_second_conne
     lab.config.space_reserve = u64::MAX / 2;
     let run = lab.fetch(&server.url("/no-room.bin")).await;
     assert_file_is(&run.completed().path, content);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The partial file on a real volume
+// ---------------------------------------------------------------------------------------------
+
+/// A folder for one test on a volume that is named from outside, removed with what is in it
+/// when the test ends, whichever way it ends.
+struct FolderOnAVolume(std::path::PathBuf);
+
+impl FolderOnAVolume {
+    /// A new folder inside the folder that `DLM_SECOND_VOLUME` names.
+    fn on_the_second_volume(name: &str) -> Self {
+        let root = std::env::var_os("DLM_SECOND_VOLUME")
+            .map(std::path::PathBuf::from)
+            .expect(
+                "DLM_SECOND_VOLUME names a folder on the volume to test, for example D:\\dlm-test-scratch",
+            );
+        assert!(root.is_dir(), "{} is not a folder", root.display());
+        let folder = root.join(format!("{name}-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        Self(folder)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for FolderOnAVolume {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The partial file in `folder`, if there is one.
+fn partial_file_in(folder: &std::path::Path) -> Option<std::path::PathBuf> {
+    crate::common::names_in(folder)
+        .into_iter()
+        .find(|name| name.ends_with(PARTIAL_EXTENSION))
+        .map(|name| folder.join(name))
+}
+
+/// A download of a large file into `folder` over four connections, stopped when a little of it
+/// has arrived. From the moment a second connection writes, the partial file has the length of
+/// the whole file; on a volume that holds sparse files it takes room only for what arrived.
+async fn the_partial_file_takes_no_room_for_what_has_not_arrived(folder: &std::path::Path) {
+    const MIB: u64 = 1024 * KIB;
+    // Content is generated as it is sent, so a server can offer 768 MiB and send three of them.
+    let content = Content::new(636, 768 * MIB);
+    let server = steady_server(content, 256 * KIB);
+    let lab = several(4);
+    let free_before = platform_services::free_space(folder).unwrap();
+
+    let download = lab
+        .engine()
+        .start(DownloadRequest::new(server.url("/large.bin"), folder));
+    let mut progress = download.watch_progress();
+    while progress.borrow_and_update().bytes < 2 * MIB {
+        progress.changed().await.unwrap();
+    }
+    assert_eq!(server.open_connections(), 4);
+
+    let partial = partial_file_in(folder).unwrap();
+    assert_eq!(std::fs::metadata(&partial).unwrap().len(), content.len());
+    let facts = platform_services::volume_facts(&std::fs::File::open(&partial).unwrap()).unwrap();
+    println!(
+        "the volume of {}: {:?}, sparse files {:?}",
+        folder.display(),
+        facts.file_system,
+        facts.sparse_files
+    );
+    // Where the system says how much room a volume has, the volume has not lost the length of
+    // the file. Other programs write to it as well, so the bound is half of that length and not
+    // the few mebibytes that arrived.
+    if let (Some(before), Some(during)) = (free_before, platform_services::free_space(folder).unwrap()) {
+        let taken = before.saturating_sub(during);
+        println!(
+            "  the volume lost {taken} bytes while a file of {} bytes held {} of them",
+            content.len(),
+            progress.borrow().bytes
+        );
+        assert!(
+            taken < content.len() / 2,
+            "a file of {} bytes with a few mebibytes in it took {taken} bytes of the volume",
+            content.len()
+        );
+    }
+
+    download.stop();
+    let finished = download.finished().await;
+    assert_eq!(finished.outcome, Outcome::Stopped);
+    assert_eq!(finished.report.one_connection, None);
+    assert_eq!(finished.report.most_connections, 4);
+    assert_eq!(finished.report.partial_path.as_deref(), Some(partial.as_path()));
+    assert!(eventually(|| server.open_connections() == 0).await);
+    assert_private(&finished.report, &[&server]);
+}
+
+/// A download into `folder` over four connections, to its end: the finished file has every byte.
+async fn a_file_written_in_four_places_is_whole(folder: &std::path::Path) {
+    let content = Content::new(637, 24 * 1024 * KIB);
+    let server = steady_server(content, 16 * 1024 * KIB);
+    let lab = several(4);
+
+    let finished = lab
+        .engine()
+        .start(DownloadRequest::new(server.url("/whole.bin"), folder))
+        .finished()
+        .await;
+
+    let Outcome::Completed(completed) = &finished.outcome else {
+        panic!("{:?}", finished.outcome);
+    };
+    assert_eq!(completed.path, folder.join("whole.bin"));
+    assert_file_is(&completed.path, content);
+    assert_eq!(finished.report.one_connection, None);
+    assert_eq!(server.peak_connections(), 4);
+    assert!(server.content_coverage(content.len()).is_exact());
+    assert_eq!(crate::common::names_in(folder), ["whole.bin"]);
+    assert_private(&finished.report, &[&server]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_the_volume_of_the_tests_the_partial_file_takes_no_room_for_what_has_not_arrived() {
+    let lab = Lab::new();
+    the_partial_file_takes_no_room_for_what_has_not_arrived(lab.path()).await;
+}
+
+/// Run by hand, with a folder on another volume named in `DLM_SECOND_VOLUME`
+/// (docs/roadmap.md, decision D27). It writes 24 MiB there and removes what it wrote.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a folder on a second volume, named in DLM_SECOND_VOLUME"]
+async fn on_a_second_volume_the_partial_file_takes_no_room_for_what_has_not_arrived() {
+    let folder = FolderOnAVolume::on_the_second_volume("sparse");
+    the_partial_file_takes_no_room_for_what_has_not_arrived(folder.path()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs a folder on a second volume, named in DLM_SECOND_VOLUME"]
+async fn on_a_second_volume_a_file_written_in_four_places_is_whole() {
+    let folder = FolderOnAVolume::on_the_second_volume("whole");
+    a_file_written_in_four_places_is_whole(folder.path()).await;
 }

@@ -310,6 +310,65 @@ async fn a_server_that_turns_a_fourth_connection_away_is_backed_off_from_at_once
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_server_that_resets_connections_beyond_three_never_serves_a_fourth() {
+    let content = Content::new(709, 4 * 1024 * KIB);
+    // Beyond three connections this server accepts a connection and resets it at once.
+    let limits = Limits::none().per_connection(256 * KIB).at_most(3, Beyond::Reset);
+    let server = limited_server(content, limits);
+    let lab = adaptive(Mode::Balanced);
+
+    let watched = watch(&lab, lab.request(&server.url("/reset-beyond.bin"))).await;
+
+    let Outcome::Completed(completed) = &watched.finished.outcome else {
+        panic!("{:?}", watched.finished.outcome);
+    };
+    assert_file_is(&completed.path, content);
+    let changes = &watched.changes;
+    // Two, then four, of which the fourth breaks as often as it is tried: that is an error,
+    // and the answer to errors is half as many connections, at once.
+    assert_eq!(watched.targets()[..2], [2, 4], "{changes:?}");
+    let pushed_back = changes
+        .iter()
+        .position(|(_, _, why)| why.contains("connections broke"))
+        .unwrap_or_else(|| panic!("no change was made for errors: {changes:?}"));
+    assert_eq!(pushed_back, 2, "{changes:?}");
+    assert!(changes[pushed_back].1 <= 2, "{changes:?}");
+    // Nothing is added again until the cool-down is over.
+    if let Some(next_try) = changes.get(pushed_back + 1) {
+        assert!(
+            next_try.0 - changes[pushed_back].0 >= Duration::from_millis(1400),
+            "{changes:?}"
+        );
+    }
+    // The server never served more than the three it accepts, and what it reset carried
+    // nothing: every byte of the file was asked for once.
+    let served: Vec<_> = server
+        .connection_log()
+        .into_iter()
+        .filter(|connection| !connection.turned_away)
+        .collect();
+    let most_at_once = served
+        .iter()
+        .map(|one| {
+            served
+                .iter()
+                .filter(|other| {
+                    other.opened <= one.opened && other.closed.is_none_or(|closed| closed > one.opened)
+                })
+                .count()
+        })
+        .max()
+        .unwrap_or(0);
+    assert!((2..=3).contains(&most_at_once), "{most_at_once}");
+    assert!(server.turned_away() >= 1);
+    assert!(server.content_coverage(content.len()).is_exact());
+    // The resets were failures of single connections. The download itself never stopped,
+    // never started over, and the file is whole.
+    assert_eq!(watched.finished.report.generation, 0);
+    assert_private(&watched.finished.report, &[&server]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_busy_processor_or_scarce_memory_forbids_a_further_connection() {
     // The same server as in the first test of this file, which takes a download to eight
     // connections. Here one of the two readings of the system always speaks against it: a

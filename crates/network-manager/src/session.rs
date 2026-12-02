@@ -13,6 +13,11 @@
 //! No connection is opened without a permit of the engine's connection manager, and the permit
 //! is held for exactly as long as the connection exists (`manager.rs`). There is no pool, and
 //! nothing is ever open that a line did not open for a request.
+//!
+//! A line asks for the permit itself when it needs a connection, and waits for it. A download
+//! that already has connections does not let a further one wait: it takes the permit first,
+//! without waiting, and puts it on the line ([`Line::hold`]), so that a line which is to open a
+//! further connection always can.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -28,7 +33,7 @@ use crate::connection::{Connection, Dialer};
 use crate::error::{NetworkError, Phase, transport_error};
 use crate::gate::{ExpectedHosts, Gate, refusal_error};
 use crate::log::{ConnectionLog, ConnectionRecord};
-use crate::manager::{Ceilings, ConnectionCount, ConnectionManager, DownloadSlot};
+use crate::manager::{Ceilings, ConnectionCount, ConnectionManager, DownloadSlot, Permit};
 use crate::request::Request;
 use crate::resolver::{Resolver, SystemResolver};
 use crate::response::Response;
@@ -86,15 +91,29 @@ impl SessionConfig {
     }
 }
 
-/// Where a connection rests between two requests. It holds one connection at most.
+/// Where a connection rests between two requests. It holds one connection at most, or the
+/// permit for the connection that is to be opened next.
 #[derive(Debug, Default)]
 pub(crate) struct Rest {
     connection: Mutex<Option<Connection>>,
+    /// A permit that was taken for this line before its connection is opened.
+    permit: Mutex<Option<Permit>>,
 }
 
 impl Rest {
     fn slot(&self) -> std::sync::MutexGuard<'_, Option<Connection>> {
         self.connection.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn permit(&self) -> std::sync::MutexGuard<'_, Option<Permit>> {
+        self.permit.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The permit that rests here, if it is one for a connection to `origin`. A permit for
+    /// another origin is given back: it cannot be used for this connection.
+    fn take_permit_for(&self, origin: &Origin) -> Option<Permit> {
+        let resting = self.permit().take();
+        resting.filter(|permit| permit.origin() == origin)
     }
 
     /// Takes a connection whose answer was read to its end. If the server has closed it, or is
@@ -116,14 +135,21 @@ impl Rest {
             .then_some(connection)
     }
 
-    /// Closes the connection that rests here, if one does.
+    /// Closes the connection that rests here, if one does, and gives back a permit that was
+    /// not used.
     fn clear(&self) {
         let resting = self.slot().take();
         drop(resting);
+        let unused = self.permit().take();
+        drop(unused);
     }
 
     fn is_occupied(&self) -> bool {
         self.slot().is_some()
+    }
+
+    fn holds_a_permit(&self) -> bool {
+        self.permit().is_some()
     }
 }
 
@@ -223,11 +249,15 @@ impl Line {
         let mut resting = self.rest.take_for(&origin, shared.idle_timeout);
         loop {
             let resting_now = resting.take();
-            // A new connection needs a permit. Waiting for one is waiting for other downloads and
-            // not for the server, so it is no part of the time the server is given to answer.
+            // A new connection needs a permit: the one that was put on this line for it, or one
+            // that is asked for now. Waiting for one is waiting for other downloads and not for
+            // the server, so it is no part of the time the server is given to answer.
             let permit = match &resting_now {
                 Some(_) => None,
-                None => Some(shared.slot.acquire(&origin).await),
+                None => match self.rest.take_permit_for(&origin) {
+                    Some(permit) => Some(permit),
+                    None => Some(shared.slot.acquire(&origin).await),
+                },
             };
             let started = Instant::now();
             let attempt = async {
@@ -272,9 +302,10 @@ impl Line {
         }
     }
 
-    /// Closes the connection that rests on this line, if one does, and gives its permit back. A
-    /// line that is about to wait, or whose work is done, does this: nothing stays open that
-    /// nobody uses.
+    /// Closes the connection that rests on this line, if one does, and gives its permit back,
+    /// as it does a permit that rests here unused. A line that is about to wait, or whose work
+    /// is done, does this: nothing stays open that nobody uses, and no permit is kept that
+    /// nobody needs.
     pub fn close(&self) {
         self.rest.clear();
     }
@@ -282,6 +313,20 @@ impl Line {
     /// Whether a connection rests on this line, ready for the next request.
     pub fn has_connection(&self) -> bool {
         self.rest.is_occupied()
+    }
+
+    /// Puts a permit on this line for the connection it opens next. The line then does not ask
+    /// for one, and so does not wait for one. The permit counts as a connection of its download
+    /// from the moment it was taken; it is given back if the line is closed or dropped without
+    /// having used it, or if its next connection goes to another origin than the permit's. A
+    /// permit that rested here before is given back.
+    pub fn hold(&self, permit: Permit) {
+        *self.rest.permit() = Some(permit);
+    }
+
+    /// Whether a permit rests on this line that no connection has used yet.
+    pub fn holds_a_permit(&self) -> bool {
+        self.rest.holds_a_permit()
     }
 
     /// The class of an address under the rules of this line's session.

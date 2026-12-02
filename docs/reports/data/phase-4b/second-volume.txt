@@ -1,0 +1,28 @@
+The partial file on a second volume (docs/phase-4b-plan.md, section 7.2, 'Sparse on NTFS'; decision D27).
+
+Run by hand on 2026-12-02, on the development machine (Windows 11). Drive D: is a fixed NTFS volume of
+19.5 GiB with 8.64 GiB free. The folder D:\dlm-test-scratch was created for the run and removed after
+it; it was empty when it was removed. The two tests are ignored in an ordinary run of the tests and
+need the folder to be named in DLM_SECOND_VOLUME.
+
+What they show: a download over four connections writes its partial file with the length of the
+whole file, and the volume loses room only for what has arrived; and a file written in four places
+has the SHA-256 of the content the server generated.
+
+The same first test runs in every run of the tests on the volume of the build folder (drive C:, NTFS):
+there a file of 805,306,368 bytes that held 2,144,330 of them took 10,711,040 bytes of the volume,
+with every other program writing to the same volume.
+
+Not run: any volume that is not NTFS. No USB stick was offered (D27), so exFAT and FAT32 are tested
+with injected faults only.
+
+$ engine tests --ignored --exact segmented::on_a_second_volume_the_partial_file_takes_no_room_for_what_has_not_arrived   (DLM_SECOND_VOLUME=D:\dlm-test-scratch)
+    running 1 test
+    the volume of D:\dlm-test-scratch\sparse-30192: Some("NTFS"), sparse files Supported
+      the volume lost 2424832 bytes while a file of 805306368 bytes held 2144330 of them
+    test segmented::on_a_second_volume_the_partial_file_takes_no_room_for_what_has_not_arrived ... ok
+    test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 191 filtered out; finished in 2.09s
+$ engine tests --ignored --exact segmented::on_a_second_volume_a_file_written_in_four_places_is_whole   (DLM_SECOND_VOLUME=D:\dlm-test-scratch)
+    running 1 test
+    test segmented::on_a_second_volume_a_file_written_in_four_places_is_whole ... ok
+    test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 191 filtered out; finished in 1.64s

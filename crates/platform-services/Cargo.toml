@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 directories = { workspace = true }
+# Reads the one file in which Dropbox names the folders it synchronises (src/cloud.rs).
+serde_json = { workspace = true }
 thiserror = { workspace = true }
 
 # Five calls to Windows that have no safe form in Rust's standard library (docs/roadmap.md, D26):

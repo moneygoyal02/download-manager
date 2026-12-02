@@ -82,13 +82,19 @@ function Wait-ForQuickTable {
 }
 
 # The mebibytes a download fetches in a number of seconds at one mebibyte per second and
-# connection, when it gains a connection every three seconds, the epoch of the Balanced mode,
-# until it has as many as it may.
+# connection, when it grows as the controller of the Balanced mode lets it: one connection for
+# the first epoch of three seconds, and from then on more of them every other epoch, two, four,
+# and then two more each time, until it has as many as it may.
 function Get-MebibytesFetched {
     param([int]$InSeconds, [int]$Connections)
     $total = 0
     for ($second = 0; $second -lt $InSeconds; $second++) {
-        $total += [Math]::Min($Connections, 1 + [Math]::Floor($second / 3))
+        $additions = [int][Math]::Floor(($second + 3) / 6)
+        $wanted = 4 + 2 * ($additions - 2)
+        if ($additions -le 2) {
+            $wanted = [int][Math]::Pow(2, $additions)
+        }
+        $total += [Math]::Min($Connections, $wanted)
     }
     return $total
 }

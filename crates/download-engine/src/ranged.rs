@@ -17,6 +17,11 @@
 //! - What concerns the whole download ends every worker: a file that changed, a disk that is
 //!   full, the user's stop. A worker is never cut off: it is told, and it hands the bytes it
 //!   holds to the writer before it goes.
+//! - No further connection waits for its permit. The coordinator takes the permit before it
+//!   starts the worker, and a worker that has lost its connection takes one without waiting or
+//!   ends: a worker that waited would sit on the span it has asked for. And when the download
+//!   has more connections than it may have, a permit that nobody has used is given back before
+//!   a connection that works is closed.
 
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -25,7 +30,7 @@ use std::time::{Duration, Instant};
 use ipc_protocol::{AttentionKind, ErrorCode, IdentityStrength, IntegrityLevel};
 use network_manager::headers::{ContentCoding, ContentRange, EntityTag, Validators};
 use network_manager::{
-    Accepted, ByteRange, CheckedUrl, Expectation, Hop, Line, NetworkError, Origin, Request, Response,
+    Accepted, ByteRange, CheckedUrl, Expectation, Hop, Line, NetworkError, Origin, Permit, Request, Response,
     ResponseHead, Violation, check_partial, compare_validators, fetch_on, status_error,
 };
 use segment_manager::{PoolShare, SegmentId, SegmentMap, Span, WorkerId, Writer, next_span};
@@ -172,6 +177,11 @@ pub(crate) struct Transfer {
     retries: AtomicU32,
     /// The workers that have not ended.
     live: AtomicUsize,
+    /// Permits that rest on the lines of workers which have not opened their connection yet.
+    spare: AtomicUsize,
+    /// Held while one worker finds out whether it is one too many, so that of several that ask
+    /// at once only as many go as are too many.
+    shedding: Mutex<()>,
     /// How many connections the download should have.
     target: AtomicUsize,
     user_stop: watch::Receiver<bool>,
@@ -259,6 +269,8 @@ impl Transfer {
             walk: tokio::sync::Mutex::new(()),
             retries: AtomicU32::new(0),
             live: AtomicUsize::new(0),
+            spare: AtomicUsize::new(0),
+            shedding: Mutex::new(()),
             target: AtomicUsize::new(parts.target.max(1)),
             user_stop: parts.user_stop,
             wind_down,
@@ -360,6 +372,16 @@ impl Transfer {
         }
     }
 
+    /// Takes back the work that [`Transfer::work_for`] gave to a worker which was then not
+    /// started. Nobody had asked for any of it, so it is whoever needs work next who gets it.
+    pub(crate) fn takes_back(&self, worker: WorkerId, segment: SegmentId) {
+        if let Ledger::Map(map) = &mut *self.ledger() {
+            // A map that began anew meanwhile knows neither the worker nor the segment.
+            let _ = map.release(segment, worker);
+            map.coalesce();
+        }
+    }
+
     /// Goes on over one connection, in order: everything but what has arrived without a gap
     /// from the start of the file is given up. Returns how many bytes are kept. To be called
     /// when no worker runs.
@@ -422,12 +444,15 @@ impl Transfer {
     }
 
     /// Starts a worker. The first one takes the answer to the probe; every other one gets a line
-    /// of its own and the segment that [`Transfer::work_for`] gave it.
+    /// of its own and the segment that [`Transfer::work_for`] gave it. `permit` is the permit
+    /// for the connection of a worker that begins beside others: it rests on the worker's line
+    /// until the worker opens its connection.
     pub(crate) fn worker(
         self: &Arc<Self>,
         id: WorkerId,
         segment: Option<SegmentId>,
         failures_in_a_row: u32,
+        permit: Option<Permit>,
     ) -> Worker {
         self.live.fetch_add(1, Ordering::AcqRel);
         let wire = if id == FIRST_WORKER {
@@ -435,6 +460,11 @@ impl Transfer {
         } else {
             Wire::Further(self.net.session.line())
         };
+        let spare_permit = permit.is_some();
+        if let Some(permit) = permit {
+            wire.line().hold(permit);
+            self.spare.fetch_add(1, Ordering::AcqRel);
+        }
         Worker {
             id,
             wire,
@@ -445,7 +475,7 @@ impl Transfer {
             progressed: false,
             range_faults: 0,
             proven: false,
-            counted: true,
+            spare_permit,
             transfer: Arc::clone(self),
         }
     }
@@ -485,22 +515,44 @@ impl Transfer {
         self.target().min(entitled).max(1)
     }
 
-    /// Whether a worker that has finished a span should end because the download has more
-    /// connections than it may have. Of several that ask at once, only as many are told to go
-    /// as are too many; whoever is told is no longer counted.
-    fn gives_one_up(&self) -> bool {
-        let allowed = self.allowed();
-        let mut live = self.live.load(Ordering::Acquire);
-        while live > allowed {
-            match self
-                .live
-                .compare_exchange(live, live - 1, Ordering::AcqRel, Ordering::Acquire)
-            {
-                Ok(_) => return true,
-                Err(now) => live = now,
-            }
+    /// The connections this download has at this moment: open, being opened, and those it
+    /// holds a permit for and has not opened yet.
+    fn held(&self) -> usize {
+        self.net.session.slot().connections().open
+    }
+
+    fn one_at_a_time(&self) -> MutexGuard<'_, ()> {
+        self.shedding.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether a worker whose connection has finished a span should end because the download
+    /// has more connections than it may have. If so, its connection is closed here, so that of
+    /// several that ask at once only as many go as are too many.
+    ///
+    /// Permits that no connection has used yet are not counted: a connection that works is not
+    /// given up for one that has not been opened. Whoever holds such a permit gives it back
+    /// itself ([`Transfer::gives_its_permit_up`]).
+    fn gives_one_up(&self, line: &Line) -> bool {
+        let _guard = self.one_at_a_time();
+        let existing = self.held().saturating_sub(self.spare.load(Ordering::Acquire));
+        if existing <= self.allowed() {
+            return false;
         }
-        false
+        line.close();
+        true
+    }
+
+    /// Whether a worker that holds a permit and has not opened its connection should give the
+    /// permit back because the download has as many connections as it may have without it. If
+    /// so, the permit is given back here.
+    fn gives_its_permit_up(&self, line: &Line) -> bool {
+        let _guard = self.one_at_a_time();
+        if self.held() <= self.allowed() {
+            return false;
+        }
+        line.close();
+        self.spare.fetch_sub(1, Ordering::AcqRel);
+        true
     }
 }
 
@@ -644,8 +696,9 @@ pub(crate) struct Worker {
     range_faults: u32,
     /// An answer on this connection has passed the checks.
     proven: bool,
-    /// The worker is among those the transfer counts as live.
-    counted: bool,
+    /// A permit rests on this worker's line that no connection has used yet, and the transfer
+    /// counts it among its spare ones.
+    spare_permit: bool,
 }
 
 impl Worker {
@@ -654,12 +707,68 @@ impl Worker {
     pub(crate) async fn run(mut self, first: Option<First>) -> (WorkerId, WorkerEnd) {
         let end = self.work(first).await;
         self.let_go();
-        // Nothing stays open that nobody uses.
+        // Nothing stays open that nobody uses, and no permit is kept that nobody needs.
         self.wire.line().close();
-        if self.counted {
-            self.transfer.live.fetch_sub(1, Ordering::AcqRel);
-        }
+        self.uses_its_permit();
+        self.transfer.live.fetch_sub(1, Ordering::AcqRel);
         (self.id, end)
+    }
+
+    /// The permit that rested on this worker's line is spare no longer: a connection is about
+    /// to be opened with it, or it has been given back.
+    fn uses_its_permit(&mut self) {
+        if self.spare_permit {
+            self.spare_permit = false;
+            self.transfer.spare.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    /// Whether this worker goes on to its next span. It does not if the download has more
+    /// connections than it may have (docs/download-engine.md, section 12).
+    fn keeps_its_place(&mut self) -> bool {
+        let transfer = Arc::clone(&self.transfer);
+        let line = self.wire.line();
+        if self.spare_permit {
+            // Nothing has been opened with this worker's permit yet. If the download has too
+            // many, this is what goes first.
+            if transfer.gives_its_permit_up(line) {
+                self.spare_permit = false;
+                return false;
+            }
+            return true;
+        }
+        // A worker without a connection holds nothing that could be given up: whether it may
+        // open one is asked when it has a span to ask for (`has_a_way_to_ask`).
+        !(line.has_connection() && transfer.gives_one_up(line))
+    }
+
+    /// Whether this worker can send its request without waiting for other connections of the
+    /// download: on the connection it has, with the permit it was given, or, if its connection
+    /// is gone and others are at work, with a permit that it takes here and now. Nobody waits
+    /// for a permit with a span in hand; a worker that gets none ends, and the span it had
+    /// asked for is free again. The permit is taken only once there is a span to ask for, so
+    /// that none is taken that no connection uses.
+    fn has_a_way_to_ask(&self) -> bool {
+        let line = self.wire.line();
+        if line.has_connection() || line.holds_a_permit() {
+            return true;
+        }
+        let transfer = &self.transfer;
+        if transfer.held() == 0 {
+            // No connection of the download exists. This will be its only one, and it waits
+            // for its permit like the first connection of any download.
+            return true;
+        }
+        // The connection of this worker is gone, after a failure or because the server closed
+        // it. A new one is a further connection, opened if the download may have one more now.
+        let slot = transfer.net.session.slot();
+        match slot.try_acquire(&transfer.origin(), Instant::now()) {
+            Ok(permit) => {
+                line.hold(permit);
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     async fn work(&mut self, first: Option<First>) -> WorkerEnd {
@@ -729,8 +838,7 @@ impl Worker {
     /// connection to do.
     async fn span(&mut self) -> Result<bool, Trouble> {
         // A download above its share gives a connection up at the end of a span.
-        if self.transfer.gives_one_up() {
-            self.counted = false;
+        if !self.keeps_its_place() {
             return Ok(false);
         }
         let length = self
@@ -746,6 +854,12 @@ impl Worker {
             last: span.last,
         };
 
+        if !self.has_a_way_to_ask() {
+            // The span goes back with the segment when the worker ends.
+            return Ok(false);
+        }
+        // From here on a permit that rested on the line is a connection, or about to be one.
+        self.uses_its_permit();
         let mut asked = self.ask(range).await?;
         // The way round this loop is closed after one turn each: the entity tag is set aside
         // once, and the redirects are walked again once.

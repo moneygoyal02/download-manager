@@ -7,7 +7,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::common::{KIB, Lab, SPAN, assert_file_is, assert_private, file_server, names_in};
+use crate::common::{
+    KIB, Lab, SPAN, assert_connections_are_accounted_for, assert_file_is, assert_private,
+    assert_private_among_others, file_server, names_in,
+};
 use download_engine::testing::SinkWrapper;
 use download_engine::{
     AttentionKind, ConflictPolicy, DownloadState, Environment, ErrorCode, Event, IntegrityLevel, Outcome,
@@ -188,6 +191,7 @@ async fn the_name_the_user_chose_wins_and_is_made_safe_too() {
     let mut file = FileResource::new(content);
     file.content_disposition = Some("attachment; filename=\"server-says.bin\"".to_owned());
     let server = TestServer::start(move |request| file.respond(request));
+    let mut reports = Vec::new();
     for (chosen, expected) in [
         ("my choice.bin", "my choice.bin"),
         ("../../outside?.bin", "outside_.bin"),
@@ -201,10 +205,13 @@ async fn the_name_the_user_chose_wins_and_is_made_safe_too() {
 
         assert_eq!(run.completed().path, lab.path().join(expected), "{chosen}");
         assert_eq!(lab.files(), [expected]);
-        assert_private(&run.report, &[&server]);
+        // The three downloads use one server: its count of connections is theirs together.
+        assert_private_among_others(&run.report, &[&server]);
         // Nothing appeared next to the destination folder.
         assert!(!lab.path().parent().unwrap().join("outside_.bin").exists());
+        reports.push(run.report);
     }
+    assert_connections_are_accounted_for(&reports.iter().collect::<Vec<_>>(), &[&server]);
     server.assert_downloads_only();
 }
 

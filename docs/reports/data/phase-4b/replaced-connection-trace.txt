@@ -1,0 +1,114 @@
+A connection that worked, closed for one that had not been opened: the trace that showed it.
+
+Found on 2026-12-02 by repeating the engine's tests under load (docs/phase-4b-plan.md, step 10), in the test
+`a_server_that_answers_a_fourth_connection_with_503_or_429_is_left_with_three` of step 7. The test gives a download six
+connections against a server that takes three and answers a fourth with 503. It failed once in twelve runs of the whole
+test program, three at a time, and once in the first 32 runs of the test alone, 32 at a time: the server had counted six
+connections where three served ones and two that were turned away make five.
+
+What the server's record below shows, times from the start of the server:
+
+  - c0, the connection the download began on, is closed at 259.5 ms, after its first span of 65,536 bytes;
+  - c5 is opened 0.3 ms later, and its first request is for a span of another part of the file (#5, 603460-668995);
+  - never more than three connections are served at once, and the file was complete and correct.
+
+What had happened in the engine. Six workers were started. A worker checked whether the download had too many
+connections, was told no, and went on to ask for its permit. Between the two, on another thread, the first 503 arrived
+and the host was held to the three connections it had accepted. The worker then waited for a permit, with the span it
+had already asked for in hand. Four workers were alive and three were allowed, so the next worker to finish a span was
+told that the download had one too many and ended: that was c0, a connection that was working. Its permit went to the
+worker that had waited, which opened c5.
+
+The rule since (docs/download-engine.md, section 12, "No further connection waits for its permit"): a connection beside
+others is started with its permit in hand or not at all, a worker that has lost its connection takes a permit without
+waiting or ends, and a permit that nobody has used is given back before a working connection is closed.
+
+After the change: the same test alone, 32 at a time, 0 failures in 192 runs; the whole test program, three at a time,
+0 failures in 24 runs.
+
+The trace was printed by a line added to the test for the purpose and removed again.
+
+TRACE status 503 log [
+    ConnectionSeen {
+        id: 0,
+        opened: 129.7215ms,
+        closed: Some(
+            259.4945ms,
+        ),
+        turned_away: false,
+    },
+    ConnectionSeen {
+        id: 1,
+        opened: 143.4496ms,
+        closed: Some(
+            1.1875766s,
+        ),
+        turned_away: false,
+    },
+    ConnectionSeen {
+        id: 2,
+        opened: 143.9622ms,
+        closed: Some(
+            1.1874192s,
+        ),
+        turned_away: false,
+    },
+    ConnectionSeen {
+        id: 3,
+        opened: 144.3983ms,
+        closed: Some(
+            145.7895ms,
+        ),
+        turned_away: true,
+    },
+    ConnectionSeen {
+        id: 4,
+        opened: 144.8776ms,
+        closed: Some(
+            145.1288ms,
+        ),
+        turned_away: true,
+    },
+    ConnectionSeen {
+        id: 5,
+        opened: 259.7783ms,
+        closed: Some(
+            946.3215ms,
+        ),
+        turned_away: false,
+    },
+]
+TRACE requests [
+    "#0 c0 at 132.8ms range Some((0, Some(65535)))",
+    "#1 c4 at 145.0573ms range Some((244844, Some(310379)))",
+    "#2 c1 at 145.2655ms range Some((782768, Some(848303)))",
+    "#3 c2 at 145.5149ms range Some((1141384, Some(1206919)))",
+    "#4 c3 at 145.7254ms range Some((424152, Some(489687)))",
+    "#5 c5 at 259.8485ms range Some((603460, Some(668995)))",
+    "#6 c1 at 270.516ms range Some((848304, Some(913839)))",
+    "#7 c2 at 270.8548ms range Some((1206920, Some(1272455)))",
+    "#8 c5 at 381.1816ms range Some((668996, Some(734531)))",
+    "#9 c1 at 394.5493ms range Some((913840, Some(979375)))",
+    "#10 c2 at 394.8438ms range Some((1272456, Some(1337991)))",
+    "#11 c5 at 526.3304ms range Some((734532, Some(782767)))",
+    "#12 c2 at 527.1781ms range Some((1337992, Some(1403527)))",
+    "#13 c1 at 527.6515ms range Some((979376, Some(1044911)))",
+    "#14 c5 at 595.7229ms range Some((65536, Some(131071)))",
+    "#15 c1 at 654.2346ms range Some((1044912, Some(1110447)))",
+    "#16 c2 at 654.7555ms range Some((1403528, Some(1469063)))",
+    "#17 c5 at 730.0325ms range Some((131072, Some(196607)))",
+    "#18 c1 at 777.1972ms range Some((1110448, Some(1141383)))",
+    "#19 c2 at 777.4005ms range Some((1469064, Some(1499999)))",
+    "#20 c1 at 819.3913ms range Some((244844, Some(310379)))",
+    "#21 c2 at 819.5514ms range Some((424152, Some(489687)))",
+    "#22 c5 at 857.0578ms range Some((196608, Some(244843)))",
+    "#23 c1 at 950.9095ms range Some((310380, Some(375915)))",
+    "#24 c2 at 951.2686ms range Some((489688, Some(555223)))",
+    "#25 c1 at 1.0798281s range Some((375916, Some(424151)))",
+    "#26 c2 at 1.0806735s range Some((555224, Some(603459)))",
+]
+TRACE report (the fields that count connections)
+    requests: 27,
+    retries: 0,
+    most_connections: 5,
+    connections_opened: 6,

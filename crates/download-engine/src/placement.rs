@@ -4,11 +4,12 @@
 //! The partial file normally sits next to its destination, so that finishing is a rename within one
 //! folder. A destination inside a folder that a cloud client synchronises is the exception: the
 //! client would upload the growing file again and again. There the partial file is kept in the
-//! application's own folder, and only the finished file appears in the synchronised one.
+//! application's own folder, and only the finished file appears in the synchronised one. Which
+//! folders those are, and which clients are recognised, is `platform_services::cloud`.
 
 use std::path::{Path, PathBuf};
 
-use platform_services::cloud::is_inside_any;
+use platform_services::cloud::is_synchronised;
 
 use crate::naming::MAX_NAME_BYTES;
 
@@ -39,7 +40,7 @@ pub fn place(
     partials_folder: Option<&Path>,
 ) -> Placement {
     let partial_name = partial_name(file_name, tag);
-    let elsewhere = partials_folder.filter(|_| is_inside_any(destination, cloud_roots));
+    let elsewhere = partials_folder.filter(|_| is_synchronised(destination, cloud_roots));
     Placement {
         final_path: destination.join(file_name),
         partial_path: elsewhere.unwrap_or(destination).join(partial_name),
@@ -61,6 +62,8 @@ fn partial_name(file_name: &str, tag: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use platform_services::cloud::{is_inside_any, is_on_a_streamed_drive};
+
     use super::*;
 
     /// Three absolute folders in the form of the system the test runs on: one that a cloud client
@@ -95,6 +98,28 @@ mod tests {
         assert!(placement.partial_is_elsewhere);
         // Nothing but the finished file is ever inside the synchronised folder.
         assert!(!is_inside_any(&placement.partial_path, &roots));
+    }
+
+    #[test]
+    fn a_destination_on_the_drive_of_a_cloud_client_keeps_its_partial_file_elsewhere_too() {
+        let (_, _, partials) = folders();
+        // The drive that Google Drive adds on Windows is in no list: it is known by its shape,
+        // and only where drives have letters. Whatever the system says of this path decides.
+        let destination = Path::new("G:\\My Drive\\Downloads");
+        let placement = place(destination, "film.mkv", "1a2b3c4d", &[], Some(&partials));
+        assert_eq!(
+            placement.partial_is_elsewhere,
+            is_on_a_streamed_drive(destination)
+        );
+        assert_eq!(placement.final_path, destination.join("film.mkv"));
+        if placement.partial_is_elsewhere {
+            assert_eq!(placement.partial_path, partials.join("film.mkv.1a2b3c4d.dlmpart"));
+        } else {
+            assert_eq!(
+                placement.partial_path,
+                destination.join("film.mkv.1a2b3c4d.dlmpart")
+            );
+        }
     }
 
     #[test]

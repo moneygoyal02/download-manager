@@ -10,10 +10,14 @@
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
-use crate::common::{Lab, assert_file_is, assert_private, assert_reached_only, file_server};
+use crate::common::{
+    Lab, assert_connections_are_accounted_for, assert_file_is, assert_private, assert_private_among_others,
+    assert_reached_only, file_server,
+};
 use download_engine::{ConnectionRecord, ErrorCode, RequestOrigin};
 use test_support::{
-    CatchAll, Content, FileResource, Leaf, Reply, Request, TestAuthority, TestServer, TlsVersions,
+    CatchAll, Content, FileResource, Leaf, Limits, Options, Reply, Request, TestAuthority, TestServer,
+    TlsVersions,
 };
 
 // Values that exist nowhere but in these tests, so that finding one anywhere proves where it went.
@@ -369,6 +373,7 @@ async fn a_captured_download_sends_what_a_typed_one_sends() {
     let content = Content::new(205, 10_000);
     let server = file_server(content);
     let mut seen: Vec<BTreeSet<(String, String)>> = Vec::new();
+    let mut reports = Vec::new();
     for origin in [RequestOrigin::Typed, RequestOrigin::Captured] {
         // In this test the loopback address plays a public host, which a captured link may reach.
         let lab = Lab::new().with_public_loopback();
@@ -376,11 +381,14 @@ async fn a_captured_download_sends_what_a_typed_one_sends() {
         request.origin = origin;
         let run = lab.run(request).await;
         assert_file_is(&run.completed().path, content);
-        assert_private(&run.report, &[&server]);
+        // Both downloads use one server: its count of connections is theirs together.
+        assert_private_among_others(&run.report, &[&server]);
         let last = server.requests().pop().unwrap();
         seen.push(last.headers.into_iter().collect());
+        reports.push(run.report);
     }
     assert_eq!(seen[0], seen[1]);
+    assert_connections_are_accounted_for(&reports.iter().collect::<Vec<_>>(), &[&server]);
     server.assert_downloads_only();
 }
 
@@ -424,6 +432,340 @@ async fn nothing_is_written_outside_the_destination_folder() {
     assert_eq!(before, after);
     assert_eq!(lab.files(), [format!("{CANARY_NAME}.bin")]);
     assert_private(&run.report, &[&server]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The same over several connections (docs/phase-4b-plan.md, section 8)
+// ---------------------------------------------------------------------------------------------
+//
+// A download over several connections sends more requests, to the same place. What each of them
+// may carry is what the one connection of Phase 4A carried, on whichever connection it goes.
+
+/// A place for a download over four connections, where a part of a file is worth a connection
+/// from one span on.
+fn over_four_connections() -> Lab {
+    let mut lab = Lab::new();
+    lab.config.fixed_connections = Some(4);
+    lab.config.smallest_segment = crate::common::SPAN;
+    lab.config.watch_interval = std::time::Duration::from_millis(20);
+    lab
+}
+
+/// The limits of a server that keeps four connections at work at the same time.
+fn slowly() -> Options {
+    Options::new().limits(Limits::none().per_connection(512 * crate::common::KIB))
+}
+
+/// The requests the server received, sorted by the connection they came on.
+fn by_connection(server: &TestServer) -> std::collections::BTreeMap<u64, Vec<Request>> {
+    let mut connections = std::collections::BTreeMap::<u64, Vec<Request>>::new();
+    for request in server.requests() {
+        connections.entry(request.connection).or_default().push(request);
+    }
+    connections
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn on_every_connection_a_request_carries_exactly_the_headers_of_the_table() {
+    let content = Content::new(207, 1_200_000);
+    let file = FileResource::new(content);
+    // A server that asks for credentials, wants the referrer with the first request of a
+    // download, and sets a cookie with every answer: everything the engine can be made to send
+    // is sent to it, and on four connections.
+    let server = TestServer::start_with(slowly(), move |request| {
+        let is_first = matches!(request.range(), Some((0, _)));
+        if is_first && request.header("referer").is_none() {
+            return Reply::empty(403);
+        }
+        file.respond(request)
+            .with_header("Set-Cookie", "session=tracked; Path=/")
+    });
+    let lab = over_four_connections();
+    let mut request = lab.request(&format!("http://reader:s3cret@{}/table.bin", server.address()));
+    request.referrer = Some(format!("http://pages.test/{CANARY_REFERRER}?search=private"));
+
+    let run = lab.run(request).await;
+
+    assert_file_is(&run.completed().path, content);
+    assert_eq!(server.peak_connections(), 4);
+    let connections = by_connection(&server);
+    assert_eq!(connections.len(), 4, "{:?}", connections.keys());
+    let always = ["accept", "accept-encoding", "authorization", "host", "user-agent"];
+    let with = |extra: &[&str]| {
+        let mut names: Vec<String> = always
+            .iter()
+            .chain(extra)
+            .map(|name| (*name).to_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    let requests = server.requests();
+    // The first request of the download: a range, and nothing that depends on an answer. The
+    // retry after the refusal: the same, with the referrer.
+    assert_eq!(header_names(&requests[0]), with(&["range"]));
+    assert_eq!(header_names(&requests[1]), with(&["range", "referer"]));
+    // Every request after that, on the first connection and on the three that were added: the
+    // range, made conditional on the entity tag, and the referrer, which stays once a server
+    // has asked for it (docs/roadmap.md, D23).
+    for request in &requests[2..] {
+        assert_eq!(
+            header_names(request),
+            with(&["if-range", "range", "referer"]),
+            "request {} on connection {}",
+            request.index,
+            request.connection
+        );
+    }
+    for (connection, requests) in &connections {
+        for request in requests {
+            assert_eq!(request.method, "GET", "connection {connection}");
+            assert_eq!(request.version, "HTTP/1.1");
+            assert_eq!(request.header("accept"), Some("*/*"));
+            assert_eq!(request.header("accept-encoding"), Some("identity"));
+            assert_eq!(
+                request.header("user-agent"),
+                Some(concat!("dlm/", env!("CARGO_PKG_VERSION")))
+            );
+            assert_eq!(
+                request.header("host"),
+                Some(server.address().to_string().as_str())
+            );
+            // The same credentials on every connection, and of the page the link was found on
+            // only its origin.
+            assert_eq!(
+                request.header("authorization"),
+                Some(format!("Basic {}", base64(b"reader:s3cret")).as_str())
+            );
+            assert!(!wire_text(request).contains(CANARY_REFERRER));
+            // The server set a cookie with every answer, on every connection. None came back,
+            // on that connection or on another.
+            assert_eq!(request.header("cookie"), None, "connection {connection}");
+            assert_eq!(request.announced_body, 0);
+        }
+    }
+    // Every byte of the file was asked for once: no connection asked for what another had.
+    assert!(server.content_coverage(content.len()).is_exact());
+    assert_private(&run.report, &[&server]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn over_several_connections_the_values_of_a_download_reach_its_source_and_nothing_else() {
+    let content = Content::new(208, 1_200_000);
+    let file = FileResource::new(content);
+    let source = TestServer::start_with(slowly(), move |request| file.respond(request));
+    // A second listener. Nothing has any business connecting to it.
+    let bystander = CatchAll::start();
+    let lab = over_four_connections();
+    let folder = lab.path().join(CANARY_FOLDER);
+    std::fs::create_dir(&folder).unwrap();
+
+    let url = format!(
+        "http://{CANARY_USER}:{CANARY_PASSWORD}@{}/files/{CANARY_PATH}.bin?token={CANARY_QUERY}",
+        source.address()
+    );
+    let mut request = lab.request(&url);
+    request.destination = folder.clone();
+    request.file_name = Some(format!("{CANARY_NAME}.bin"));
+
+    let run = lab.run(request).await;
+
+    let completed = run.completed();
+    assert_eq!(completed.path, folder.join(format!("{CANARY_NAME}.bin")));
+    assert_file_is(&completed.path, content);
+    assert_eq!(source.peak_connections(), 4);
+
+    // The address and the credentials arrived at the source with every request, on each of
+    // the four connections.
+    let connections = by_connection(&source);
+    assert_eq!(connections.len(), 4);
+    let expected_authorization = format!(
+        "Basic {}",
+        base64(format!("{CANARY_USER}:{CANARY_PASSWORD}").as_bytes())
+    );
+    // What belongs to this machine did not go on the wire on any of them.
+    let mut local_values = vec![CANARY_NAME.to_owned(), CANARY_FOLDER.to_owned()];
+    for variable in [
+        "USERNAME",
+        "COMPUTERNAME",
+        "USERPROFILE",
+        "USER",
+        "HOSTNAME",
+        "HOME",
+    ] {
+        if let Ok(value) = std::env::var(variable)
+            && value.len() >= 3
+        {
+            local_values.push(value);
+        }
+    }
+    local_values.push(lab.path().to_string_lossy().into_owned());
+    for (connection, requests) in &connections {
+        assert!(!requests.is_empty());
+        for request in requests {
+            assert_eq!(
+                request.target,
+                format!("/files/{CANARY_PATH}.bin?token={CANARY_QUERY}"),
+                "connection {connection}"
+            );
+            assert_eq!(
+                request.header("authorization"),
+                Some(expected_authorization.as_str()),
+                "connection {connection}"
+            );
+            let sent = wire_text(request).to_lowercase();
+            for value in &local_values {
+                assert!(
+                    !sent.contains(&value.to_lowercase()),
+                    "`{value}` was sent to the source on connection {connection}:\n{sent}"
+                );
+            }
+        }
+    }
+
+    // Nothing connected anywhere else, and the engine's count of its connections is the
+    // server's: four were opened, and four arrived.
+    bystander.assert_silent();
+    assert_eq!(run.report.connections_opened, source.connections());
+    assert_private(&run.report, &[&source]);
+
+    // What the engine itself reports leaves the secrets out, with four connections as with one.
+    let said = format!("{:?} {:?} {:?}", run.outcome, run.report, run.events);
+    for secret in [CANARY_PASSWORD, CANARY_QUERY, expected_authorization.as_str()] {
+        assert!(
+            !said.contains(secret),
+            "`{secret}` is in what the engine reports: {said}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn checking_a_certificate_on_every_connection_contacts_nobody() {
+    let content = Content::new(209, 1_200_000);
+    // Addresses a certificate can name for its own checking, all pointing at a listener here.
+    let bystander = CatchAll::start();
+    let authority = TestAuthority::new("Test Authority with addresses in its certificates");
+    let leaf = Leaf::for_names(&["files.test"])
+        .with_revocation_list(&bystander.url("/revoked.crl"))
+        .with_authority_information(&bystander.url("/ocsp"), &bystander.url("/issuer.cer"));
+    let file = FileResource::new(content);
+    let identity = authority.issue(&leaf);
+    let server = TestServer::start_with(slowly().tls(&identity.tls(TlsVersions::Both)), move |request| {
+        file.respond(request)
+    });
+    let lab = over_four_connections().trusting(&authority);
+
+    let run = lab
+        .fetch(&server.url_for_host("files.test", "/checked-four-times.bin"))
+        .await;
+
+    assert_file_is(&run.completed().path, content);
+    // Four handshakes, each of which checked the certificate, and nobody was asked about it.
+    assert_eq!(server.connections(), 4);
+    assert_eq!(server.failed_handshakes(), 0);
+    assert_private(&run.report, &[&server]);
+    // Give anything that might have been started in the background time to arrive.
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    bystander.assert_silent();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn over_several_connections_nothing_is_written_outside_the_destination_folder() {
+    let content = Content::new(210, 1_200_000);
+    let file = FileResource::new(content);
+    let server = TestServer::start_with(slowly(), move |request| file.respond(request));
+    let lab = over_four_connections();
+    // The same places as with one connection: the system's folder for temporary files and the
+    // folder the program was started in. They are listed, never written to.
+    let watched = [
+        test_support::system_temporary_folder(),
+        std::env::current_dir().unwrap(),
+    ];
+    // The name is this test's own, so that the test beside it, which looks for its own name in
+    // the same folders, cannot be taken for it.
+    let name = format!("{CANARY_NAME}-in-four-parts");
+    let ours = |entry: &str| entry.contains(&name);
+    let listed = || -> Vec<Vec<String>> {
+        watched
+            .iter()
+            .map(|folder| {
+                crate::common::names_in(folder)
+                    .into_iter()
+                    .filter(|entry| ours(entry))
+                    .collect()
+            })
+            .collect()
+    };
+    let before = listed();
+    let mut request = lab.request(&server.url("/contained.bin"));
+    request.file_name = Some(format!("{name}.bin"));
+
+    let download = lab.engine().start(request);
+    // While four connections write, the destination folder holds one partial file and nothing
+    // else, and the watched folders hold nothing of this download.
+    let mut progress = download.watch_progress();
+    while progress.borrow_and_update().bytes < 300_000 {
+        progress.changed().await.unwrap();
+    }
+    let during = lab.files();
+    assert_eq!(during.len(), 1, "{during:?}");
+    assert!(
+        during[0].starts_with(&name) && during[0].ends_with(".dlmpart"),
+        "{during:?}"
+    );
+    assert_eq!(listed(), before);
+    let finished = download.finished().await;
+
+    let download_engine::Outcome::Completed(completed) = &finished.outcome else {
+        panic!("{:?}", finished.outcome);
+    };
+    assert_file_is(&completed.path, content);
+    assert_eq!(server.peak_connections(), 4);
+    assert_eq!(listed(), before);
+    assert_eq!(lab.files(), [format!("{name}.bin")]);
+    assert_private(&finished.report, &[&server]);
+}
+
+#[tokio::test]
+#[should_panic(expected = "the servers counted 2 connections, and the engine says it opened 1")]
+async fn a_connection_the_download_does_not_account_for_fails_the_check() {
+    let content = Content::new(211, 10_000);
+    let server = file_server(content);
+    let lab = Lab::new();
+    let run = lab.fetch(&server.url("/counted.bin")).await;
+    assert_file_is(&run.completed().path, content);
+    assert_private(&run.report, &[&server]);
+
+    // A connection to the same server that no download of the engine opened: made with the
+    // plain socket client of the test server, the one thing here that may open a socket.
+    let stray = test_support::sockets::RawClient::connect(server.address()).unwrap();
+    assert!(crate::common::eventually(|| server.connections() == 2).await);
+    drop(stray);
+    assert_private(&run.report, &[&server]);
+}
+
+#[tokio::test]
+#[should_panic(expected = "a server had 3 connections at once, and the engine says it had 2 at most")]
+async fn more_connections_at_once_than_the_download_had_fail_the_check() {
+    // The report of a real download, changed to speak of three connections of which two were
+    // open at the same moment ...
+    let content = Content::new(212, 10_000);
+    let source = file_server(content);
+    let lab = Lab::new();
+    let run = lab.fetch(&source.url("/counted.bin")).await;
+    assert_file_is(&run.completed().path, content);
+    let mut report = run.report.clone();
+    report.connections_opened = 3;
+    report.most_connections = 2;
+
+    // ... against a server that had three open at the same moment.
+    let server = TestServer::start(|_request| Reply::empty(204));
+    let sockets: Vec<_> = (0..3)
+        .map(|_| test_support::sockets::RawClient::connect(server.address()).unwrap())
+        .collect();
+    assert!(crate::common::eventually(|| server.peak_connections() == 3).await);
+    drop(sockets);
+    assert_connections_are_accounted_for(&[&report], &[&server]);
 }
 
 /// Base64, as basic authentication writes credentials. Written out here so that the test does not

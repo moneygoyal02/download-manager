@@ -912,7 +912,7 @@ impl Coordinator {
         let segment = transfer.work_for(FIRST_WORKER);
         workers.spawn(
             transfer
-                .worker(FIRST_WORKER, segment, self.failures_in_a_row)
+                .worker(FIRST_WORKER, segment, self.failures_in_a_row, None)
                 .run(Some(first)),
         );
         let outcome = self.supervise(net, &transfer, &mut workers, &mut next_id).await;
@@ -1185,9 +1185,26 @@ impl Coordinator {
             let Some(segment) = transfer.work_for(id) else {
                 return Ok(());
             };
+            // A further connection is started with its permit in hand, taken without waiting:
+            // a worker that waited for one would sit on the span it had asked for. If there is
+            // none now, the download has what it may have. The work goes back, and this is
+            // looked at again when a connection ends and at the next tick. The permit is asked
+            // for only once there is work, so that none is taken that no connection will use.
+            let permit = if live > 0 {
+                let slot = net.session.slot();
+                match slot.try_acquire(&transfer.origin(), Instant::now()) {
+                    Ok(permit) => Some(permit),
+                    Err(_) => {
+                        transfer.takes_back(id, segment);
+                        return Ok(());
+                    }
+                }
+            } else {
+                None
+            };
             *next_id += 1;
             self.board.connecting(id, Instant::now());
-            workers.spawn(transfer.worker(id, Some(segment), 0).run(None));
+            workers.spawn(transfer.worker(id, Some(segment), 0, permit).run(None));
         }
     }
 

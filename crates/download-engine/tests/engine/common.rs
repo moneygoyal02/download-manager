@@ -298,15 +298,53 @@ pub fn spans_of(length: u64) -> Vec<Option<(u64, Option<u64>)>> {
     spans
 }
 
-/// The privacy checks every test makes (docs/phase-4a-plan.md, section 8.1, layer 4):
+/// The privacy checks every test makes (docs/phase-4a-plan.md, section 8.1, layer 4, and
+/// docs/phase-4b-plan.md, section 8):
 ///
 /// - the engine reached out to these servers and to nothing else, whether or not it was answered;
 /// - the servers received nothing but GET and HEAD requests without a body;
 /// - every request carried the headers of the table in docs/download-engine.md, section 4.4, and
-///   no others.
+///   no others, on whichever connection it came;
+/// - the servers counted no connection that the download does not account for.
+///
+/// `servers` are the servers of this one download. For a server that other downloads used as
+/// well, see [`assert_private_among_others`].
 #[track_caller]
 pub fn assert_private(report: &Report, servers: &[&TestServer]) {
     assert_talked_only_to(&report.connections, servers);
+    assert_connections_are_accounted_for(&[report], servers);
+}
+
+/// The same checks for a download whose servers were used by other downloads too. What the
+/// servers counted then belongs to all of them, and is compared with all of them together by
+/// [`assert_connections_are_accounted_for`].
+#[track_caller]
+pub fn assert_private_among_others(report: &Report, servers: &[&TestServer]) {
+    assert_talked_only_to(&report.connections, servers);
+}
+
+/// The servers counted no more connections than the downloads opened, in all and at any one
+/// moment (docs/phase-4b-plan.md, section 8: "never more connections than permits").
+///
+/// `reports` are all the downloads that used `servers`. A download counts a connection when it
+/// takes the permit for it, before the connection exists, so one that could not be opened is in
+/// its count and not in the server's: the server's count may be lower, never higher.
+#[track_caller]
+pub fn assert_connections_are_accounted_for(reports: &[&Report], servers: &[&TestServer]) {
+    let opened: u64 = reports.iter().map(|report| report.connections_opened).sum();
+    let counted: u64 = servers.iter().map(|server| server.connections()).sum();
+    assert!(
+        counted <= opened,
+        "the servers counted {counted} connections, and the engine says it opened {opened}"
+    );
+    let most: usize = reports.iter().map(|report| report.most_connections).sum();
+    for server in servers {
+        let peak = server.peak_connections();
+        assert!(
+            peak <= most,
+            "a server had {peak} connections at once, and the engine says it had {most} at most"
+        );
+    }
 }
 
 /// The same checks for anything that keeps a record of its connections.
