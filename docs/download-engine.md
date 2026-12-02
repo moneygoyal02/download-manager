@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Phase | 2 — Architecture (built in Phases 4–6, tuned in Phase 10) |
-| Status | Approved by the project owner on 2026-12-01, on condition that the partial-file strategy is tested across filesystems and keeps a reliable fallback (sections 8.3 and 8.5). Amended on 2026-12-02 with the decisions taken for Phase 4A (`roadmap.md`, D19 and D21): sections 4.1, 12, 15 and 18. Amended again the same day with what building Phase 4A settled: sections 4.1, 6.1, 7, 8.1, 10, 12, 15 and 16, each marked "as built in Phase 4A". The single-connection part exists and was measured on Windows (`reports/phase-4a.md`). Two points wait for the owner: `roadmap.md`, D22 and D23 |
+| Status | Approved by the project owner on 2026-12-01, on condition that the partial-file strategy is tested across filesystems and keeps a reliable fallback (sections 8.3 and 8.5). Amended on 2026-12-02 with the decisions taken for Phase 4A (`roadmap.md`, D19 and D21): sections 4.1, 12, 15 and 18. Amended again the same day with what building Phase 4A settled: sections 4.1, 6.1, 7, 8.1, 10, 12, 15 and 16, each marked "as built in Phase 4A", and with the owner's decisions D22 and D23 on closing that phase: sections 4.4, 8.1, 15 and 19. The single-connection part exists and was measured on Windows (`reports/phase-4a.md`) |
 | Crates | `download-engine`, `network-manager`, `segment-manager`, `resource-manager` |
 | Brief sections | §5, §6, §13, §21 |
 
@@ -125,6 +125,23 @@ When the user types or pastes a URL, the dialog shows name, size, type and resum
 - **Identity strength**: `strong` (strong ETag), `weak` (weak ETag or Last-Modified only), `none` (size only or nothing). Shown in the UI and used by the resume logic.
 - **URLs**: the original URL is kept as the resume origin; the final URL after redirects is recorded separately because signed redirect targets expire.
 
+### 4.4 Everything a download sends
+
+Requests are GET or HEAD, never with a body. These are all the headers. A test compares the names the test server receives with this table, and the table of `phase-4a-plan.md` §4.2 records it as it was first approved.
+
+| Header | When |
+|---|---|
+| `Host`, `Accept: */*`, `Accept-Encoding: identity` | Always |
+| `User-Agent: dlm/<version>` | Always. A placeholder until branding is confirmed; it names no machine and no user |
+| `Range` | The first request and every span |
+| `If-Range` | Follow-up requests, only when the server gave a strong ETag |
+| `Authorization: Basic` | Only when the user put credentials in the URL, and only to that origin |
+| `Referer` | Not at all, unless a referrer was supplied and a server refused the first request without it (`403`). From that retry on, with every request of the same download: the spans that follow, a new walk from the original address when the address expired, and the first request after a fresh start (`roadmap.md`, D23) |
+
+The value of `Referer` is cut down the way browsers cut it by default, for each destination anew: the whole address of the page for a destination of the same origin, the origin of the page alone for another origin, and nothing from an `https` page to an `http` destination. It follows a redirect, also to another origin, which is then told the origin of the page and never its path or its query.
+
+No cookie is stored or sent, and nothing in a request names the machine, the user, the destination folder or the name chosen for the file. Cookies and headers a user adds arrive with the browser hand-off of Phase 7 and will extend this table.
+
 ## 5. Segment map
 
 For a known total $T$ the download owns an ordered list of segments $s_k = [a_k, e_k]$, each with a write cursor $c_k$ where $a_k \le c_k \le e_k + 1$.
@@ -216,7 +233,7 @@ network chunk -> limiter -> pooled block -> bounded write queue -> writer thread
 - A worker that cannot obtain a block waits. While it waits it does not read its socket, so TCP flow control slows the sender. This single mechanism bounds memory regardless of file size, connection count or disk speed.
 - There is one user-space copy per byte (network chunk into block). TLS decryption is expected to dominate CPU cost, so removing this copy is not planned unless profiling shows it matters.
 - A partly filled block is flushed when its request ends, at a checkpoint, on pause, or after 1 s without data.
-- As built in Phase 4A, a block is allocated when it is first needed and then kept until the download ends. A download whose disk keeps up never holds the whole budget. Measured on Windows: peak private memory of the harness is about 4 MiB plus 1 MiB for each block in use, and 20.4 MiB at most with all 16 blocks in use, for 2 GiB and for 8 GiB alike (`reports/phase-4a.md` §6). Whether the pool should be allocated whole at the start instead is decision D22 in `roadmap.md`.
+- As built in Phase 4A, a block is allocated when it is first needed and then kept until the download ends. A download whose disk keeps up never holds the whole budget. Measured on Windows: peak private memory of the harness is about 4 MiB plus 1 MiB for each block in use, and 20.4 MiB at most with all 16 blocks in use, for 2 GiB and for 8 GiB alike (`reports/phase-4a.md` §6). The owner decided on 2026-12-02 to keep it so (`roadmap.md`, D22): a download that does not need its pool does not take it.
 
 ### 8.2 Writers
 
@@ -405,7 +422,7 @@ Each bucket uses virtual scheduling instead of a refill timer. With rate $r$ and
 | Connect or read timeout | `net_timeout` | Backoff retry; the stalled connection is replaced | Retry now |
 | TLS failure | `tls_error` | No retry, no bypass | Details, edit URL |
 | `401` / `407` | `auth_required`, `proxy_auth_required` | `needs_attention` | Enter credentials |
-| `403` at start | `http_403` | One retry with the captured referrer, then fail | Retry through the browser, edit headers |
+| `403` at start | `http_403` | One retry with the captured referrer, which then stays with the download (section 4.4); if that is refused too, fail | Retry through the browser, edit headers |
 | `403`/`410` after data arrived, or a signed URL past its expiry | `url_expired` | Re-walk redirects from the original URL once, then `needs_attention` | Refresh address, keeping partial data |
 | `404` / `410` at start | `http_404` | Fail, no retry | Refresh address, remove |
 | `416` | `range_invalid` or `source_changed` | Compare the reported length with the record | Restart |
@@ -446,7 +463,7 @@ Settled while building Phase 4A:
 | A file that changes again after three automatic restarts | `source_changed` | `needs_attention` |
 | A response that keeps failing the checks of section 7 while part of the file is on disk | `range_invalid` | `needs_attention`; it is reported as the kind `source_changed`, because the vocabulary has no kind of its own for it |
 
-The referrer in the retry after a `403` is cut down the way browsers cut it by default: the whole address of the page when it has the same origin as the download, only the origin for another origin, and nothing from an `https` page to an `http` download. It travels with that one request and with the redirects it leads through, not with the requests that follow (`security.md` §3). A redirect to another origin therefore tells that origin the origin of the page, as a browser would. Whether the referrer should stay for the rest of the download, and whether it should follow a redirect to another origin, is decision D23 in `roadmap.md`.
+The referrer is not sent until a server refuses the first request without it. From the retry on it stays with the download: with every span, with a new walk from the original address when the address has expired, and with the first request after a fresh start (`roadmap.md`, D23, decided 2026-12-02). Its value is cut down the way browsers cut it by default, and it follows a redirect to another origin in that cut-down form. Section 4.4 has the rule in full.
 
 Known gap: an expired address that answers `200` with a web page instead of a refusal looks like a changed file. The download starts over and saves the page. Telling the two apart by the change of media type is proposed for Phase 4C, where expiry is handled across restarts.
 
@@ -509,7 +526,7 @@ Downloaded files are never opened or executed automatically.
 - Close-delimited HTTP bodies without a length cannot be distinguished from truncated ones; such files are reported as `unverified`.
 - Single-use URLs can be consumed by the browser's own first request before hand-off. The fallback is to let the browser finish that download.
 - On filesystems without sparse-file support, transfers are sequential in v1.
-- As built in Phase 4A, the referrer is sent with one request only. A server that demands it with every request delivers the first span and refuses the next; the download then waits for the user as `url_expired`, with the partial file kept. Decision D23 in `roadmap.md` is whether to change that.
+- A referrer is used only when a server refuses the first request without it. A server that lets the first request pass and demands the referrer later is taken for one whose address has expired: the download asks again at the original address, once, and then waits for the user with the partial file kept.
 
 ## 20. Test hooks
 

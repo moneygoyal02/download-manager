@@ -37,7 +37,7 @@ fn main() -> ExitCode {
         Command::Download(_) | Command::Inspect { .. } => {}
     }
     #[cfg(feature = "measurement")]
-    eprintln!("dlm-engine: this is a build for measurements; it accepts `--trust-root`");
+    eprintln!("dlm-engine: this is a build for measurements; it accepts `--trust-root` and `--hold-writes`");
 
     // One thread serves the sockets of the one connection a download has. Writing to the disk and
     // hashing happen on a few threads of their own, which end when they have been idle for a while.

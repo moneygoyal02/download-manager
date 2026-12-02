@@ -1,0 +1,29 @@
+{
+    "measured_at":  "2026-12-02T16:13:22",
+    "profile":  "release",
+    "download_seconds":  24.9,
+    "readings":  47,
+    "readings_with_a_connection":  47,
+    "remote_endpoints":  [
+                             "127.0.0.1:51221"
+                         ],
+    "test_server":  "127.0.0.1:51221",
+    "most_connections_at_once":  1,
+    "listening_sockets":  [
+
+                          ],
+    "udp_sockets":  [
+
+                    ],
+    "engine_reported":  [
+                            "127.0.0.1:51221"
+                        ],
+    "engine_requested":  [
+                             "127.0.0.1:51221"
+                         ],
+    "server_connections":  1,
+    "server_requests":  4,
+    "checks_passed":  9,
+    "checks_failed":  0,
+    "limit":  "a connection that opens and closes between two readings is not seen"
+}

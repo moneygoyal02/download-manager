@@ -23,7 +23,7 @@ One thing on screen is not the application's own code. The window is drawn by th
 
 ## Status
 
-**Phase 4A, the first part of the download engine, was built, tested and measured on Windows and delivered on 2026-12-02. It is not closed: one of its targets was not met as it is written, and that decision is with the owner ([docs/reports/phase-4a.md](docs/reports/phase-4a.md), section 7.1).** Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phases 1 and 2 were approved on 2026-12-01.
+**Phase 4A, the first part of the download engine, is complete on Windows; the owner closed it on 2026-12-02 ([docs/reports/phase-4a.md](docs/reports/phase-4a.md)). Next is the plan of Phase 4B, more than one connection per download, which is written for the owner's approval before any of it is built.** Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phases 1 and 2 were approved on 2026-12-01.
 
 What exists:
 
@@ -74,7 +74,7 @@ dlm-engine download <url> --dir <folder> [--name <file name>] [--sha256 <hex>]
 dlm-engine inspect <url> [--events text|json]
 ```
 
-Exit codes: `0` completed (or skipped, when that policy was chosen), `1` failed, `2` wrong usage, `3` a decision is needed (the file exists, the address expired, credentials are required), `4` the checksum did not match. It connects to the source of the download, and to wherever that source redirects it, and to nothing else. Its final report lists every address it connected to.
+Exit codes: `0` completed (or skipped, when that policy was chosen), `1` failed, `2` wrong usage, `3` a decision is needed (the file exists, the address expired, credentials are required), `4` the checksum did not match. It connects to the source of the download, and to wherever that source redirects it, and to nothing else. Its final report lists every address it connected to. The page named with `--referrer` is not sent unless the server refuses the first request without it; everything a download sends is listed in [docs/download-engine.md](docs/download-engine.md), section 4.4.
 
 On Windows, seven scripts work on the built programs. None needs elevation. The first three open the desktop program's window; the last three run `dlm-engine` against a test server on this machine and put their files below `target\tmp`.
 
@@ -86,7 +86,7 @@ On Windows, seven scripts work on the built programs. None needs elevation. The 
 | `scripts\clean-dev-data.ps1 [-Remove]` | Lists or removes what the development build has stored |
 | `scripts\engine-harness-test.ps1 [-Profile release]` | Every kind of outcome of the built harness: exit codes, the file's SHA-256, what is left behind |
 | `scripts\engine-network.ps1 [-Profile release]` | Asks Windows which sockets the running harness has: every connection goes to the source, and it listens on nothing |
-| `scripts\engine-measure.ps1 [-OutputFolder <folder>]` | Throughput, processor time, memory, threads and bytes written for one connection; about five minutes, and about 41 GiB of disk writes. Without `-OutputFolder` the results replace the ones in `docs\reports\data\phase-4a` |
+| `scripts\engine-measure.ps1 [-Scenarios <list>] [-OutputFolder <folder>]` | Throughput, processor time, memory, threads and bytes written for one connection, and the memory target of `docs/performance.md`; about seven minutes, and about 50 GiB of disk writes. Without `-OutputFolder` the scenarios it runs replace their rows in `docs\reports\data\phase-4a` |
 
 ## Documents
 

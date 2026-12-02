@@ -7,10 +7,11 @@
 use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::common::{
-    KIB, Lab, SPAN, assert_file_is, assert_private, assert_reached_only, file_server, ranges_of,
+    KIB, Lab, SPAN, assert_file_is, assert_private, assert_reached_only, file_server, ranges_of, spans_of,
 };
 use download_engine::testing::{Hooks, SinkWrapper};
 use download_engine::{AttentionKind, DownloadState, ErrorCode, Event, IntegrityLevel, TransferMode};
@@ -522,7 +523,7 @@ async fn a_refusal_at_the_start_fails_after_one_request() {
 }
 
 #[tokio::test]
-async fn a_refusal_at_the_start_is_tried_once_more_with_the_referrer() {
+async fn a_refusal_at_the_start_is_tried_once_more_with_the_referrer_which_then_stays() {
     let content = Content::new(81, 150_000);
     let file = FileResource::new(content);
     // This server wants to know which page sent the visitor, for the first request of a download.
@@ -543,16 +544,70 @@ async fn a_refusal_at_the_start_is_tried_once_more_with_the_referrer() {
 
     assert_file_is(&run.completed().path, content);
     let requests = server.requests();
-    // The referrer travelled with exactly one request: the one that followed the refusal.
-    let with_referrer: Vec<usize> = requests
-        .iter()
-        .filter(|request| request.header("referer").is_some())
-        .map(|request| request.index)
-        .collect();
-    assert_eq!(with_referrer, [1]);
+    // The first request went without the referrer. The server refused it, and from the retry on
+    // the referrer travelled with every request of this download (docs/roadmap.md, D23): a
+    // server that asks for it once may ask for it again.
+    assert_eq!(requests.len(), 1 + spans_of(150_000).len());
     assert_eq!(requests[0].header("referer"), None);
-    assert_eq!(requests[1].header("referer"), Some("http://pages.test/"));
+    for request in &requests[1..] {
+        assert_eq!(
+            request.header("referer"),
+            Some("http://pages.test/"),
+            "request {}",
+            request.index
+        );
+    }
     assert!(run.retries().is_empty());
+    assert_private(&run.report, &[&server]);
+}
+
+#[tokio::test]
+async fn a_server_that_wants_the_referrer_with_every_request_delivers_the_whole_file() {
+    let content = Content::new(86, 300_000);
+    let file = FileResource::new(content);
+    let refusals = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&refusals);
+    // Protection against deep links, as file hosts have it: nothing is served to a visitor who
+    // does not come from the page.
+    let server = TestServer::start(move |request| {
+        if request.header("referer") != Some("http://pages.test/") {
+            counted.fetch_add(1, Ordering::SeqCst);
+            return Reply::empty(403);
+        }
+        file.respond(request)
+    });
+    let lab = Lab::new();
+    let mut request = lab.request(&server.url("/protected.bin"));
+    request.referrer = Some("http://pages.test/downloads/list".to_owned());
+
+    let run = lab.run(request).await;
+
+    assert_file_is(&run.completed().path, content);
+    // One refusal, at the very start. Every span after it was served, in one generation and
+    // without the address ever being taken for an expired one.
+    assert_eq!(refusals.load(Ordering::SeqCst), 1);
+    assert_eq!(server.requests().len(), 1 + spans_of(300_000).len());
+    assert_eq!(run.report.generation, 0);
+    assert!(run.retries().is_empty());
+    assert!(run.notes().iter().all(|note| !note.contains("stopped working")));
+    assert_private(&run.report, &[&server]);
+}
+
+#[tokio::test]
+async fn a_referrer_that_no_server_asked_for_is_never_sent() {
+    let content = Content::new(87, 200_000);
+    let server = file_server(content);
+    let lab = Lab::new();
+    let mut request = lab.request(&server.url("/open.bin"));
+    request.referrer = Some("http://pages.test/where/the/link/was?q=private".to_owned());
+
+    let run = lab.run(request).await;
+
+    assert_file_is(&run.completed().path, content);
+    // The server never refused, so it was never told where the link was found.
+    let requests = server.requests();
+    assert_eq!(requests.len(), spans_of(200_000).len());
+    assert!(requests.iter().all(|request| request.header("referer").is_none()));
     assert_private(&run.report, &[&server]);
 }
 

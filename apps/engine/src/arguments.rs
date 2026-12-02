@@ -8,6 +8,7 @@
 //! ```
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use download_engine::{ConflictPolicy, Sha256Digest};
 
@@ -23,8 +24,9 @@ Options of `download`:
   --name <file name>       The name of the file. Without it the server or the address decides.
   --sha256 <hex>           The SHA-256 the finished file must have.
   --on-conflict <policy>   ask (the default), rename, overwrite or skip, when the name is taken.
-  --referrer <url>         The page the address was found on. Used only if the server refuses
-                           the first request without it.
+  --referrer <url>         The page the address was found on. Sent only if the server refuses
+                           the first request without it, and from then on with every
+                           request of this download.
   --max-bytes <n>          Stop when the file grows beyond this many bytes.
   --max-attempts <n>       Automatic retries in a row without progress before giving up.
   --events <format>        text (the default), json (one object per line), or none (only the
@@ -67,6 +69,10 @@ pub struct DownloadArguments {
     /// Certificate authorities to trust for this run, in DER form. Always empty in a plain build,
     /// which has no option that could fill it.
     pub trust_roots: Vec<Vec<u8>>,
+    /// How long every write to the file waits first, to measure a download whose disk cannot
+    /// keep up with the network. Always `None` in a plain build, which has no option that
+    /// could set it.
+    pub hold_writes: Option<Duration>,
 }
 
 /// What the harness was asked to do.
@@ -255,6 +261,7 @@ fn parse_download(words: impl Iterator<Item = String>) -> Result<Command, UsageE
         events: parse_events(&mut found)?,
         partials_dir: found.take("partials-dir")?.map(PathBuf::from),
         trust_roots: trust_roots(&mut found)?,
+        hold_writes: hold_writes(&mut found)?,
     };
     found.nothing_left()?;
     Ok(Command::Download(Box::new(arguments)))
@@ -293,6 +300,23 @@ fn trust_roots(found: &mut Found) -> Result<Vec<Vec<u8>>, UsageError> {
         Ok(Vec::new())
     } else {
         usage("`--trust-root` exists only in a build for measurements; this is not one")
+    }
+}
+
+/// The wait named with `--hold-writes`, in milliseconds. Only a measurement build has this
+/// option: it makes the disk the slow side on purpose, so that the buffer pool fills.
+#[cfg(feature = "measurement")]
+fn hold_writes(found: &mut Found) -> Result<Option<Duration>, UsageError> {
+    Ok(parse_number::<u64>(found, "hold-writes")?.map(Duration::from_millis))
+}
+
+/// A plain build writes as fast as the disk takes it. The option does not exist.
+#[cfg(not(feature = "measurement"))]
+fn hold_writes(found: &mut Found) -> Result<Option<Duration>, UsageError> {
+    if found.take_all("hold-writes").is_empty() {
+        Ok(None)
+    } else {
+        usage("`--hold-writes` exists only in a build for measurements; this is not one")
     }
 }
 
@@ -347,6 +371,7 @@ mod tests {
                 events: EventFormat::Text,
                 partials_dir: None,
                 trust_roots: Vec::new(),
+                hold_writes: None,
             }
         );
     }
@@ -466,6 +491,22 @@ mod tests {
     fn a_plain_build_cannot_be_told_to_trust_another_authority() {
         let message = mistake("download https://a.test/f --dir d --trust-root 3082");
         assert!(message.contains("only in a build for measurements"), "{message}");
+    }
+
+    #[cfg(not(feature = "measurement"))]
+    #[test]
+    fn a_plain_build_cannot_be_told_to_hold_its_writes_back() {
+        let message = mistake("download https://a.test/f --dir d --hold-writes 5");
+        assert!(message.contains("only in a build for measurements"), "{message}");
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn a_measurement_build_reads_how_long_to_hold_its_writes_back() {
+        let arguments = download("download https://a.test/f --dir d --hold-writes 5");
+        assert_eq!(arguments.hold_writes, Some(Duration::from_millis(5)));
+        assert_eq!(download("download https://a.test/f --dir d").hold_writes, None);
+        assert!(mistake("download https://a.test/f --dir d --hold-writes soon").contains("whole number"));
     }
 
     #[cfg(feature = "measurement")]

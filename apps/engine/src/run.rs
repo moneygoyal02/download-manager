@@ -68,6 +68,7 @@ fn environment(arguments: &DownloadArguments) -> Environment {
     let environment = {
         let mut environment = environment;
         environment.hooks.roots.clone_from(&arguments.trust_roots);
+        environment.hooks.sink = arguments.hold_writes.map(download_engine::testing::held_back_by);
         environment
     };
     environment

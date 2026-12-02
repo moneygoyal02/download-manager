@@ -1,0 +1,10 @@
+program: C:\download-manager\target\release\dlm-engine.exe (4229120 bytes, built 0 min ago)
+ok    the system's own HTTP stacks are not linked
+        17 libraries looked at
+ok    imports match the reviewed baseline
+        [libraries] 17 entries
+        [network] 18 entries
+        [certificates] 14 entries
+        [process] none
+        [dynamic] kernel32.dll!GetProcAddress, kernel32.dll!LoadLibraryA
+audit of engine (windows-x86_64): passed (2 checks)

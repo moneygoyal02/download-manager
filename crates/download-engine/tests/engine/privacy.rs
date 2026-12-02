@@ -81,11 +81,22 @@ async fn every_request_carries_exactly_the_headers_of_the_table() {
     };
     // The first request: a range, and nothing that depends on an answer.
     assert_eq!(header_names(&requests[0]), with(&["range"]));
-    // The one retry after the refusal: the same, with the referrer.
+    // The retry after the refusal: the same, with the referrer.
     assert_eq!(header_names(&requests[1]), with(&["range", "referer"]));
-    // Every later span: the range, made conditional on the entity tag. No referrer any more.
-    assert_eq!(header_names(&requests[2]), with(&["if-range", "range"]));
-    assert_eq!(header_names(&requests[3]), with(&["if-range", "range"]));
+    // Every later span: the range, made conditional on the entity tag, and the referrer, which
+    // stays once a server has asked for it (docs/roadmap.md, D23).
+    assert_eq!(
+        header_names(&requests[2]),
+        with(&["if-range", "range", "referer"])
+    );
+    assert_eq!(
+        header_names(&requests[3]),
+        with(&["if-range", "range", "referer"])
+    );
+    assert_eq!(requests[0].header("referer"), None);
+    for request in &requests[1..] {
+        assert_eq!(request.header("referer"), Some("http://pages.test/"));
+    }
 
     for request in &requests {
         assert_eq!(request.method, "GET");

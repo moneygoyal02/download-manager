@@ -125,6 +125,14 @@ pub mod testing {
     /// Sorts addresses into classes: in a test, says which loopback address plays a public host.
     pub type Classifier = Arc<dyn Fn(IpAddr) -> AddressClass + Send + Sync>;
 
+    /// A wrapper that makes every write to the partial file wait `delay` first, as a disk would
+    /// that cannot keep up with the network. What is written still reaches the file, so the
+    /// download ends with a real file. Tests use it, and the harness in its build for
+    /// measurements, to see a download with its buffer pool in full use.
+    pub fn held_back_by(delay: Duration) -> SinkWrapper {
+        Arc::new(move |sink| Box::new(segment_manager::testing::Faulty::around(sink).slowed_by(delay)))
+    }
+
     #[derive(Clone, Default)]
     pub struct Hooks {
         /// Certificate authorities to trust besides the system's and the built-in list.

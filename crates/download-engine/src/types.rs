@@ -25,7 +25,9 @@ pub struct DownloadRequest {
     pub conflict: ConflictPolicy,
     /// Who asked: decides which addresses the download may reach.
     pub origin: RequestOrigin,
-    /// The page the address was found on. Sent only in the one retry after a `403` at the start.
+    /// The page the address was found on. It is not sent unless a server refuses the first request
+    /// without it; from then on it goes with every request of this download, cut down as a
+    /// browser would cut it (docs/download-engine.md, section 4.4).
     pub referrer: Option<String>,
     /// The download stops when it grows beyond this many bytes.
     pub size_cap: Option<u64>,

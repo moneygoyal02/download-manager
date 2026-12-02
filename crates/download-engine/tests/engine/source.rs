@@ -400,6 +400,103 @@ async fn an_address_that_expires_is_asked_for_again_at_the_original_address() {
 }
 
 #[tokio::test]
+async fn an_address_that_expires_is_renewed_with_the_referrer_its_server_asked_for() {
+    let content = Content::new(114, 300_000);
+    let file = FileResource::new(content);
+    let issued = Arc::new(AtomicUsize::new(0));
+    let tokens = Arc::clone(&issued);
+    let used = Arc::new(std::sync::Mutex::new(
+        std::collections::HashMap::<String, usize>::new(),
+    ));
+    // The download page wants to know where its visitor comes from, on every visit. It then signs
+    // an address that serves two requests.
+    let server = TestServer::start(move |request| {
+        if request.path() == "/download" {
+            if request.header("referer") != Some("http://pages.test/") {
+                return Reply::empty(403);
+            }
+            let token = tokens.fetch_add(1, Ordering::SeqCst) + 1;
+            return Reply::redirect(302, &format!("/signed/{token}/file.bin"));
+        }
+        let mut used = used.lock().unwrap();
+        let uses = used.entry(request.path().to_owned()).or_insert(0);
+        *uses += 1;
+        if *uses > 2 {
+            return Reply::bytes(403, b"<html>This link has expired.</html>".to_vec());
+        }
+        file.respond(request)
+    });
+    let lab = Lab::new();
+    let mut request = lab.request(&server.url("/download"));
+    request.referrer = Some("http://pages.test/files/list?page=2".to_owned());
+
+    let run = lab.run(request).await;
+
+    assert_file_is(&run.completed().path, content);
+    assert_eq!(run.report.generation, 0);
+    assert!(run.retries().is_empty());
+    // Three signed addresses were needed. Each time one ran out, the original address was asked
+    // again, and it was asked with the referrer: without it the page would have refused, and the
+    // download would have ended as an expired address.
+    assert_eq!(issued.load(Ordering::SeqCst), 3);
+    let requests = server.requests();
+    let visits: Vec<Option<&str>> = requests
+        .iter()
+        .filter(|request| request.path() == "/download")
+        .map(|request| request.header("referer"))
+        .collect();
+    assert_eq!(
+        visits,
+        [
+            None,
+            Some("http://pages.test/"),
+            Some("http://pages.test/"),
+            Some("http://pages.test/"),
+        ]
+    );
+    // From the refusal on, every request of the download carried it.
+    assert!(
+        requests[1..]
+            .iter()
+            .all(|request| request.header("referer") == Some("http://pages.test/"))
+    );
+    assert_private(&run.report, &[&server]);
+}
+
+#[tokio::test]
+async fn a_download_that_starts_over_keeps_the_referrer_its_server_asked_for() {
+    let old = FileResource::new(Content::new(93, 250_000));
+    let new = replaced(&old, 94);
+    let new_content = new.content;
+    let refusals = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&refusals);
+    let server = TestServer::start(move |request| {
+        if request.header("referer") != Some("http://pages.test/") {
+            counted.fetch_add(1, Ordering::SeqCst);
+            return Reply::empty(403);
+        }
+        // Request 0 was refused. Requests 1 and 2 see the old file. Then it is replaced.
+        if request.index < 3 {
+            old.respond(request)
+        } else {
+            new.respond(request)
+        }
+    });
+    let lab = Lab::new();
+    let mut request = lab.request(&server.url("/replaced.bin"));
+    request.referrer = Some("http://pages.test/list".to_owned());
+
+    let run = lab.run(request).await;
+
+    assert_file_is(&run.completed().path, new_content);
+    assert_eq!(run.fresh_starts(), [(ErrorCode::SourceChanged, 1)]);
+    assert_eq!(run.report.generation, 1);
+    // The new start was not refused first: the server had shown that it wants the referrer.
+    assert_eq!(refusals.load(Ordering::SeqCst), 1);
+    assert_private(&run.report, &[&server]);
+}
+
+#[tokio::test]
 async fn an_address_that_cannot_be_renewed_waits_for_the_user_with_the_partial_file_kept() {
     let content = Content::new(112, 300_000);
     for expired_status in [403_u16, 410] {

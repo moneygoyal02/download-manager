@@ -402,7 +402,7 @@ A passing run on one OS is never taken as evidence for another: the engine suite
 
 State after Phase 4A, on Windows only (`reports/phase-4a.md`):
 
-- The unit and engine-integration layers exist for single-connection transfers: 133 engine cases against the fault-injection server, and every case that completes a file compares its SHA-256 with the generator's. The segmented, crash-recovery and filesystem layers belong to Phases 4B and 4C.
+- The unit and engine-integration layers exist for single-connection transfers: 137 engine cases against the fault-injection server, and every case that completes a file compares its SHA-256 with the generator's. The segmented, crash-recovery and filesystem layers belong to Phases 4B and 4C.
 - Fuzz targets wait for the Linux CI; property tests of the parsers, the name sanitiser and the range arithmetic stand in for them (`phase-4a-plan.md` §2.3, item 12).
 - The large-file layer has run by hand, as the 2 GiB and 8 GiB measurements of the report. It is not a nightly job yet, because no CI has run.
 - Disk faults are injected through the file-sink interface. The real size-limited volume is a Linux job.
@@ -505,7 +505,7 @@ Section 18.3 describes how these are enforced and tested.
 
 | Connection | When | What is sent | Control |
 |---|---|---|---|
-| The download's source hosts and their redirects | A download or preflight the user started | The request for that file: its URL and headers, plus that site's cookies or credentials only if the user provided them. `phase-4a-plan.md` §4.2 lists every header | Per download |
+| The download's source hosts and their redirects | A download or preflight the user started | The request for that file: its URL and headers, plus that site's cookies or credentials only if the user provided them. `download-engine.md` §4.4 lists every header | Per download |
 | The DNS server of the user's own connection | Before the first connection to a host that is given by name | The host name, asked by the operating system on the engine's behalf. Which server is asked, and how, is the operating system's and the network's setting | Inherent in connecting to a named host |
 | A proxy | Only when the user configured one | The same requests, through the proxy | Settings |
 | A media site, through yt-dlp | A media URL the user submitted | The tool's requests to that site | Per item |
@@ -577,7 +577,7 @@ The baseline also records every library the program is linked against, and the i
 | Sandboxed run: the same suite with the operating system's sandbox denying non-local network access | The same | macOS |
 | Process-tree capture: every connection made by the application's processes during idle and during a test download | The same, including the shell and the system WebView | Windows. Sampling without elevation on the development machine; a complete capture needs elevation and runs in CI, or locally only with the owner's approval |
 | Canary values: unique strings placed in the URL, the credentials, the referrer, the file name and the local folder of a test download, with the test server and a catch-all listener recording everything they receive. Cookies join them when the engine can send one (Phase 7) | The address and the credentials reach the source and nothing else; the file name, the folder and the names of the user and the machine go nowhere (PR-6) | Every run of the engine's tests, each OS. Windows so far |
-| Header table: the names of all headers the test server receives are compared with the documented table (`phase-4a-plan.md` §4.2) | Nothing is sent that is not listed (PR-6) | Every engine test, each OS. Windows so far |
+| Header table: the names of all headers the test server receives are compared with the documented table (`download-engine.md` §4.4) | Nothing is sent that is not listed (PR-6) | Every engine test, each OS. Windows so far |
 | Certificate check: a test certificate names a revocation list, a revocation responder and an issuer address that all point at a catch-all listener, once in a certificate that is accepted and once in one that is refused | Checking a certificate contacts nobody (PR-2, PR-6) | Every run of the engine's tests |
 | Sockets of the running harness: Windows is asked about once a second which connections, listening sockets and datagram sockets `dlm-engine` has while it downloads (`scripts\engine-network.ps1`) | Seen from outside the program: every connection goes to the source, and it listens on nothing (PR-2, PR-10) | Windows. Sampling: a connection shorter than a second can be missed |
 | Page isolation self-test: inside the real WebView the page tries twenty ways of causing a request against listeners on the loopback interface, for TCP and for UDP: fetch, XMLHttpRequest, WebSocket, EventSource, beacon, image, media, script, style sheet, worker, connection and fetch hints, a peer connection, WebTransport, frame, pop-up, form, a link, a navigation, and one attempt that uses names instead of addresses. The listeners must see nothing at all. In a second run the WebView's own network log is read as well, which also shows a name lookup: no lookup, no connection attempt, nothing sent | The page cannot transmit (PR-6) | Every platform the shell runs on. Windows so far |

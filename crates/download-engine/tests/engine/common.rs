@@ -24,7 +24,7 @@ pub const SECOND_LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
 /// The length of every request span in the tests, unless a test changes it.
 pub const SPAN: u64 = 64 * KIB;
 
-/// Every header the engine may send (docs/phase-4a-plan.md, section 4.2), in lower case.
+/// Every header the engine may send (docs/download-engine.md, section 4.4), in lower case.
 const HEADERS_ALWAYS: [&str; 4] = ["accept", "accept-encoding", "host", "user-agent"];
 const HEADERS_SOMETIMES: [&str; 4] = ["authorization", "if-range", "range", "referer"];
 
@@ -302,7 +302,8 @@ pub fn spans_of(length: u64) -> Vec<Option<(u64, Option<u64>)>> {
 ///
 /// - the engine reached out to these servers and to nothing else, whether or not it was answered;
 /// - the servers received nothing but GET and HEAD requests without a body;
-/// - every request carried the headers of the table in section 4.2 and no others.
+/// - every request carried the headers of the table in docs/download-engine.md, section 4.4, and
+///   no others.
 #[track_caller]
 pub fn assert_private(report: &Report, servers: &[&TestServer]) {
     assert_talked_only_to(&report.connections, servers);

@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | **Approved by the owner on 2026-12-02, carried out the same day and delivered with `reports/phase-4a.md`.** Not closed: one exit criterion, the memory target, is with the owner (section 15, and D22 in `roadmap.md`). Section 14 records the owner's answers and section 15 the outcome. Sections 1 to 13 are the plan as it was approved |
-| Revision | 3 (2026-12-02): the outcome recorded in section 15. Revision 2 recorded the owner's answers in section 14; revision 1 was the plan as presented |
+| Status | **Closed on 2026-12-02.** Approved by the owner, carried out and reported on the same day (`reports/phase-4a.md`). Section 14 records the owner's answers to the plan, section 15 the outcome as it was delivered, and section 16 the owner's review that closed the phase. Sections 1 to 13 are the plan as it was approved |
+| Revision | 4 (2026-12-02): the owner's review recorded in section 16. Revision 3 recorded the outcome in section 15, revision 2 the owner's answers in section 14; revision 1 was the plan as presented |
 | Builds on | `roadmap.md` §4 (row 4A), `download-engine.md`, `security.md`, `architecture.md` §4, §13 and §18 |
 
 ## 1. Scope, conditions and order
@@ -582,3 +582,15 @@ No version of a direct dependency differs from section 6.1. One crate behind the
 Conditions 1 to 5 and 7 did not occur. Nothing was installed, no command ran elevated, no system setting was changed, no dependency beyond section 6 was added, nothing was written outside the locations of section 3, no privacy check failed, and the engine connected to the test servers and, once, to the address of decision D20. Free space on C: was 145 GiB before the measurements and 153 GiB when this section was written; while they ran, at most 8 GiB more was in use.
 
 Condition 6 occurred: the memory criterion could have been met only by changing the target, or by changing the engine so that every download takes its whole pool at the start. I did neither, and the question is with the owner as D22.
+
+## 16. The owner's review (2026-12-02)
+
+Section 15 is the outcome as it was delivered. This section records what the owner answered and what followed.
+
+| Asked in | Answer | What followed |
+|---|---|---|
+| The memory target (15.1; `roadmap.md`, D22) | Option A: keep the engine as built, reword the target as a ceiling that does not depend on file size, and add one measurement that compares the two sizes like with like | `performance.md` §1 now says: the peak memory of one transfer never exceeds the buffer pool of its mode by more than 8 MiB, whatever the file size, and two transfers that both fill the pool differ by less than 8 MiB. Measured with every write held back by 5 ms, so that both sizes fill the pool: 256 MiB peaked at 20.23 to 20.32 MiB in three runs, 8 GiB at 20.23 MiB, 0.07 MiB apart. Over all 18 measured transfers the most any exceeded its pool was 4.36 MiB |
+| The referrer on later requests (`roadmap.md`, D23, a) | Yes | Built: once a server has refused the first request without the referrer, the referrer goes with every later request of that download. Six tests, among them a server that demands it with every request and now delivers the whole file |
+| The referrer along a redirect to another origin (D23, b) | Yes, as built | No change to the code. The rule is written down in `download-engine.md` §4.4, which now holds the table of everything a download sends; the table of section 4.2 above stays as it was first approved |
+
+With the target in the wording the owner decided, the fifth exit criterion of section 10 is met, and with it all ten. **Phase 4A is closed, verified on Windows only.** Linux, macOS and CI remain "not run".

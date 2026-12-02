@@ -4,8 +4,8 @@
 |---|---|
 | Phase | 4A, as planned in `phase-4a-plan.md` |
 | Date | 2026-12-02 |
-| State | **Delivered. Not closed: one exit criterion is with the owner.** Built and tested on Windows. Nine of the ten exit criteria are met. The memory target is not met as it is written (section 6.4). I changed neither the target nor the engine to make it pass, and ask in section 7.1 |
-| Commits | `9b2602c` to `0af8836` on `main`, and the commit that adds this report. Local only; nothing is pushed |
+| State | **Closed on 2026-12-02.** It was delivered with one exit criterion open: the memory target was not met as it was written. The owner decided that, and a question about the referrer, on the same day; section 9 records the answers and what followed. Built and tested on Windows |
+| Commits | `9b2602c` to `e1af6e7` on `main`, and the commit that records the owner's review. Local only; nothing is pushed |
 | Verified on | Windows 11, this development machine. Linux and macOS: not built, not run. CI: not run |
 
 Everything below was actually run, and every number was actually measured, on the machine and under the conditions stated with it. Where something was not run, it says so.
@@ -524,3 +524,95 @@ Everything this report cites is in `docs/reports/data/phase-4a/`.
 | `real-site-check.jsonl` | The events of the download of section 5.6, as the harness printed them |
 | `third-party-packages.md` | Every third-party package with its licence and its role |
 | `planned-dependencies.md` | The dependency graph as planned, written before the phase began |
+
+## 9. The owner's review (2026-12-02)
+
+Sections 1 to 8 are the report as it was delivered. This section records what the owner answered, and what was done about it.
+
+| Item | Answer | What follows |
+|---|---|---|
+| The memory target (section 7.1, D22) | Option A: keep the engine as built, reword the target as a ceiling that does not depend on file size, and add one measurement that compares the two sizes like with like | Section 9.1. With the target in its new wording the last exit criterion is met |
+| May the referrer stay for the later requests of a download whose server demanded it? (section 7.2, a) | Yes | Built and tested: section 9.2 |
+| May it go along a redirect to another origin, cut down to the origin of the page? (section 7.2, b) | Yes, as built | No change to the code. The rule is now written down in one place, `download-engine.md` §4.4 |
+
+**Phase 4A is closed, verified on Windows only.** Linux, macOS and CI remain "not run".
+
+### 9.1 The memory target, reworded and measured like with like
+
+The target in `performance.md` §1 now reads: the peak engine memory of one transfer never exceeds the buffer pool of its mode by more than 8 MiB, whatever the file size; and two transfers that both fill the pool differ by less than 8 MiB.
+
+The second part needs a 256 MiB transfer that fills its pool, which it does not do by itself on this disk. So the disk was made the slow side on purpose. The build for measurements has a second option, `--hold-writes`, which makes every write to the file wait first; a plain build refuses it, like `--trust-root`. Both sizes were then run with the same build and the same wait of 5 ms.
+
+| | |
+|---|---|
+| When | 2026-12-02, 16:04 to 16:05, on the machine and under the conditions of section 6.1; total processor load 18 % to 27 % |
+| Program | The build for measurements of the closing source, 4,233,728 bytes |
+| Disk writes | 8.75 GiB |
+
+| Transfer, every write held back by 5 ms | Runs | Buffers in use at most, of 16 | Peak private memory, MiB | Peak working set, MiB |
+|---|---:|---|---|---|
+| 256 MiB | 3 | 16, 16, 16 | 20.32, 20.23, 20.30 | 29.07, 29.45, 29.15 |
+| 8 GiB | 1 | 16 | 20.23 | 29.47 |
+
+Every file had the SHA-256 of what the server generated, over one connection, with 7 threads at most. The throughput of these runs, about 150 MiB/s, is what the wait leaves and means nothing.
+
+| Part of the target | Measured | Result |
+|---|---|---|
+| No transfer exceeds its buffer pool by more than 8 MiB | Over all 18 measured transfers, the highest peak was 20.36 MiB with a pool of 16: $20.36 - 16 = 4.36\ \text{MiB}$ | Met |
+| Two transfers that both fill the pool differ by less than 8 MiB | 256 MiB and 8 GiB, the middle run of each: $\lvert 20.23 - 20.30 \rvert = 0.07\ \text{MiB}$ | Met |
+
+The comparison the first wording named, the two sizes as they ran, is still 13.06 MiB and is no longer judged: it measures how far the pool filled.
+
+`scripts\engine-measure.ps1` has the two new scenarios, `held` and `held-large`, and judges the target in its new wording over every row the output folder holds. The four new rows are in `engine-runs.csv` beside the fourteen of section 6.2, which are unchanged.
+
+### 9.2 The referrer, as decided
+
+The rule, in full in `download-engine.md` §4.4:
+
+- A referrer that was supplied is not sent unless a server refuses the first request without it.
+- From that retry on it goes with every request of the same download: every span, a new walk from the original address when the address has expired, and the first request after a fresh start.
+- Its value is cut down as a browser cuts it by default, for each destination anew, and it follows a redirect in that form, also to another origin.
+
+What changed in the code is small: the coordinator remembers that a server asked, and no longer takes the referrer off the requests that follow.
+
+| Test | Shows |
+|---|---|
+| `a_server_that_wants_the_referrer_with_every_request_delivers_the_whole_file` | The case of section 7.2: one refusal at the start, then every span is served. Before, this download ended as an expired address after its first megabyte |
+| `a_refusal_at_the_start_is_tried_once_more_with_the_referrer_which_then_stays` | The first request goes without it; every later one carries the cut-down value |
+| `a_referrer_that_no_server_asked_for_is_never_sent` | A supplied referrer stays on this machine while no server refuses |
+| `an_address_that_expires_is_renewed_with_the_referrer_its_server_asked_for` | A signed address that runs out twice: each new walk from the original address carries the referrer, and the transfer goes on in one generation |
+| `a_download_that_starts_over_keeps_the_referrer_its_server_asked_for` | After the file changed on the server, the new start is not refused first |
+| `every_request_carries_exactly_the_headers_of_the_table` | The table of headers, with `Referer` now on the later spans as well |
+
+To see that these tests test the new rule, I put the old behaviour back for one run: exactly five of them failed, and nothing else.
+
+One limit stays, and is listed in `download-engine.md` §19: the referrer is used only when a server refuses the first request. A server that lets the first request pass and demands the referrer later is still taken for one whose address has expired.
+
+The table of everything a download sends now lives in `download-engine.md` §4.4, since it is no longer the table the plan was approved with; the plan keeps its own as it was.
+
+### 9.3 The closing build
+
+| Check | Result |
+|---|---|
+| Format, lints (also for the harness with its measurement feature), type-check, ESLint, Prettier | Clean |
+| Rust tests, `cargo test --workspace` | **573 passed, 0 failed.** `dlm-desktop` 42, `dlm-engine` 24, `download-engine` 199 (55 unit, 144 in the integration program), `ipc-protocol` 21, `network-manager` 118, `platform-services` 32, `segment-manager` 20, `service-host` 17, `storage` 13, `test-support` 37, `xtask` 50 |
+| The engine's test program | 144 tests: 137 run the engine, and 134 of those compare the engine's record of its connections; 7 test the helpers. Twenty consecutive runs: all 2,880 executions passed, in 152 s |
+| The harness's tests with its measurement feature; the shell's in the production configuration; interface tests | 24; 42; 28. All pass |
+| `cargo xtask check-types`, `check-architecture`, `licenses` | 26 generated files up to date; 14 checks pass; every package meets the policy. No dependency was added or changed |
+| `cargo xtask audit-binary engine`, `desktop`, `engine-tests` | All pass against their baselines, which did not change |
+| Harness test and socket readings on the built program | 28 of 28; 9 of 9, with one connection in each of 47 readings over 25 s |
+
+The harness as it stands: `target\release\dlm-engine.exe`, 4,229,120 bytes, SHA-256 `ef0eca21ab5be8df935e4cf2d351cd72cf58d9a1eb0290c159a2d8ca62ea3aba`, linked at 16:12.
+
+Data added at closing, in `docs/reports/data/phase-4a/`:
+
+| File | What it is |
+|---|---|
+| `engine-runs.csv`, `engine-summary.json` | Four more rows, the held transfers of section 9.1, and their summary. The summary also holds the target as it is judged now |
+| `engine-audit-closing.txt`, `engine-harness-test-closing.txt`, `engine-network-closing.json` | The audit, the harness test and the socket readings of the closing build. The files without `closing` in their names are those of the report as delivered |
+
+### 9.4 Still open from section 8.1
+
+The owner's instance of the desktop program, started at 08:55, was still running when the phase was closed. So the renamed file `target\release\dlm-desktop.in-use-20261202-134634.exe` is still in use by it, and the smoke test and the isolation self-test of the rebuilt desktop program have still not been repeated. Both follow when that instance has quit. Nothing in Phase 4A changed the desktop program's own source, and the rebuilt program passes its audit against the unchanged baseline.
+
+Next is Phase 4B. Its plan comes first, and no code for it is written until the owner has approved the plan.

@@ -342,6 +342,10 @@ pub(crate) struct Coordinator {
     rewalked: bool,
     /// Ranges are not asked for any more: the server showed that it cannot be trusted with them.
     plain_only: bool,
+    /// A server refused the first request without the referrer. From then on the referrer goes
+    /// with every request of this download, cut down for each destination as the network layer
+    /// always cuts it (docs/roadmap.md, D23). Until then it is not sent at all.
+    referrer_wanted: bool,
     range_support: RangeSupport,
     identity: IdentityStrength,
     /// What the end of the transfer showed. `Pending` until then.
@@ -383,6 +387,7 @@ impl Coordinator {
             range_faults: 0,
             rewalked: false,
             plain_only: false,
+            referrer_wanted: false,
             range_support: RangeSupport::Unknown,
             identity: IdentityStrength::None,
             integrity: IntegrityLevel::Pending,
@@ -550,9 +555,6 @@ impl Coordinator {
     async fn open(&mut self, net: &Net) -> Result<bool, Stop> {
         self.set_state(DownloadState::Connecting);
         let first_length = self.config.spans.span_length(0, Duration::ZERO);
-        // The referrer travels with one request only: the one that follows a 403.
-        let mut referrer: Option<CheckedUrl> = None;
-        let mut referrer_tried = false;
 
         // Each round sends one request: with a range; without one if the range led nowhere; and
         // once more with the referrer if the server refused. Every way back to the top closes
@@ -563,7 +565,7 @@ impl Coordinator {
             } else {
                 next_span(0, first_length, None)
             };
-            let mut request = net.original.clone().with_referrer(referrer.take());
+            let mut request = net.original.clone().with_referrer(self.referrer_for(net));
             if let Some(span) = span {
                 request = request.with_range(ByteRange::Span {
                     first: span.first,
@@ -614,11 +616,12 @@ impl Coordinator {
                         "the server answered 416 to a request without a range",
                     ))));
                 }
-                403 if net.referrer.is_some() && !referrer_tried => {
-                    self.board
-                        .note("the server refused the request (403); trying once more with the referrer");
-                    referrer_tried = true;
-                    referrer.clone_from(&net.referrer);
+                403 if net.referrer.is_some() && !self.referrer_wanted => {
+                    self.board.note(
+                        "the server refused the request (403); trying once more with the referrer, \
+                         which stays with this download from here on",
+                    );
+                    self.referrer_wanted = true;
                 }
                 _ => return Err(self.status_stop(&head, false)),
             }
@@ -658,7 +661,9 @@ impl Coordinator {
         self.establish(net, &head, TransferMode::Ranged, accepted.total)
             .await?;
         self.source.ranged = Some(Ranged {
-            target: request.with_referrer(None),
+            // The request as it was answered. If a server asked for the referrer it is still on it,
+            // and goes with every span.
+            target: request,
             hop,
             validators: head.validators.clone(),
             tag_ignored: false,
@@ -884,12 +889,13 @@ impl Coordinator {
                     let request = net
                         .original
                         .clone()
+                        .with_referrer(self.referrer_for(net))
                         .with_range(range)
                         .with_if_range(self.conditional_tag());
                     let fetched = self.fetch(net, request).await?;
                     // The redirects may end somewhere else now.
                     if let Some(ranged) = self.source.ranged.as_mut() {
-                        ranged.target = fetched.request.with_referrer(None);
+                        ranged.target = fetched.request;
                         ranged.hop = fetched.hop;
                     }
                     self.final_url = Some(fetched.response.head().url.redacted());
@@ -914,6 +920,16 @@ impl Coordinator {
             outcome = net.session.send(&request, hop) => outcome,
         };
         Ok(outcome?)
+    }
+
+    /// The referrer to attach to a request that starts at the original address: none, until a
+    /// server has refused a request without it.
+    fn referrer_for(&self, net: &Net) -> Option<CheckedUrl> {
+        if self.referrer_wanted {
+            net.referrer.clone()
+        } else {
+            None
+        }
     }
 
     /// The entity tag to send in `If-Range`: a strong one, unless it has been set aside.
