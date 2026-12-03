@@ -18,8 +18,8 @@ use download_engine::{
 use network_manager::testing::StaticResolver;
 use network_manager::{Resolver, Resolving};
 use test_support::{
-    Content, FileResource, Leaf, Limits, Offered, Options, ProxyOptions, Reply, TestAuthority, TestProxy,
-    TestServer, TlsVersions, Way,
+    Content, FileResource, Leaf, Limits, Offered, Options, ProxyKind, ProxyOptions, Reply, TestAuthority,
+    TestProxy, TestServer, TlsVersions, Way,
 };
 
 use crate::common::{
@@ -170,121 +170,141 @@ fn assert_private_through(report: &Report, proxy: &TestProxy, servers: &[&TestSe
 }
 
 // ---------------------------------------------------------------------------------------------
-// An HTTP proxy
+// The same downloads through each kind of proxy
 // ---------------------------------------------------------------------------------------------
 
+/// A proxy of each kind the engine can speak to at this step of the phase.
+fn kinds() -> [ProxyOptions; 2] {
+    [ProxyOptions::http(), ProxyOptions::socks5()]
+}
+
+/// How a proxy of that kind is asked for a source that is reached with or without TLS.
+fn way_of(kind: ProxyKind, secure: bool) -> Way {
+    match (kind, secure) {
+        (ProxyKind::Socks5, _) => Way::Socks,
+        (_, false) => Way::Forward,
+        (_, true) => Way::Tunnel,
+    }
+}
+
 #[tokio::test]
-async fn a_file_goes_through_an_http_proxy_on_one_connection_over_http_and_over_https() {
+async fn a_file_goes_through_a_proxy_on_one_connection_over_http_and_over_https() {
     let authority = TestAuthority::new("Trusted Test Authority");
-    for (secure, way) in [(false, Way::Forward), (true, Way::Tunnel)] {
-        let content = Content::new(700 + u64::from(secure), 300_000);
-        let server = source(content, secure.then_some(&authority), None);
-        let proxy = proxy_knowing_the_sources(ProxyOptions::http());
-        let (lab, watched) = lab_through(&proxy);
-        let lab = lab.trusting(&authority);
+    for options in kinds() {
+        for secure in [false, true] {
+            let content = Content::new(700 + u64::from(secure), 300_000);
+            let server = source(content, secure.then_some(&authority), None);
+            let proxy = proxy_knowing_the_sources(options.clone());
+            let way = way_of(proxy.kind(), secure);
+            let (lab, watched) = lab_through(&proxy);
+            let lab = lab.trusting(&authority);
 
-        let mut request = lab.request(&server.url_for_host("files.test", "/through/file.bin?token=abc"));
-        request.expected_sha256 = Sha256Digest::from_hex(&content.sha256_hex());
-        let run = lab.run(request).await;
+            let mut request = lab.request(&server.url_for_host("files.test", "/through/file.bin?token=abc"));
+            request.expected_sha256 = Sha256Digest::from_hex(&content.sha256_hex());
+            let run = lab.run(request).await;
 
-        let completed = run.completed();
-        assert_file_is(&completed.path, content);
-        assert_eq!(completed.integrity, IntegrityLevel::HashVerified, "{way:?}");
-        assert_eq!(completed.path, lab.path().join("file.bin"));
-        assert_eq!(run.report.mode, Some(TransferMode::Ranged), "{way:?}");
-        assert_eq!((run.report.retries, run.report.generation), (0, 0), "{way:?}");
-        assert_eq!(
-            run.states(),
-            [
-                DownloadState::Connecting,
-                DownloadState::Downloading,
-                DownloadState::Verifying,
-                DownloadState::Completed
-            ],
-            "{way:?}"
-        );
+            let completed = run.completed();
+            assert_file_is(&completed.path, content);
+            assert_eq!(completed.integrity, IntegrityLevel::HashVerified, "{way:?}");
+            assert_eq!(completed.path, lab.path().join("file.bin"));
+            assert_eq!(run.report.mode, Some(TransferMode::Ranged), "{way:?}");
+            assert_eq!((run.report.retries, run.report.generation), (0, 0), "{way:?}");
+            assert_eq!(
+                run.states(),
+                [
+                    DownloadState::Connecting,
+                    DownloadState::Downloading,
+                    DownloadState::Verifying,
+                    DownloadState::Completed
+                ],
+                "{way:?}"
+            );
 
-        // One connection to the proxy, one from the proxy to the source, and every request of
-        // the download on it.
-        assert_eq!((proxy.connections(), server.connections()), (1, 1), "{way:?}");
-        let passages = proxy.passages();
-        assert!(
-            passages.iter().all(|passage| passage.asked.way == way),
-            "{passages:?}"
-        );
-        assert!(passages.iter().all(|passage| passage.asked.named), "{passages:?}");
-        assert!(
-            passages
-                .iter()
-                .all(|passage| passage.asked.offered == Offered::Nothing),
-            "{passages:?}"
-        );
-        match way {
-            // The proxy passed each request on, one for one.
-            Way::Forward => assert_eq!(passages.len(), server.requests().len()),
-            // One tunnel, and whatever went through it the proxy cannot say.
-            _ => assert_eq!(passages.len(), 1),
+            // One connection to the proxy, one from the proxy to the source, and every request
+            // of the download on it.
+            assert_eq!((proxy.connections(), server.connections()), (1, 1), "{way:?}");
+            let passages = proxy.passages();
+            assert!(
+                passages.iter().all(|passage| passage.asked.way == way),
+                "{passages:?}"
+            );
+            assert!(passages.iter().all(|passage| passage.asked.named), "{passages:?}");
+            assert!(
+                passages
+                    .iter()
+                    .all(|passage| passage.asked.offered == Offered::Nothing),
+                "{passages:?}"
+            );
+            match way {
+                // The proxy passed each request on, one for one.
+                Way::Forward => assert_eq!(passages.len(), server.requests().len()),
+                // One way through, and whatever went through it the proxy cannot say.
+                Way::Tunnel | Way::Socks => assert_eq!(passages.len(), 1, "{way:?}"),
+            }
+            assert_eq!(run.report.requests as usize, server.requests().len(), "{way:?}");
+            assert!(server.content_coverage(content.len()).is_exact(), "{way:?}");
+
+            // The name of the source went to the proxy and to nobody here, and the record says
+            // of it that the address rules could say nothing about where it leads.
+            assert_eq!(watched.asked(), Vec::<String>::new(), "{way:?}");
+            let destination = format!("files.test:{}", server.port());
+            assert_eq!(
+                run.report.connections.names_left_to_a_proxy(),
+                [destination.as_str()],
+                "{way:?}"
+            );
+            assert_eq!(run.report.connections.connected, [proxy.address()], "{way:?}");
+            assert_private_through(&run.report, &proxy, &[&server]);
         }
-        assert_eq!(run.report.requests as usize, server.requests().len(), "{way:?}");
-        assert!(server.content_coverage(content.len()).is_exact(), "{way:?}");
-
-        // The name of the source went to the proxy and to nobody here, and the record says of
-        // it that the address rules could say nothing about where it leads.
-        assert_eq!(watched.asked(), Vec::<String>::new(), "{way:?}");
-        let destination = format!("files.test:{}", server.port());
-        assert_eq!(
-            run.report.connections.names_left_to_a_proxy(),
-            [destination.as_str()],
-            "{way:?}"
-        );
-        assert_eq!(run.report.connections.connected, [proxy.address()], "{way:?}");
-        assert_private_through(&run.report, &proxy, &[&server]);
     }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_file_goes_through_an_http_proxy_on_several_connections_over_http_and_over_https() {
+async fn a_file_goes_through_a_proxy_on_several_connections_over_http_and_over_https() {
     let authority = TestAuthority::new("Trusted Test Authority");
-    for secure in [false, true] {
-        for connections in [2_usize, 4, 8] {
-            let content = Content::new(710 + connections as u64 + 10 * u64::from(secure), 1_500_000);
-            let server = source(content, secure.then_some(&authority), Some(1024 * KIB));
-            let proxy = proxy_knowing_the_sources(ProxyOptions::http());
-            let (lab, watched) = lab_through(&proxy);
-            let lab = with_connections(lab.trusting(&authority), connections);
+    for options in kinds() {
+        for secure in [false, true] {
+            for connections in [2_usize, 4, 8] {
+                let content = Content::new(710 + connections as u64 + 10 * u64::from(secure), 1_500_000);
+                let server = source(content, secure.then_some(&authority), Some(1024 * KIB));
+                let proxy = proxy_knowing_the_sources(options.clone());
+                let way = way_of(proxy.kind(), secure);
+                let (lab, watched) = lab_through(&proxy);
+                let lab = with_connections(lab.trusting(&authority), connections);
 
-            let run = lab
-                .fetch(&server.url_for_host("files.test", "/several.bin"))
-                .await;
+                let run = lab
+                    .fetch(&server.url_for_host("files.test", "/several.bin"))
+                    .await;
 
-            let what = format!("{connections} connections, secure: {secure}");
-            let completed = run.completed();
-            assert_file_is(&completed.path, content);
-            assert_eq!(run.report.mode, Some(TransferMode::Ranged), "{what}");
-            assert_eq!(run.report.bytes, content.len(), "{what}");
-            // As many connections as the download was given, all at work at once and never one
-            // more: at the proxy, and behind it at the source.
-            assert_eq!(proxy.peak_connections(), connections, "{what}");
-            assert_eq!(proxy.connections(), connections as u64, "{what}");
-            assert_eq!(server.peak_connections(), connections, "{what}");
-            assert_eq!(server.connections(), connections as u64, "{what}");
-            assert_eq!(
-                (run.report.most_connections, run.report.connections_opened),
-                (connections, connections as u64),
-                "{what}"
-            );
-            // Every byte of the file was asked for once and none twice.
-            let coverage = server.content_coverage(content.len());
-            assert!(coverage.is_exact(), "{what}: {coverage:?}");
-            assert!(server.served().iter().all(|served| served.complete), "{what}");
-            assert_eq!((run.report.retries, run.report.generation), (0, 0), "{what}");
-            assert_eq!(lab.files(), ["several.bin"], "{what}");
-            if secure {
-                // A tunnel for each connection, and nothing else asked of the proxy.
-                assert_eq!(proxy.passages().len(), connections, "{what}");
+                let what = format!("{connections} connections, {way:?}");
+                let completed = run.completed();
+                assert_file_is(&completed.path, content);
+                assert_eq!(run.report.mode, Some(TransferMode::Ranged), "{what}");
+                assert_eq!(run.report.bytes, content.len(), "{what}");
+                // As many connections as the download was given, all at work at once and never
+                // one more: at the proxy, and behind it at the source.
+                assert_eq!(proxy.peak_connections(), connections, "{what}");
+                assert_eq!(proxy.connections(), connections as u64, "{what}");
+                assert_eq!(server.peak_connections(), connections, "{what}");
+                assert_eq!(server.connections(), connections as u64, "{what}");
+                assert_eq!(
+                    (run.report.most_connections, run.report.connections_opened),
+                    (connections, connections as u64),
+                    "{what}"
+                );
+                // Every byte of the file was asked for once and none twice.
+                let coverage = server.content_coverage(content.len());
+                assert!(coverage.is_exact(), "{what}: {coverage:?}");
+                assert!(server.served().iter().all(|served| served.complete), "{what}");
+                assert_eq!((run.report.retries, run.report.generation), (0, 0), "{what}");
+                assert_eq!(lab.files(), ["several.bin"], "{what}");
+                if way != Way::Forward {
+                    // One way through for each connection, and nothing else asked of the proxy.
+                    assert_eq!(proxy.passages().len(), connections, "{what}");
+                }
+                assert_eq!(watched.asked(), Vec::<String>::new(), "{what}");
+                assert_private_through(&run.report, &proxy, &[&server]);
             }
-            assert_eq!(watched.asked(), Vec::<String>::new(), "{what}");
-            assert_private_through(&run.report, &proxy, &[&server]);
         }
     }
 }
@@ -294,175 +314,196 @@ async fn the_sign_in_of_a_proxy_reaches_the_proxy_with_every_connection_and_neve
     let authority = TestAuthority::new("Trusted Test Authority");
     // "downloader:open sesame", as it stands in a header.
     const SIGN_IN: &str = "ZG93bmxvYWRlcjpvcGVuIHNlc2FtZQ";
-    for secure in [false, true] {
-        let content = Content::new(730 + u64::from(secure), 800_000);
-        let server = source(content, secure.then_some(&authority), Some(1024 * KIB));
-        let proxy = proxy_knowing_the_sources(ProxyOptions::http().wanting("downloader", "open sesame"));
-        let setting = Proxy::parse(&proxy.url())
-            .unwrap()
-            .with_credentials(Credentials::new("downloader", "open sesame"));
-        let (lab, _) = lab_with(setting, "");
-        let lab = with_connections(lab.trusting(&authority), 4);
+    for options in kinds() {
+        for secure in [false, true] {
+            let content = Content::new(730 + u64::from(secure), 800_000);
+            let server = source(content, secure.then_some(&authority), Some(1024 * KIB));
+            let proxy = proxy_knowing_the_sources(options.clone().wanting("downloader", "open sesame"));
+            let way = way_of(proxy.kind(), secure);
+            let setting = Proxy::parse(&proxy.url())
+                .unwrap()
+                .with_credentials(Credentials::new("downloader", "open sesame"));
+            let (lab, _) = lab_with(setting, "");
+            let lab = with_connections(lab.trusting(&authority), 4);
 
-        // The source has credentials of its own, written into the address.
-        let address = server
-            .url_for_host("files.test", "/signed.bin")
-            .replace("://", "://reader:s3cret@");
-        let run = lab.fetch(&address).await;
+            // The source has credentials of its own, written into the address.
+            let address = server
+                .url_for_host("files.test", "/signed.bin")
+                .replace("://", "://reader:s3cret@");
+            let run = lab.fetch(&address).await;
 
-        assert_file_is(&run.completed().path, content);
-        assert_eq!(proxy.connections(), 4, "secure: {secure}");
-        // Whatever was asked of the proxy came with the sign-in, and was let through.
-        let passages = proxy.passages();
-        assert!(!passages.is_empty());
-        for passage in &passages {
-            assert_eq!(
-                passage.asked.offered,
-                Offered::Account {
-                    user: "downloader".to_owned(),
-                    password: "open sesame".to_owned()
-                },
-                "{passage:?}"
-            );
-            assert!(
-                matches!(passage.outcome, test_support::Outcome::Reached(_)),
-                "{passage:?}"
-            );
-        }
-        assert_eq!(proxy.account().not_signed_in, 0);
-
-        // The source got its own credentials with every request, and nothing of the proxy's:
-        // no header of that name, and the sign-in in no header of any name.
-        let requests = server.requests();
-        assert!(!requests.is_empty());
-        for request in &requests {
-            // "reader:s3cret" in base64.
-            assert_eq!(
-                request.header("authorization"),
-                Some("Basic cmVhZGVyOnMzY3JldA==")
-            );
-            assert_eq!(request.header("proxy-authorization"), None);
-            for (name, value) in &request.headers {
+            assert_file_is(&run.completed().path, content);
+            assert_eq!(proxy.connections(), 4, "{way:?}");
+            // Whatever was asked of the proxy came with the sign-in, and was let through.
+            let passages = proxy.passages();
+            assert!(!passages.is_empty());
+            for passage in &passages {
+                assert_eq!(
+                    passage.asked.offered,
+                    Offered::Account {
+                        user: "downloader".to_owned(),
+                        password: "open sesame".to_owned()
+                    },
+                    "{passage:?}"
+                );
                 assert!(
-                    !value.contains(SIGN_IN),
-                    "{name} carries the proxy's sign-in to the source"
+                    matches!(passage.outcome, test_support::Outcome::Reached(_)),
+                    "{passage:?}"
                 );
             }
-        }
-        // And it is in nothing the download says of itself.
-        let said = format!("{:?} {:?} {:?}", run.outcome, run.report, run.events);
-        for secret in ["sesame", "downloader", SIGN_IN, "s3cret"] {
-            assert!(!said.contains(secret), "{secret} in {said}");
-        }
-        if let Some(record) = &run.record {
-            let on_record = format!("{record:?}");
-            for secret in ["sesame", "downloader", SIGN_IN, "s3cret"] {
-                assert!(!on_record.contains(secret), "{secret} on record: {on_record}");
+            assert_eq!(proxy.account().not_signed_in, 0, "{way:?}");
+
+            // The source got its own credentials with every request, and nothing of the
+            // proxy's: no header of that name, and the sign-in in no header of any name.
+            let requests = server.requests();
+            assert!(!requests.is_empty());
+            for request in &requests {
+                // "reader:s3cret" in base64.
+                assert_eq!(
+                    request.header("authorization"),
+                    Some("Basic cmVhZGVyOnMzY3JldA==")
+                );
+                assert_eq!(request.header("proxy-authorization"), None);
+                for (name, value) in &request.headers {
+                    assert!(
+                        !value.contains(SIGN_IN) && !value.contains("sesame"),
+                        "{name} carries the proxy's sign-in to the source"
+                    );
+                }
             }
+            // And it is in nothing the download says of itself.
+            let said = format!("{:?} {:?} {:?}", run.outcome, run.report, run.events);
+            for secret in ["sesame", "downloader", SIGN_IN, "s3cret"] {
+                assert!(!said.contains(secret), "{secret} in {said}");
+            }
+            if let Some(record) = &run.record {
+                let on_record = format!("{record:?}");
+                for secret in ["sesame", "downloader", SIGN_IN, "s3cret"] {
+                    assert!(!on_record.contains(secret), "{secret} on record: {on_record}");
+                }
+            }
+            assert_private_through(&run.report, &proxy, &[&server]);
         }
-        assert_private_through(&run.report, &proxy, &[&server]);
     }
 }
 
 #[tokio::test]
 async fn a_proxy_that_wants_a_sign_in_leaves_the_download_waiting_for_the_user() {
     let authority = TestAuthority::new("Trusted Test Authority");
-    for secure in [false, true] {
-        let content = Content::new(740 + u64::from(secure), 100_000);
-        let server = source(content, secure.then_some(&authority), None);
-        let proxy = proxy_knowing_the_sources(ProxyOptions::http().wanting("downloader", "open sesame"));
-        let address = server.url_for_host("files.test", "/waiting.bin");
+    for options in kinds() {
+        for secure in [false, true] {
+            let content = Content::new(740 + u64::from(secure), 100_000);
+            let server = source(content, secure.then_some(&authority), None);
+            let proxy = proxy_knowing_the_sources(options.clone().wanting("downloader", "open sesame"));
+            let way = way_of(proxy.kind(), secure);
+            let address = server.url_for_host("files.test", "/waiting.bin");
 
-        let nobody = Proxy::parse(&proxy.url()).unwrap();
-        let wrong = nobody
-            .clone()
-            .with_credentials(Credentials::new("downloader", "open says me"));
-        for (setting, words) in [
-            (nobody, "asks for a user and a password, and was given none"),
-            (wrong, "did not accept the user and the password it was given"),
-        ] {
-            let (lab, watched) = lab_with(setting, "");
-            let lab = lab.trusting(&authority);
-            let run = lab.fetch(&address).await;
+            let nobody = Proxy::parse(&proxy.url()).unwrap();
+            let wrong = nobody
+                .clone()
+                .with_credentials(Credentials::new("downloader", "open says me"));
+            // What each kind of proxy is said to want, in the words of the failure.
+            let (none_given, not_accepted) = match proxy.kind() {
+                ProxyKind::Socks5 => (
+                    "asks for a sign-in, and was given no user and no password".to_owned(),
+                    "did not accept the user and the password it was given".to_owned(),
+                ),
+                _ => (
+                    "asks for a user and a password, and was given none (407)".to_owned(),
+                    "did not accept the user and the password it was given (407)".to_owned(),
+                ),
+            };
+            for (setting, words) in [(nobody, none_given), (wrong, not_accepted)] {
+                let (lab, watched) = lab_with(setting, "");
+                let lab = lab.trusting(&authority);
+                let run = lab.fetch(&address).await;
 
-            let (kind, failure) = run.attention();
-            assert_eq!(kind, AttentionKind::Credentials, "secure: {secure}");
-            assert_eq!(failure.code, ErrorCode::ProxyAuthRequired, "secure: {secure}");
-            assert_eq!(
-                failure.detail,
-                format!("the proxy {} {words} (407)", proxy.url()),
-                "secure: {secure}"
-            );
-            assert_eq!(run.report.state, DownloadState::NeedsAttention);
-            // Asked once and not again: a second try would be refused as the first was.
-            assert!(run.retries().is_empty(), "{:?}", run.retries());
-            assert_eq!(run.report.requests, 1);
-            // Nothing was written, and the wrong password is in nothing the download says.
-            assert_eq!(lab.files(), Vec::<String>::new());
-            let said = format!(
-                "{:?} {:?} {:?} {:?}",
-                run.outcome, run.report, run.events, run.record
-            );
-            assert!(!said.contains("says me"), "{said}");
-            assert_eq!(watched.asked(), Vec::<String>::new());
-            assert_eq!(run.report.connections.opened, [proxy.address()]);
+                let (kind, failure) = run.attention();
+                assert_eq!(kind, AttentionKind::Credentials, "{way:?}");
+                assert_eq!(failure.code, ErrorCode::ProxyAuthRequired, "{way:?}");
+                assert_eq!(
+                    failure.detail,
+                    format!("the proxy {} {words}", proxy.url()),
+                    "{way:?}"
+                );
+                assert_eq!(run.report.state, DownloadState::NeedsAttention);
+                // Asked once and not again: a second try would be refused as the first was.
+                assert!(run.retries().is_empty(), "{:?}", run.retries());
+                assert_eq!(run.report.requests, 1);
+                // Nothing was written, and the wrong password is in nothing the download says.
+                assert_eq!(lab.files(), Vec::<String>::new());
+                let said = format!(
+                    "{:?} {:?} {:?} {:?}",
+                    run.outcome, run.report, run.events, run.record
+                );
+                assert!(!said.contains("says me"), "{said}");
+                assert_eq!(watched.asked(), Vec::<String>::new());
+                assert_eq!(run.report.connections.opened, [proxy.address()]);
+            }
+            // The source heard nothing: the proxy let nothing through.
+            assert_eq!(server.connections(), 0, "{way:?}");
+            assert_eq!(proxy.account().not_signed_in, 2, "{way:?}");
+            proxy.assert_downloads_only();
         }
-        // The source heard nothing: the proxy let nothing through.
-        assert_eq!(server.connections(), 0, "secure: {secure}");
-        assert_eq!(proxy.account().not_signed_in, 2, "secure: {secure}");
-        proxy.assert_downloads_only();
     }
 }
 
 #[tokio::test]
 async fn every_hop_of_a_redirect_goes_the_way_the_setting_says_for_its_own_address() {
     let content = Content::new(750, 200_000);
-    let file = FileResource::new(content);
-    let direct = TestServer::start(move |request| file.respond(request));
-    let behind_the_proxy = {
-        let target = direct.url_for_host("mirror.test", "/final.bin");
-        TestServer::start(move |request| match request.path() {
-            "/start" => Reply::redirect(302, "/second"),
-            "/second" => Reply::redirect(307, &target),
-            _ => Reply::empty(404),
-        })
-    };
-    let proxy = proxy_knowing_the_sources(ProxyOptions::http());
-    // `mirror.test` is reached without the proxy; everything else through it. The loopback
-    // interface plays the internet here: a source that only the proxy can place counts as a
-    // public host, and a public host may redirect to another one.
-    let (lab, watched) = lab_with(Proxy::parse(&proxy.url()).unwrap(), "mirror.test");
-    let lab = lab.with_public_loopback();
+    for options in kinds() {
+        let file = FileResource::new(content);
+        let direct = TestServer::start(move |request| file.respond(request));
+        let behind_the_proxy = {
+            let target = direct.url_for_host("mirror.test", "/final.bin");
+            TestServer::start(move |request| match request.path() {
+                "/start" => Reply::redirect(302, "/second"),
+                "/second" => Reply::redirect(307, &target),
+                _ => Reply::empty(404),
+            })
+        };
+        let proxy = proxy_knowing_the_sources(options);
+        let kind = proxy.kind();
+        // `mirror.test` is reached without the proxy; everything else through it. The loopback
+        // interface plays the internet here: a source that only the proxy can place counts as
+        // a public host, and a public host may redirect to another one.
+        let (lab, watched) = lab_with(Proxy::parse(&proxy.url()).unwrap(), "mirror.test");
+        let lab = lab.with_public_loopback();
 
-    let run = lab
-        .fetch(&behind_the_proxy.url_for_host("files.test", "/start"))
-        .await;
+        let run = lab
+            .fetch(&behind_the_proxy.url_for_host("files.test", "/start"))
+            .await;
 
-    assert_file_is(&run.completed().path, content);
-    let first = format!("files.test:{}", behind_the_proxy.port());
-    let last = format!("mirror.test:{}", direct.port());
-    let record = &run.report.connections;
-    assert_eq!(record.requested, [first.clone(), last.clone()]);
-    // The first two hops went through the proxy, the third to its source.
-    assert_eq!(record.via, [(first.clone(), proxy.url())]);
-    assert_eq!(record.names_left_to_a_proxy(), [first.as_str()]);
-    assert_eq!(record.connected, [proxy.address(), direct.address()]);
-    assert_eq!(record.resolved, [("mirror.test".to_owned(), LOOPBACK)]);
-    // The one name that was looked up here is the one that needs no proxy.
-    assert!(
-        watched.asked().iter().all(|name| name == "mirror.test"),
-        "{:?}",
-        watched.asked()
-    );
-    assert!(!watched.asked().is_empty());
+        assert_file_is(&run.completed().path, content);
+        let first = format!("files.test:{}", behind_the_proxy.port());
+        let last = format!("mirror.test:{}", direct.port());
+        let record = &run.report.connections;
+        assert_eq!(record.requested, [first.clone(), last.clone()], "{kind:?}");
+        // The first two hops went through the proxy, the third to its source.
+        assert_eq!(record.via, [(first.clone(), proxy.url())], "{kind:?}");
+        assert_eq!(record.names_left_to_a_proxy(), [first.as_str()], "{kind:?}");
+        assert_eq!(record.connected, [proxy.address(), direct.address()], "{kind:?}");
+        assert_eq!(
+            record.resolved,
+            [("mirror.test".to_owned(), LOOPBACK)],
+            "{kind:?}"
+        );
+        // The one name that was looked up here is the one that needs no proxy.
+        assert!(
+            watched.asked().iter().all(|name| name == "mirror.test"),
+            "{kind:?}: {:?}",
+            watched.asked()
+        );
+        assert!(!watched.asked().is_empty(), "{kind:?}");
 
-    assert_eq!(behind_the_proxy.requests().len(), 2);
-    assert_eq!(proxy.reached(), [behind_the_proxy.address()]);
-    assert!(direct.content_coverage(content.len()).is_exact());
-    proxy.assert_downloads_only();
-    for server in [&behind_the_proxy, &direct] {
-        server.assert_downloads_only();
-        assert_headers_are_the_documented_ones(server);
+        assert_eq!(behind_the_proxy.requests().len(), 2, "{kind:?}");
+        assert_eq!(proxy.reached(), [behind_the_proxy.address()], "{kind:?}");
+        assert!(direct.content_coverage(content.len()).is_exact(), "{kind:?}");
+        proxy.assert_downloads_only();
+        for server in [&behind_the_proxy, &direct] {
+            server.assert_downloads_only();
+            assert_headers_are_the_documented_ones(server);
+        }
     }
 }
 

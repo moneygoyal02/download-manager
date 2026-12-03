@@ -33,6 +33,7 @@ mod request;
 mod resolver;
 mod response;
 mod session;
+mod socks;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod trust;

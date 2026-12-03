@@ -173,11 +173,17 @@ async fn eventually(condition: impl Fn() -> bool) -> bool {
     condition()
 }
 
+/// A proxy of each kind that is reached without TLS: an HTTP proxy and a SOCKS5 proxy. What
+/// holds of the way through a proxy holds of both.
+fn plain_kinds() -> [ProxyOptions; 2] {
+    [ProxyOptions::http(), ProxyOptions::socks5()]
+}
+
 /// Whether the engine can speak to a proxy of this kind at this step of the phase. For a kind it
 /// cannot speak to yet, a request ends where speaking to the proxy would begin: the socket to
 /// the proxy was opened and nothing was sent on it.
 fn is_built(kind: ProxyKind) -> bool {
-    kind == ProxyKind::Http
+    kind != ProxyKind::Https
 }
 
 #[track_caller]
@@ -283,28 +289,33 @@ async fn a_source_by_name_is_never_looked_up_here_when_it_goes_through_a_proxy()
 #[tokio::test]
 async fn a_proxy_that_is_named_by_its_address_needs_no_lookup_at_all() {
     let content = Content::new(32, 10_000);
-    let server = file_server(content);
-    let proxy = TestProxy::start(ProxyOptions::http().knowing("files.test", LOOPBACK));
-    let resolver = Watched::new();
-    let session = session(&resolver, through(&proxy.url()));
+    for options in plain_kinds() {
+        let server = file_server(content);
+        let proxy = TestProxy::start(options.knowing("files.test", LOOPBACK));
+        let kind = proxy.kind();
+        let resolver = Watched::new();
+        let session = session(&resolver, through(&proxy.url()));
 
-    let (status, bytes) = take(
-        &session,
-        &Request::get(url(&server.url_for_host("files.test", "/file"))),
-    )
-    .await;
-    assert_eq!((status, bytes), (200, content.to_vec()));
+        let (status, bytes) = take(
+            &session,
+            &Request::get(url(&server.url_for_host("files.test", "/file"))),
+        )
+        .await;
+        assert_eq!((status, bytes), (200, content.to_vec()), "{kind:?}");
 
-    assert_eq!(resolver.asked(), Vec::<String>::new());
-    let record = session.connections();
-    assert!(record.resolved.is_empty(), "{record:?}");
-    assert_eq!(record.opened, [proxy.address()]);
-    assert_eq!(record.connected, [proxy.address()]);
-    assert_eq!(
-        record.via,
-        [(format!("files.test:{}", server.port()), proxy.url())]
-    );
-    assert_eq!(proxy.reached(), [server.address()]);
+        assert_eq!(resolver.asked(), Vec::<String>::new(), "{kind:?}");
+        let record = session.connections();
+        assert!(record.resolved.is_empty(), "{kind:?}: {record:?}");
+        assert_eq!(record.opened, [proxy.address()], "{kind:?}");
+        assert_eq!(record.connected, [proxy.address()], "{kind:?}");
+        assert_eq!(
+            record.via,
+            [(format!("files.test:{}", server.port()), proxy.url())],
+            "{kind:?}"
+        );
+        assert_eq!(proxy.reached(), [server.address()], "{kind:?}");
+        proxy.assert_downloads_only();
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -379,122 +390,140 @@ async fn an_address_the_rules_refuse_is_refused_as_before_whichever_way_it_would
 async fn where_a_proxy_stands_is_not_judged_by_the_rules_for_a_source() {
     let content = Content::new(37, 5_000);
     let server = file_server(content);
-    let proxy = TestProxy::start(ProxyOptions::http().knowing("files.test", LOOPBACK));
     let source = url(&server.url_for_host("files.test", "/file"));
 
-    // Three sets of rules under which a source at the proxy's address would not be connected to:
-    // an address the user did not type and has not confirmed, and rules that take the loopback
-    // interface for a link-local address or for no destination at all.
-    let unconfirmed = AddressPolicy::new(RequestOrigin::Captured);
-    let link_local = typed().with_classifier(|_| AddressClass::LinkLocal);
-    let unusable = typed().with_classifier(|_| AddressClass::Unusable);
+    for options in plain_kinds() {
+        let proxy = TestProxy::start(options.knowing("files.test", LOOPBACK));
+        let kind = proxy.kind();
+        // Three sets of rules under which a source at the proxy's address would not be connected
+        // to: an address the user did not type and has not confirmed, and rules that take the
+        // loopback interface for a link-local address or for no destination at all.
+        let unconfirmed = AddressPolicy::new(RequestOrigin::Captured);
+        let link_local = typed().with_classifier(|_| AddressClass::LinkLocal);
+        let unusable = typed().with_classifier(|_| AddressClass::Unusable);
 
-    for (policy, what) in [
-        (unconfirmed, "not typed"),
-        (link_local, "link-local"),
-        (unusable, "unusable"),
-    ] {
-        // Once with the proxy by its address, once by its name.
-        for setting in [proxy.url(), proxy.url_for_host("proxy.test")] {
-            let resolver = Watched::new();
-            let session = Session::new(config(policy.clone(), &resolver, through(&setting))).unwrap();
+        for (policy, what) in [
+            (unconfirmed, "not typed"),
+            (link_local, "link-local"),
+            (unusable, "unusable"),
+        ] {
+            // Once with the proxy by its address, once by its name.
+            for setting in [proxy.url(), proxy.url_for_host("proxy.test")] {
+                let resolver = Watched::new();
+                let session = Session::new(config(policy.clone(), &resolver, through(&setting))).unwrap();
 
-            let (status, bytes) = take(&session, &Request::get(source.clone())).await;
-            assert_eq!((status, &bytes), (200, &content.to_vec()), "{what} {setting}");
-            let record = session.connections();
-            assert_eq!(record.opened, [proxy.address()], "{what} {setting}");
-            assert_eq!(record.connected, [proxy.address()], "{what} {setting}");
+                let (status, bytes) = take(&session, &Request::get(source.clone())).await;
+                assert_eq!(
+                    (status, &bytes),
+                    (200, &content.to_vec()),
+                    "{kind:?} {what} {setting}"
+                );
+                let record = session.connections();
+                assert_eq!(record.opened, [proxy.address()], "{kind:?} {what} {setting}");
+                assert_eq!(record.connected, [proxy.address()], "{kind:?} {what} {setting}");
+            }
         }
+        assert_eq!(proxy.connections(), 6, "{kind:?}");
+        proxy.assert_downloads_only();
     }
-    assert_eq!(proxy.connections(), 6);
-    proxy.assert_downloads_only();
 }
 
 #[tokio::test]
 async fn a_redirect_from_a_source_that_only_the_proxy_can_place_is_judged_as_one_from_a_public_host() {
     let content = Content::new(38, 5_000);
-    let file = FileResource::new(content);
-    let target = TestServer::start(move |request| file.respond(request));
-    let by_address = target.url("/file");
-    let by_name = target.url_for_host("mirror.test", "/file");
-    let redirecting = TestServer::start(move |request| match request.path() {
-        "/to-an-address" => Reply::redirect(302, &by_address),
-        "/to-a-name" => Reply::redirect(302, &by_name),
-        _ => Reply::empty(404),
-    });
-    let proxy = TestProxy::start(
-        ProxyOptions::http()
-            .knowing("files.test", LOOPBACK)
-            .knowing("mirror.test", LOOPBACK),
-    );
-    let resolver = Watched::new();
+    for options in plain_kinds() {
+        let file = FileResource::new(content);
+        let target = TestServer::start(move |request| file.respond(request));
+        let by_address = target.url("/file");
+        let by_name = target.url_for_host("mirror.test", "/file");
+        let redirecting = TestServer::start(move |request| match request.path() {
+            "/to-an-address" => Reply::redirect(302, &by_address),
+            "/to-a-name" => Reply::redirect(302, &by_name),
+            _ => Reply::empty(404),
+        });
+        let proxy = TestProxy::start(
+            options
+                .knowing("files.test", LOOPBACK)
+                .knowing("mirror.test", LOOPBACK),
+        );
+        let kind = proxy.kind();
+        let resolver = Watched::new();
 
-    // The source was given by name and reached through the proxy: where it is, nobody here
-    // knows. It may be a host on the internet, so its redirect to an address of the local
-    // network is refused, as it is without a proxy for a host that is known to be public.
-    let session_one = session(&resolver, through(&proxy.url()));
-    let error = fetch(
-        &session_one,
-        Request::get(url(&redirecting.url_for_host("files.test", "/to-an-address"))),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.code, ErrorCode::UrlBlocked, "{error}");
-    assert!(error.detail.contains("a public host redirected"), "{error}");
-    assert!(target.requests().is_empty());
+        // The source was given by name and reached through the proxy: where it is, nobody here
+        // knows. It may be a host on the internet, so its redirect to an address of the local
+        // network is refused, as it is without a proxy for a host that is known to be public.
+        let session_one = session(&resolver, through(&proxy.url()));
+        let error = fetch(
+            &session_one,
+            Request::get(url(&redirecting.url_for_host("files.test", "/to-an-address"))),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::UrlBlocked, "{kind:?}: {error}");
+        assert!(
+            error.detail.contains("a public host redirected"),
+            "{kind:?}: {error}"
+        );
+        assert!(target.requests().is_empty(), "{kind:?}");
 
-    // The same source, given by its address: an address of the local network, which may
-    // redirect within it, with a proxy between as without one.
-    let fetched = fetch(
-        &session_one,
-        Request::get(url(&redirecting.url("/to-an-address"))),
-    )
-    .await
-    .unwrap();
-    assert_eq!(fetched.response.head().status, 200);
-    assert_eq!(fetched.hop, Hop::RedirectFrom(AddressClass::Loopback));
-    assert_eq!(fetched.response.head().remote_address, Some(target.address()));
-    drop(fetched);
-    assert_eq!(target.requests().len(), 1);
+        // The same source, given by its address: an address of the local network, which may
+        // redirect within it, with a proxy between as without one.
+        let fetched = fetch(
+            &session_one,
+            Request::get(url(&redirecting.url("/to-an-address"))),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fetched.response.head().status, 200, "{kind:?}");
+        assert_eq!(fetched.hop, Hop::RedirectFrom(AddressClass::Loopback), "{kind:?}");
+        assert_eq!(
+            fetched.response.head().remote_address,
+            Some(target.address()),
+            "{kind:?}"
+        );
+        drop(fetched);
+        assert_eq!(target.requests().len(), 1, "{kind:?}");
 
-    // A redirect to a name is followed through the proxy. The name is the proxy's to look up,
-    // and the record says of both names that the rules could say nothing about them.
-    let session_two = session(&resolver, through(&proxy.url()));
-    let fetched = fetch(
-        &session_two,
-        Request::get(url(&redirecting.url_for_host("files.test", "/to-a-name"))),
-    )
-    .await
-    .unwrap();
-    assert_eq!(fetched.response.head().status, 200);
-    assert_eq!(fetched.hop, Hop::RedirectFrom(AddressClass::Public));
-    let mut body = fetched.response.into_body();
-    assert_eq!(read_all(&mut body).await.unwrap(), content.to_vec());
-    let record = session_two.connections();
-    assert_eq!(
-        record.names_left_to_a_proxy(),
-        [
-            format!("files.test:{}", redirecting.port()),
-            format!("mirror.test:{}", target.port())
-        ]
-    );
-    assert_eq!(record.connected, [proxy.address()]);
+        // A redirect to a name is followed through the proxy. The name is the proxy's to look
+        // up, and the record says of both names that the rules could say nothing about them.
+        let session_two = session(&resolver, through(&proxy.url()));
+        let fetched = fetch(
+            &session_two,
+            Request::get(url(&redirecting.url_for_host("files.test", "/to-a-name"))),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fetched.response.head().status, 200, "{kind:?}");
+        assert_eq!(fetched.hop, Hop::RedirectFrom(AddressClass::Public), "{kind:?}");
+        let mut body = fetched.response.into_body();
+        assert_eq!(read_all(&mut body).await.unwrap(), content.to_vec(), "{kind:?}");
+        let record = session_two.connections();
+        assert_eq!(
+            record.names_left_to_a_proxy(),
+            [
+                format!("files.test:{}", redirecting.port()),
+                format!("mirror.test:{}", target.port())
+            ],
+            "{kind:?}"
+        );
+        assert_eq!(record.connected, [proxy.address()], "{kind:?}");
 
-    // The user's word for one download lets the refused redirect through.
-    let mut overridden = typed();
-    overridden.allow_local_after_public_redirect = true;
-    let session_three = Session::new(config(overridden, &resolver, through(&proxy.url()))).unwrap();
-    let fetched = fetch(
-        &session_three,
-        Request::get(url(&redirecting.url_for_host("files.test", "/to-an-address"))),
-    )
-    .await
-    .unwrap();
-    assert_eq!(fetched.response.head().status, 200);
+        // The user's word for one download lets the refused redirect through.
+        let mut overridden = typed();
+        overridden.allow_local_after_public_redirect = true;
+        let session_three = Session::new(config(overridden, &resolver, through(&proxy.url()))).unwrap();
+        let fetched = fetch(
+            &session_three,
+            Request::get(url(&redirecting.url_for_host("files.test", "/to-an-address"))),
+        )
+        .await
+        .unwrap();
+        assert_eq!(fetched.response.head().status, 200, "{kind:?}");
 
-    // Nothing of all this was looked up here.
-    assert_eq!(resolver.asked(), Vec::<String>::new());
-    proxy.assert_downloads_only();
+        // Nothing of all this was looked up here.
+        assert_eq!(resolver.asked(), Vec::<String>::new(), "{kind:?}");
+        proxy.assert_downloads_only();
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -828,44 +857,47 @@ async fn a_certificate_that_does_not_check_is_refused_inside_a_tunnel_as_it_is_w
     let content = Content::new(41, 1_000);
     let resolver = Watched::new();
 
-    let cases = [
-        // Issued by an authority nobody trusts.
-        (
-            stranger.issue(&Leaf::for_names(&["files.test"])),
-            "trusted authority",
-        ),
-        // For another name than the one that was asked for.
-        (trusted.issue(&Leaf::for_names(&["elsewhere.test"])), "host name"),
-        (
-            trusted.issue(&Leaf::for_names(&["files.test"]).expired()),
-            "expired",
-        ),
-    ];
-    for (identity, reason) in cases {
-        let file = FileResource::new(content);
-        let server = TestServer::start_tls(&identity.tls(TlsVersions::Both), move |request| {
-            file.respond(request)
-        });
-        let proxy = TestProxy::start(ProxyOptions::http().knowing("files.test", LOOPBACK));
-        let session = session_trusting(&trusted, &resolver, through(&proxy.url()));
+    for options in plain_kinds() {
+        let cases = [
+            // Issued by an authority nobody trusts.
+            (
+                stranger.issue(&Leaf::for_names(&["files.test"])),
+                "trusted authority",
+            ),
+            // For another name than the one that was asked for.
+            (trusted.issue(&Leaf::for_names(&["elsewhere.test"])), "host name"),
+            (
+                trusted.issue(&Leaf::for_names(&["files.test"]).expired()),
+                "expired",
+            ),
+        ];
+        for (identity, reason) in cases {
+            let file = FileResource::new(content);
+            let server = TestServer::start_tls(&identity.tls(TlsVersions::Both), move |request| {
+                file.respond(request)
+            });
+            let proxy = TestProxy::start(options.clone().knowing("files.test", LOOPBACK));
+            let kind = proxy.kind();
+            let session = session_trusting(&trusted, &resolver, through(&proxy.url()));
 
-        let error = session
-            .send(
-                &Request::get(url(&server.url_for_host("files.test", "/file"))),
-                Hop::First,
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, ErrorCode::TlsError, "{reason}: {error}");
-        assert!(!error.transient, "{reason}");
-        assert!(error.detail.contains(reason), "{reason}: {error}");
-        // The failure is the source's certificate and is not laid at the proxy's door.
-        assert!(!error.detail.contains("the proxy"), "{error}");
+            let error = session
+                .send(
+                    &Request::get(url(&server.url_for_host("files.test", "/file"))),
+                    Hop::First,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::TlsError, "{kind:?} {reason}: {error}");
+            assert!(!error.transient, "{kind:?} {reason}");
+            assert!(error.detail.contains(reason), "{kind:?} {reason}: {error}");
+            // The failure is the source's certificate and is not laid at the proxy's door.
+            assert!(!error.detail.contains("the proxy"), "{error}");
 
-        // The tunnel was opened; no request went into it.
-        assert_eq!(proxy.passages().len(), 1, "{reason}");
-        assert!(server.requests().is_empty(), "{reason}");
-        assert_eq!(session.connection_count().open, 0, "{reason}");
+            // The way through the proxy was opened; no request went into it.
+            assert_eq!(proxy.passages().len(), 1, "{kind:?} {reason}");
+            assert!(server.requests().is_empty(), "{kind:?} {reason}");
+            assert_eq!(session.connection_count().open, 0, "{kind:?} {reason}");
+        }
     }
 }
 
@@ -1040,62 +1072,69 @@ async fn a_wait_that_is_given_up_says_whether_it_was_the_proxy_or_the_source_tha
         Session::new(config).unwrap()
     };
 
-    // A proxy that takes its time over the request for a tunnel.
-    let server = secure_file_server(&authority, Content::new(45, 1_000));
-    let slow = TestProxy::start_with(ProxyOptions::http().knowing("files.test", LOOPBACK), |_| {
-        Answer::through().delayed(Duration::from_secs(3))
-    });
-    let session = impatient(through(&slow.url()));
-    let started = Instant::now();
-    let error = session
-        .send(
-            &Request::get(url(&server.url_for_host("files.test", "/file"))),
-            Hop::First,
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::NetTimeout, "{error}");
-    assert!(error.transient && !error.turned_away, "{error}");
-    assert_eq!(
-        error.detail,
-        format!(
-            "the proxy {}: the connection could not be made in time",
-            slow.url()
-        )
-    );
-    assert!(
-        started.elapsed() < Duration::from_secs(2),
-        "{:?}",
-        started.elapsed()
-    );
-    assert_eq!(session.connection_count().open, 0);
-    assert_eq!(server.connections(), 0);
+    for options in plain_kinds() {
+        // A proxy that takes its time over what it was asked.
+        let server = secure_file_server(&authority, Content::new(45, 1_000));
+        let slow = TestProxy::start_with(options.clone().knowing("files.test", LOOPBACK), |_| {
+            Answer::through().delayed(Duration::from_secs(3))
+        });
+        let kind = slow.kind();
+        let session = impatient(through(&slow.url()));
+        let started = Instant::now();
+        let error = session
+            .send(
+                &Request::get(url(&server.url_for_host("files.test", "/file"))),
+                Hop::First,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::NetTimeout, "{kind:?}: {error}");
+        assert!(error.transient && !error.turned_away, "{kind:?}: {error}");
+        assert_eq!(
+            error.detail,
+            format!(
+                "the proxy {}: the connection could not be made in time",
+                slow.url()
+            ),
+            "{kind:?}"
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "{kind:?}: {:?}",
+            started.elapsed()
+        );
+        assert_eq!(session.connection_count().open, 0, "{kind:?}");
+        assert_eq!(server.connections(), 0, "{kind:?}");
 
-    // A proxy that opens the tunnel at once, to a source that accepts the connection and never
-    // says a word: the wait was for the source, and the failure does not name the proxy.
-    let silent = CatchAll::start();
-    let quick = TestProxy::start(ProxyOptions::http().knowing("files.test", LOOPBACK));
-    let session = impatient(through(&quick.url()));
-    let error = session
-        .send(
-            &Request::get(url(&format!(
-                "https://files.test:{}/file",
-                silent.address().port()
-            ))),
-            Hop::First,
-        )
-        .await
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::NetTimeout, "{error}");
-    assert_eq!(error.detail, "the connection could not be made in time");
-    assert_eq!(session.connection_count().open, 0);
-    assert_eq!(quick.reached(), [silent.address()]);
-    // What the source was sent through the tunnel is the beginning of TLS, and nothing of the
-    // request for the tunnel.
-    assert!(eventually(|| silent.captures().len() == 1).await);
-    let heard = &silent.captures()[0].bytes;
-    assert_eq!(heard.first(), Some(&0x16), "{heard:?}");
-    assert!(!heard.windows(7).any(|window| window == b"CONNECT"));
+        // A proxy that opens the way at once, to a source that accepts the connection and never
+        // says a word: the wait was for the source, and the failure does not name the proxy.
+        let silent = CatchAll::start();
+        let quick = TestProxy::start(options.knowing("files.test", LOOPBACK));
+        let session = impatient(through(&quick.url()));
+        let error = session
+            .send(
+                &Request::get(url(&format!(
+                    "https://files.test:{}/file",
+                    silent.address().port()
+                ))),
+                Hop::First,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::NetTimeout, "{kind:?}: {error}");
+        assert_eq!(
+            error.detail, "the connection could not be made in time",
+            "{kind:?}"
+        );
+        assert_eq!(session.connection_count().open, 0, "{kind:?}");
+        assert_eq!(quick.reached(), [silent.address()], "{kind:?}");
+        // What the source was sent through the proxy is the beginning of TLS, and nothing of
+        // what was said to the proxy.
+        assert!(eventually(|| silent.captures().len() == 1).await, "{kind:?}");
+        let heard = &silent.captures()[0].bytes;
+        assert_eq!(heard.first(), Some(&0x16), "{kind:?}: {heard:?}");
+        assert!(!heard.windows(7).any(|window| window == b"CONNECT"), "{kind:?}");
+    }
 }
 
 #[tokio::test]
@@ -1106,8 +1145,13 @@ async fn each_line_has_a_connection_of_its_own_through_the_proxy_and_uses_it_aga
     let secure = secure_file_server(&authority, content);
     let resolver = Watched::new();
 
-    for server in [&plain, &secure] {
-        let proxy = TestProxy::start(ProxyOptions::http().knowing("files.test", LOOPBACK));
+    for (server, options) in [
+        (&plain, ProxyOptions::http()),
+        (&secure, ProxyOptions::http()),
+        (&plain, ProxyOptions::socks5()),
+        (&secure, ProxyOptions::socks5()),
+    ] {
+        let proxy = TestProxy::start(options.knowing("files.test", LOOPBACK));
         let session = session_trusting(&authority, &resolver, through(&proxy.url()));
         let address = url(&server.url_for_host("files.test", "/file"));
         let before = server.connections();
@@ -1161,6 +1205,359 @@ async fn each_line_has_a_connection_of_its_own_through_the_proxy_and_uses_it_aga
         assert!(eventually(|| proxy.open_connections() == 0).await);
         proxy.assert_downloads_only();
     }
+    assert_eq!(resolver.asked(), Vec::<String>::new());
+}
+
+// ---------------------------------------------------------------------------------------------
+// What a SOCKS5 proxy is asked and told
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_socks5_proxy_is_given_the_source_as_the_download_names_it_and_the_source_gets_the_usual_requests()
+{
+    let authority = TestAuthority::new("Trusted Test Authority");
+    let content = Content::new(46, 10_000);
+    let plain = file_server(content);
+    let secure = secure_file_server(&authority, content);
+    let proxy = TestProxy::start(
+        ProxyOptions::socks5()
+            .wanting("downloader", "open sesame")
+            .knowing("files.test", LOOPBACK),
+    );
+    let resolver = Watched::new();
+    let session = session_trusting(
+        &authority,
+        &resolver,
+        through_as(&proxy, "downloader", "open sesame"),
+    );
+
+    // A source by name over `http`, with everything the engine can add to a request.
+    let by_name = plain.url_for_host("files.test", "/dir/file.bin?token=abc");
+    let request = Request::get(url(&by_name))
+        .with_range(ByteRange::Span { first: 0, last: 99 })
+        .with_credentials(Some(Credentials::new("user", "secret")))
+        .with_referrer(Some(url("http://pages.test/list?page=2")));
+    let (status, bytes) = take(&session, &request).await;
+    assert_eq!((status, bytes), (206, content.bytes(0..100)));
+    // A source by name over `https`, and one that is written as an address.
+    let (status, bytes) = take(
+        &session,
+        &Request::get(url(&secure.url_for_host("files.test", "/file"))),
+    )
+    .await;
+    assert_eq!((status, bytes), (200, content.to_vec()));
+    let (status, _) = take(&session, &Request::head(url(&plain.url("/file")))).await;
+    assert_eq!(status, 200);
+
+    // The proxy was asked three times to connect, and for nothing else. It was given the names
+    // as names and the address as an address, each time with the sign-in.
+    let passages = proxy.passages();
+    assert_eq!(passages.len(), 3);
+    let asked: Vec<(Way, &str, u16, bool)> = passages
+        .iter()
+        .map(|passage| {
+            (
+                passage.asked.way,
+                passage.asked.host.as_str(),
+                passage.asked.port,
+                passage.asked.named,
+            )
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            (Way::Socks, "files.test", plain.port(), true),
+            (Way::Socks, "files.test", secure.port(), true),
+            (Way::Socks, "127.0.0.1", plain.port(), false),
+        ]
+    );
+    for passage in &passages {
+        assert_eq!(
+            passage.asked.offered,
+            Offered::Account {
+                user: "downloader".to_owned(),
+                password: "open sesame".to_owned()
+            }
+        );
+        // The ways of signing in the engine has: none, and a user with a password.
+        assert_eq!(passage.asked.methods, [0, 2]);
+    }
+    assert_eq!(proxy.reached(), {
+        let mut reached = vec![plain.address(), secure.address()];
+        reached.sort();
+        reached
+    });
+
+    // The sources got the requests they get without a proxy: the path in the first line, their
+    // own credentials, and nothing of the proxy's.
+    let requests = plain.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].target, "/dir/file.bin?token=abc");
+    assert_eq!(
+        requests[0].header_names(),
+        [
+            "accept",
+            "accept-encoding",
+            "authorization",
+            "host",
+            "range",
+            "referer",
+            "user-agent"
+        ]
+    );
+    assert_eq!(
+        requests[0].header("authorization"),
+        Some("Basic dXNlcjpzZWNyZXQ=")
+    );
+    assert_eq!(
+        requests[1].header_names(),
+        ["accept", "accept-encoding", "host", "user-agent"]
+    );
+    assert_eq!(secure.failed_handshakes(), 0);
+    assert_eq!(
+        secure.requests()[0].header_names(),
+        ["accept", "accept-encoding", "host", "user-agent"]
+    );
+    for request in requests.iter().chain(&secure.requests()) {
+        for (name, value) in &request.headers {
+            assert!(
+                !value.contains("sesame") && !value.contains("ZG93bmxvYWRlcjpvcGVuIHNlc2FtZQ"),
+                "{name} carries the proxy's sign-in to a source"
+            );
+        }
+    }
+
+    // Nobody here was asked for a name, and every socket went to the proxy.
+    assert_eq!(resolver.asked(), Vec::<String>::new());
+    let record = session.connections();
+    assert_eq!(record.opened, [proxy.address()]);
+    assert_eq!(record.connected, [proxy.address()]);
+    assert_eq!(
+        record.names_left_to_a_proxy(),
+        [
+            format!("files.test:{}", plain.port()),
+            format!("files.test:{}", secure.port())
+        ]
+    );
+    proxy.assert_downloads_only();
+}
+
+#[tokio::test]
+async fn a_socks5_proxy_that_wants_a_sign_in_leaves_the_request_waiting_for_the_user() {
+    let server = file_server(Content::new(47, 1_000));
+    let source = url(&server.url_for_host("files.test", "/file"));
+    let resolver = Watched::new();
+    let proxy = TestProxy::start(
+        ProxyOptions::socks5()
+            .wanting("downloader", "open sesame")
+            .knowing("files.test", LOOPBACK),
+    );
+
+    for (rules, words) in [
+        (
+            through(&proxy.url()),
+            "asks for a sign-in, and was given no user and no password",
+        ),
+        (
+            through_as(&proxy, "downloader", "open says me"),
+            "did not accept the user and the password it was given",
+        ),
+        (
+            through_as(&proxy, "somebody", "open sesame"),
+            "did not accept the user and the password it was given",
+        ),
+    ] {
+        let session = session(&resolver, rules);
+        let error = session
+            .send(&Request::get(source.clone()), Hop::First)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::ProxyAuthRequired, "{error}");
+        assert_eq!(error.attention, Some(AttentionKind::Credentials));
+        assert!(!error.transient && !error.turned_away, "{error}");
+        assert_eq!(error.detail, format!("the proxy {} {words}", proxy.url()));
+        assert!(!format!("{error:?}").contains("says me"));
+        assert_eq!(session.connection_count().open, 0);
+    }
+    // The proxy was never told which source was wanted, and the source heard nothing.
+    let passages = proxy.passages();
+    assert_eq!(passages.len(), 3);
+    for passage in &passages {
+        assert_eq!(passage.outcome, Outcome::NotSignedIn);
+        assert_eq!((passage.asked.host.as_str(), passage.asked.port), ("", 0));
+    }
+    assert_eq!(server.connections(), 0);
+
+    // With the right ones it lets the request through.
+    let session = session(&resolver, through_as(&proxy, "downloader", "open sesame"));
+    assert_eq!(take(&session, &Request::get(source)).await.0, 200);
+    assert_eq!(resolver.asked(), Vec::<String>::new());
+    proxy.assert_downloads_only();
+}
+
+#[tokio::test]
+async fn a_socks5_proxy_that_refuses_cuts_short_or_answers_wrongly_is_a_failure_in_its_own_words() {
+    use test_support::proxy::reply;
+
+    let server = file_server(Content::new(48, 1_000));
+    let resolver = Watched::new();
+    let source = url(&server.url_for_host("files.test", "/file"));
+    let destination = format!("files.test:{}", server.port());
+
+    // What the proxy says to the request to connect.
+    // (answer, code, worth another try, held against the source, words)
+    type Expected = (ErrorCode, bool, bool, &'static str);
+    let cases: [(Answer, Expected); 8] = [
+        (
+            Answer::reply(reply::NOT_ALLOWED),
+            (
+                ErrorCode::NetReset,
+                false,
+                false,
+                "its rules do not allow a connection to",
+            ),
+        ),
+        (
+            Answer::reply(reply::HOST_UNREACHABLE),
+            (ErrorCode::NetReset, true, false, "the host cannot be reached"),
+        ),
+        (
+            Answer::reply(reply::NETWORK_UNREACHABLE),
+            (ErrorCode::NetReset, true, false, "the network cannot be reached"),
+        ),
+        (
+            // The source refused the proxy: that is the source's doing.
+            Answer::reply(reply::CONNECTION_REFUSED),
+            (ErrorCode::NetReset, true, true, "the connection was refused"),
+        ),
+        (
+            Answer::reply(reply::COMMAND_NOT_SUPPORTED),
+            (
+                ErrorCode::NetReset,
+                false,
+                false,
+                "it does not connect for its clients",
+            ),
+        ),
+        (
+            Answer::reply(reply::GENERAL_FAILURE),
+            (ErrorCode::NetReset, true, false, "general failure"),
+        ),
+        // Cut short: the connection ends where the reply should come.
+        (
+            Answer::hang_up(),
+            (ErrorCode::NetReset, true, false, "closed before the end"),
+        ),
+        // Answered wrongly: an HTTP proxy's words where the reply of SOCKS5 belongs.
+        (
+            Answer::raw(b"HTTP/1.1 400 Bad Request\r\n\r\n"),
+            (ErrorCode::NetReset, false, false, "is not one of a SOCKS5 proxy"),
+        ),
+    ];
+    for (answer, (code, transient, turned_away, words)) in cases {
+        let said = answer.clone();
+        let proxy = TestProxy::start_with(
+            ProxyOptions::socks5().knowing("files.test", LOOPBACK),
+            move |_| said.clone(),
+        );
+        let session = session(&resolver, through(&proxy.url()));
+        let error = session
+            .send(&Request::get(source.clone()), Hop::First)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, code, "{answer:?}: {error}");
+        assert_eq!(error.transient, transient, "{answer:?}: {error}");
+        assert_eq!(error.turned_away, turned_away, "{answer:?}: {error}");
+        assert_eq!(error.attention, None, "{answer:?}");
+        assert!(
+            error.detail.starts_with(&format!("the proxy {}: ", proxy.url())),
+            "{answer:?}: {error}"
+        );
+        assert!(error.detail.contains(words), "{answer:?}: {error}");
+        if words.ends_with("to") {
+            assert!(error.detail.contains(&destination), "{error}");
+        }
+        assert_eq!(session.connection_count().open, 0, "{answer:?}");
+        // Whatever the proxy said, the engine said nothing after it.
+        assert!(eventually(|| proxy.open_connections() == 0).await, "{answer:?}");
+        let passages = proxy.passages();
+        assert_eq!(passages.len(), 1, "{answer:?}");
+        assert!(passages[0].afterword.is_empty(), "{:?}", passages[0]);
+        proxy.assert_downloads_only();
+    }
+
+    // Cut short in another way: the reply stops in the middle and nothing more comes. The wait
+    // for the rest is given up when the time for connecting is over, and it was the proxy's.
+    let halting = TestProxy::start_with(ProxyOptions::socks5().knowing("files.test", LOOPBACK), |_| {
+        Answer::raw(&[5, 0, 0, 1, 127])
+    });
+    let mut impatient = config(typed(), &resolver, through(&halting.url()));
+    impatient.connect_timeout = Duration::from_millis(250);
+    let error = Session::new(impatient)
+        .unwrap()
+        .send(&Request::get(source.clone()), Hop::First)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NetTimeout, "{error}");
+    assert_eq!(
+        error.detail,
+        format!(
+            "the proxy {}: the connection could not be made in time",
+            halting.url()
+        )
+    );
+    assert!(eventually(|| halting.open_connections() == 0).await);
+    assert!(halting.passages()[0].afterword.is_empty());
+
+    // What the proxy says to the greeting, in place of its choice of a sign-in: "none of those",
+    // the version of SOCKS4, a way nobody offered, and the words of an HTTP proxy.
+    let greetings: [(&[u8], ErrorCode, &str); 4] = [
+        (&[5, 0xFF], ErrorCode::ProxyAuthRequired, "asks for a sign-in"),
+        (&[4, 0x5A], ErrorCode::NetReset, "is not one of a SOCKS5 proxy"),
+        (&[5, 1], ErrorCode::NetReset, "is not one of a SOCKS5 proxy"),
+        (
+            b"HTTP/1.1 400 Bad Request\r\n\r\n",
+            ErrorCode::NetReset,
+            "is not one of a SOCKS5 proxy",
+        ),
+    ];
+    for (greeting, code, words) in greetings {
+        let proxy = TestProxy::start(
+            ProxyOptions::socks5()
+                .answering_the_greeting_with(greeting)
+                .knowing("files.test", LOOPBACK),
+        );
+        let session = session(&resolver, through(&proxy.url()));
+        let error = session
+            .send(&Request::get(source.clone()), Hop::First)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, code, "{greeting:?}: {error}");
+        assert!(!error.transient, "{greeting:?}: {error}");
+        assert!(error.detail.contains(words), "{greeting:?}: {error}");
+        assert!(eventually(|| proxy.open_connections() == 0).await, "{greeting:?}");
+        // The source was not named to a proxy that answered like that.
+        for passage in proxy.passages() {
+            assert_eq!(passage.asked.host, "", "{greeting:?}");
+            assert!(passage.afterword.is_empty(), "{greeting:?}: {passage:?}");
+        }
+        proxy.assert_downloads_only();
+    }
+
+    // A proxy that does not know the host says so itself, and the engine does not look the
+    // name up to help.
+    let ignorant = TestProxy::start(ProxyOptions::socks5());
+    let session = session(&resolver, through(&ignorant.url()));
+    let error = session
+        .send(&Request::get(source.clone()), Hop::First)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::NetReset, "{error}");
+    assert!(error.detail.contains("the host cannot be reached"), "{error}");
+    assert_eq!(ignorant.passages()[0].outcome, Outcome::NoSuchHost);
+
+    assert_eq!(server.connections(), 0);
     assert_eq!(resolver.asked(), Vec::<String>::new());
 }
 

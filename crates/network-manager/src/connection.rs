@@ -20,6 +20,9 @@
 //! tunnel (`tunnel.rs`), and TLS to the source runs inside the tunnel, checked exactly as without
 //! a proxy. For an `http` source nothing is said first: every request then carries the full
 //! address, and the proxy fetches it (`session.rs`).
+//!
+//! A SOCKS5 proxy is asked to connect to the source, whatever the source is (`socks.rs`). What
+//! follows on the connection is what would be sent to the source without a proxy.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -42,6 +45,7 @@ use crate::gate::refusal_error;
 use crate::log::ConnectionLog;
 use crate::manager::Permit;
 use crate::proxy::{Proxy, ProxyKind};
+use crate::socks;
 use crate::tunnel;
 use crate::wire::{self, Connector, Driver, NoBody, Sender, Socket, Stream};
 
@@ -142,21 +146,27 @@ impl Dialer {
                 past_the_proxy.store(true, Ordering::Relaxed);
                 self.secured(socket, url).await?
             }
-            // What is said to a proxy of these kinds is built in the steps that follow this one
-            // (docs/phase-4d-plan.md, section 5, steps 5 and 6). Until then nothing is sent on
+            (ProxyKind::Socks5, scheme) => {
+                let mut socket = socket;
+                socks::open(socket.bytes(), proxy, url).await?;
+                // The proxy has connected: the socket leads to the source, and what is sent on
+                // it now is what the source is sent without a proxy.
+                past_the_proxy.store(true, Ordering::Relaxed);
+                match scheme {
+                    Scheme::Http => socket.plain(),
+                    Scheme::Https => self.secured(socket, url).await?,
+                }
+            }
+            // What is said to a proxy that is reached over TLS is built in the step that follows
+            // this one (docs/phase-4d-plan.md, section 5, step 6). Until then nothing is sent on
             // the socket: it is closed here, and the permit is given back after it.
-            (kind @ (ProxyKind::Socks5 | ProxyKind::Https), _) => {
+            (ProxyKind::Https, _) => {
                 drop(socket);
                 drop(permit);
                 return Err(NetworkError::permanent(
                     ErrorCode::Internal,
                     format!(
-                        "{url} was to be asked for through the proxy {proxy}: this build cannot speak to {} proxy yet",
-                        if kind == ProxyKind::Socks5 {
-                            "a SOCKS5"
-                        } else {
-                            "an HTTPS"
-                        }
+                        "{url} was to be asked for through the proxy {proxy}: this build cannot speak to an HTTPS proxy yet"
                     ),
                 ));
             }
