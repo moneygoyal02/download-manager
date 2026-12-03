@@ -119,7 +119,8 @@ pub async fn fetch_on(line: &Line, request: Request) -> Result<Fetched, NetworkE
         }
 
         // The class of the address that sent the redirect decides how its target is judged. If that
-        // address is unknown, the stricter rule applies.
+        // address is unknown, the stricter rule applies. It is unknown for a source that was reached
+        // by name through a proxy: such a source counts as a public host, whatever it is.
         let from = head
             .remote_address
             .map_or(AddressClass::Public, |remote| line.class_of(remote.ip()));

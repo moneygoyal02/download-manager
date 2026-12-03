@@ -15,15 +15,22 @@
 //! not applied to the proxy's address: the user named it, or the system did
 //! (docs/phase-4d-plan.md, section 4.2). Nothing is looked up for the source on that way, and no
 //! socket goes to it.
+//!
+//! What an HTTP proxy is asked depends on the source. For an `https` source it is asked for a
+//! tunnel (`tunnel.rs`), and TLS to the source runs inside the tunnel, checked exactly as without
+//! a proxy. For an `http` source nothing is said first: every request then carries the full
+//! address, and the proxy fetches it (`session.rs`).
 
 use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
+use http::HeaderValue;
 use hyper::body::{Body as _, Incoming};
 use ipc_protocol::ErrorCode;
 use rustls::pki_types::ServerName;
@@ -34,8 +41,9 @@ use crate::error::{NetworkError, Phase, at_the_proxy, transport_error};
 use crate::gate::refusal_error;
 use crate::log::ConnectionLog;
 use crate::manager::Permit;
-use crate::proxy::Proxy;
-use crate::wire::{self, Connector, Driver, NoBody, Sender};
+use crate::proxy::{Proxy, ProxyKind};
+use crate::tunnel;
+use crate::wire::{self, Connector, Driver, NoBody, Sender, Socket, Stream};
 
 /// Opens the connections of one session.
 pub(crate) struct Dialer {
@@ -45,6 +53,8 @@ pub(crate) struct Dialer {
     /// How long opening a connection may take, from the lookup of the name to the end of the TLS
     /// handshake.
     pub(crate) connect_timeout: Duration,
+    /// What a proxy is told the engine is, when it is asked for a tunnel.
+    pub(crate) user_agent: HeaderValue,
 }
 
 impl Dialer {
@@ -66,10 +76,12 @@ impl Dialer {
         proxy: Option<&Proxy>,
         permit: Permit,
     ) -> Result<Connection, NetworkError> {
+        // Set once the proxy has done its part and what is waited for is the source's.
+        let past_the_proxy = AtomicBool::new(false);
         let opening = async {
             match proxy {
                 None => self.open_untimed(url, hop, permit).await,
-                Some(proxy) => self.open_through(proxy, url, permit).await,
+                Some(proxy) => self.open_through(proxy, url, permit, &past_the_proxy).await,
             }
         };
         match tokio::time::timeout(self.connect_timeout, opening).await {
@@ -80,8 +92,9 @@ impl Dialer {
                     "the connection could not be made in time",
                 );
                 Err(match proxy {
-                    None => late,
-                    Some(proxy) => at_the_proxy(proxy, late),
+                    // The proxy was slow to be reached or to answer: the failure is its own.
+                    Some(proxy) if !past_the_proxy.load(Ordering::Relaxed) => at_the_proxy(proxy, late),
+                    _ => late,
                 })
             }
         }
@@ -92,11 +105,15 @@ impl Dialer {
     /// The socket goes to the proxy and to nothing else. If the proxy is written as a name, that
     /// name is looked up; the host of `url` is not, whatever it is. The address the socket ends
     /// up at is written down and is not judged.
+    ///
+    /// `past_the_proxy` is set when the proxy has opened the way and what follows is between the
+    /// engine and the source, so that whoever gives up waiting can say whom it waited for.
     async fn open_through(
         &self,
         proxy: &Proxy,
         url: &CheckedUrl,
         permit: Permit,
+        past_the_proxy: &AtomicBool,
     ) -> Result<Connection, NetworkError> {
         // As on the way to a source: the permit is held first and let go of last.
         let permit = permit;
@@ -114,22 +131,68 @@ impl Dialer {
             .map_err(|error| at_the_proxy(proxy, transport_error(&error, Phase::BeforeHeaders)))?;
         self.log.opened(peer);
 
-        // What is said to a proxy on this socket is built in the steps that follow this one
-        // (docs/phase-4d-plan.md, section 5, steps 4 to 6). Until then nothing is sent on it: the
-        // socket is closed here, and the permit is given back after it.
-        drop(socket);
-        drop(permit);
-        Err(NetworkError::permanent(
-            ErrorCode::Internal,
-            format!(
-                "{url} was to be asked for through the proxy {proxy}: this build cannot speak to {} proxy yet",
-                match proxy.kind() {
-                    crate::proxy::ProxyKind::Http => "an HTTP",
-                    crate::proxy::ProxyKind::Https => "an HTTPS",
-                    crate::proxy::ProxyKind::Socks5 => "a SOCKS5",
-                }
-            ),
-        ))
+        let stream = match (proxy.kind(), url.scheme()) {
+            // Nothing is said to the proxy first: each request names the full address.
+            (ProxyKind::Http, Scheme::Http) => socket.plain(),
+            (ProxyKind::Http, Scheme::Https) => {
+                let mut socket = socket;
+                tunnel::open(socket.bytes(), proxy, &tunnel::destination(url), &self.user_agent).await?;
+                // From here on the socket leads to the source, and the source proves who it is
+                // as it does without a proxy.
+                past_the_proxy.store(true, Ordering::Relaxed);
+                self.secured(socket, url).await?
+            }
+            // What is said to a proxy of these kinds is built in the steps that follow this one
+            // (docs/phase-4d-plan.md, section 5, steps 5 and 6). Until then nothing is sent on
+            // the socket: it is closed here, and the permit is given back after it.
+            (kind @ (ProxyKind::Socks5 | ProxyKind::Https), _) => {
+                drop(socket);
+                drop(permit);
+                return Err(NetworkError::permanent(
+                    ErrorCode::Internal,
+                    format!(
+                        "{url} was to be asked for through the proxy {proxy}: this build cannot speak to {} proxy yet",
+                        if kind == ProxyKind::Socks5 {
+                            "a SOCKS5"
+                        } else {
+                            "an HTTPS"
+                        }
+                    ),
+                ));
+            }
+        };
+        let (sender, driver) = wire::handshake(stream)
+            .await
+            .map_err(|error| transport_error(&error, Phase::BeforeHeaders))?;
+        Ok(Connection {
+            sender,
+            driver: Some(driver),
+            origin: url.origin(),
+            peer,
+            // Where the source is, the proxy knows. The engine knows it only if the download
+            // named the source by its address.
+            source: url
+                .literal_address()
+                .map(|address| SocketAddr::new(address, url.port())),
+            answers: 0,
+            idle_since: Instant::now(),
+            _permit: permit,
+        })
+    }
+
+    /// Adds TLS to a socket that leads to the origin of `url`, directly or through a tunnel:
+    /// the handshake, and the check of the certificate against the host of `url`.
+    async fn secured(&self, socket: Socket, url: &CheckedUrl) -> Result<Stream, NetworkError> {
+        let name = ServerName::try_from(url.host()).map_err(|_| {
+            NetworkError::permanent(
+                ErrorCode::UrlInvalid,
+                format!("{url} names a host no certificate can be checked against"),
+            )
+        })?;
+        self.connector
+            .secure(socket, name)
+            .await
+            .map_err(|error| transport_error(&error, Phase::BeforeHeaders))
     }
 
     async fn open_untimed(
@@ -167,18 +230,7 @@ impl Dialer {
 
         let stream = match url.scheme() {
             Scheme::Http => socket.plain(),
-            Scheme::Https => {
-                let name = ServerName::try_from(url.host()).map_err(|_| {
-                    NetworkError::permanent(
-                        ErrorCode::UrlInvalid,
-                        format!("{url} names a host no certificate can be checked against"),
-                    )
-                })?;
-                self.connector
-                    .secure(socket, name)
-                    .await
-                    .map_err(|error| transport_error(&error, Phase::BeforeHeaders))?
-            }
+            Scheme::Https => self.secured(socket, url).await?,
         };
         let (sender, driver) = wire::handshake(stream)
             .await
@@ -188,6 +240,7 @@ impl Dialer {
             driver: Some(driver),
             origin: url.origin(),
             peer,
+            source: Some(peer),
             answers: 0,
             idle_since: Instant::now(),
             _permit: permit,
@@ -201,7 +254,11 @@ pub(crate) struct Connection {
     /// The HTTP library's half. `None` once the connection has ended.
     driver: Option<Driver>,
     origin: Origin,
+    /// Where the socket goes: to the source, or to a proxy.
     peer: SocketAddr,
+    /// The address of the source, as far as it is known here: the socket's own peer, or with a
+    /// proxy between the address the download named, if it named one.
+    source: Option<SocketAddr>,
     /// How many answers began to arrive on it.
     answers: u32,
     idle_since: Instant,
@@ -215,9 +272,15 @@ impl Connection {
         &self.origin
     }
 
-    /// The address the connection really goes to.
+    /// The address the socket of the connection really goes to: the source's, or a proxy's.
     pub(crate) const fn peer(&self) -> SocketAddr {
         self.peer
+    }
+
+    /// The address of the source at the other end, if it is known here. Through a proxy, a
+    /// source that was given by name is somewhere only the proxy knows.
+    pub(crate) const fn source(&self) -> Option<SocketAddr> {
+        self.source
     }
 
     /// Whether an answer has arrived on this connection before.

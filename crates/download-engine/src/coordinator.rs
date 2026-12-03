@@ -150,15 +150,28 @@ pub(crate) async fn blocking<T: Send + 'static>(
 /// its place among the downloads of the engine: every connection it opens needs a permit from
 /// there.
 ///
+/// Which way its requests go is read from the engine's setting here, at this moment: a download
+/// that starts, or is taken up again, goes the way the setting says then
+/// (docs/phase-4d-plan.md, section 4.4).
+///
 /// # Errors
 ///
-/// If the TLS set-up cannot be built.
+/// If the TLS set-up cannot be built, or the setting for proxies cannot be followed.
 pub(crate) async fn new_session(
     config: &EngineConfig,
     environment: &Environment,
     origin: RequestOrigin,
     slot: DownloadSlot,
 ) -> Result<Session, Failure> {
+    // The system's setting is read in a later step of the phase (docs/phase-4d-plan.md, section
+    // 5, step 8). Until then an engine that is told to follow the system says that it cannot,
+    // and connects to nothing: it does not take "cannot read" for "no proxy".
+    let Some(proxy) = config.proxy.rules() else {
+        return Err(Failure::new(
+            ErrorCode::Internal,
+            "the engine was told to follow the system's proxy setting, which this build cannot read yet",
+        ));
+    };
     let mut policy = AddressPolicy::new(origin);
     policy.allow_link_local = config.allow_link_local;
     #[cfg(feature = "testing")]
@@ -171,6 +184,7 @@ pub(crate) async fn new_session(
     session.stall_timeout = config.stall_timeout;
     session.idle_timeout = config.idle_timeout;
     session.resolver = Arc::clone(&environment.resolver);
+    session.proxy = proxy;
     session.connections = slot;
     #[cfg(feature = "testing")]
     {

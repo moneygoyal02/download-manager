@@ -122,6 +122,11 @@ impl Socket {
     pub(crate) fn plain(self) -> Stream {
         Stream::Plain(self.0)
     }
+
+    /// The bytes of the socket, for what is said to a proxy before anything else is sent on it.
+    pub(crate) fn bytes(&mut self) -> &mut (impl AsyncRead + AsyncWrite + Unpin) {
+        &mut self.0
+    }
 }
 
 /// The bytes of a connection, with or without TLS.

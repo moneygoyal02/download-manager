@@ -25,6 +25,12 @@
 //! they can be applied here (section 4.3): an address that is written into the request is judged
 //! as it always is; a name is left to the proxy, is never looked up here, and the record of the
 //! session says so.
+//!
+//! A request that an HTTP proxy fetches for the engine, as it does for an `http` source, is the
+//! same request with two differences, both made where every request is built
+//! ([`Shared::message_for`]): its first line names the full address, and it carries the proxy's
+//! user and password if the proxy has any. Those go to the proxy on that hop and nowhere else:
+//! a request that travels inside a tunnel, or to a source directly, never carries them.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -39,6 +45,7 @@ use crate::checked_url::{CheckedUrl, Credentials, Origin};
 use crate::connection::{Connection, Dialer};
 use crate::error::{NetworkError, Phase, transport_error};
 use crate::gate::{ExpectedHosts, Gate, ProxyGate, refusal_error};
+use crate::headers::offered_schemes;
 use crate::log::{ConnectionLog, ConnectionRecord};
 use crate::manager::{Ceilings, ConnectionCount, ConnectionManager, DownloadSlot, Permit};
 use crate::proxy::{Proxy, ProxyRules};
@@ -46,6 +53,7 @@ use crate::request::Request;
 use crate::resolver::{Resolver, SystemResolver};
 use crate::response::Response;
 use crate::trust::{self, TrustSummary};
+use crate::tunnel::sign_in_wanted;
 use crate::wire::{Connector, NoBody};
 
 /// How a session talks to servers. The values are the initial defaults of
@@ -236,11 +244,27 @@ impl Line {
         // not reached out to, and one that is tried and never answers still is.
         shared.log.requested(&url.host(), url.port(), proxy);
 
-        let message = shared.message_for(request)?;
+        // An HTTP proxy fetches an `http` source itself: the request is addressed to it.
+        let fetched_by = proxy.filter(|proxy| proxy.fetches(url.scheme()));
+        let message = shared.message_for(request, fetched_by)?;
         shared.requests.fetch_add(1, Ordering::Relaxed);
         let (connection, response, time_to_headers) = self.exchange(url, hop, proxy, &message).await?;
 
         shared.log.connected(connection.peer());
+        if let Some(proxy) = fetched_by
+            && response.status() == http::StatusCode::PROXY_AUTHENTICATION_REQUIRED
+        {
+            // Not an answer of the source: the proxy did not pass the request on. The
+            // connection is closed with it.
+            let offered = offered_schemes(
+                response
+                    .headers()
+                    .get_all(header::PROXY_AUTHENTICATE)
+                    .iter()
+                    .map(HeaderValue::as_bytes),
+            );
+            return Err(sign_in_wanted(proxy, &offered));
+        }
         shared
             .slot
             .manager()
@@ -374,7 +398,16 @@ impl std::fmt::Debug for Line {
 impl Shared {
     /// The request as the HTTP library takes it: the first line, and every header a download sends
     /// (docs/download-engine.md, section 4.4). This is the one place where a request is built.
-    fn message_for(&self, request: &Request) -> Result<http::Request<NoBody>, NetworkError> {
+    ///
+    /// `fetched_by` is the HTTP proxy the request is addressed to, if it is one that fetches the
+    /// address itself. Only then does the first line name the full address, and only then does
+    /// the request carry the proxy's user and password. A request that goes to its source, be it
+    /// through a tunnel, has neither.
+    fn message_for(
+        &self,
+        request: &Request,
+        fetched_by: Option<&Proxy>,
+    ) -> Result<http::Request<NoBody>, NetworkError> {
         let url = request.url();
         let unwritable = |what: &str| {
             NetworkError::permanent(
@@ -384,7 +417,10 @@ impl Shared {
         };
         let value = |text: &str, what: &str| HeaderValue::from_str(text).map_err(|_| unwritable(what));
 
-        let target = url.request_target();
+        let target = match fetched_by {
+            Some(_) => url.as_str(),
+            None => url.request_target(),
+        };
         let builder = match request {
             Request::Get(_) => http::Request::get(target),
             Request::Head(_) => http::Request::head(target),
@@ -413,6 +449,11 @@ impl Shared {
             // Never printed, should the header map ever be.
             authorization.set_sensitive(true);
             headers.insert(header::AUTHORIZATION, authorization);
+        }
+        if let Some(credentials) = fetched_by.and_then(Proxy::credentials) {
+            let mut authorization = value(&basic_authorization(credentials), "credentials of the proxy")?;
+            authorization.set_sensitive(true);
+            headers.insert(header::PROXY_AUTHORIZATION, authorization);
         }
         Ok(message)
     }
@@ -456,6 +497,7 @@ impl Session {
                 policy: config.policy.clone(),
                 log: Arc::clone(&log),
                 connect_timeout: config.connect_timeout,
+                user_agent: user_agent.clone(),
             },
             user_agent,
             stall_timeout: config.stall_timeout,
@@ -550,8 +592,9 @@ impl std::fmt::Debug for Session {
 }
 
 /// The value of `Authorization` for basic authentication: user name and password, joined by a
-/// colon and written in base64 (RFC 7617).
-fn basic_authorization(credentials: &Credentials) -> String {
+/// colon and written in base64 (RFC 7617). A proxy is signed in to with the same value, in a
+/// header of its own.
+pub(crate) fn basic_authorization(credentials: &Credentials) -> String {
     let joined = format!("{}:{}", credentials.username(), credentials.password());
     format!("Basic {}", base64(joined.as_bytes()))
 }

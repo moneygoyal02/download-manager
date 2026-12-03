@@ -18,6 +18,7 @@
 
 mod address;
 mod bypass;
+mod bytes_io;
 mod checked_url;
 mod connection;
 mod decode;
@@ -35,6 +36,7 @@ mod session;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod trust;
+mod tunnel;
 mod validate;
 mod wire;
 

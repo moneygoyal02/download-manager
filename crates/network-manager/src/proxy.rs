@@ -234,6 +234,13 @@ impl Proxy {
         self.credentials.is_some() && self.kind != ProxyKind::Https
     }
 
+    /// Whether this proxy fetches a source of that kind itself, from a request that names the
+    /// full address: an HTTP proxy does so for an `http` source, with or without TLS on the way
+    /// to the proxy. Every other source is reached through the proxy on a connection of its own.
+    pub(crate) fn fetches(&self, source: Scheme) -> bool {
+        source == Scheme::Http && matches!(self.kind, ProxyKind::Http | ProxyKind::Https)
+    }
+
     /// Host and port in the form the connector takes: where the socket goes. The kind of the
     /// proxy is no part of it, and neither are the user and the password.
     pub(crate) fn socket_uri(&self) -> Result<http::Uri, http::uri::InvalidUri> {

@@ -39,7 +39,10 @@ pub struct ResponseHead {
     pub status: u16,
     /// The address this response answers.
     pub url: CheckedUrl,
-    /// The address of the server the response came from.
+    /// The address of the server the response came from, as far as it is known here. For a
+    /// response that came through a proxy it is the address the request named, if it named one;
+    /// where a name leads, only the proxy knows, and then this is `None`. It is never the
+    /// address of the proxy.
     pub remote_address: Option<SocketAddr>,
     pub content_length: Option<u64>,
     /// `None` when there is no `Content-Range`; an error when there is one that cannot be accepted.
@@ -241,7 +244,7 @@ impl Response {
         let head = ResponseHead::from_headers(
             parts.status.as_u16(),
             url,
-            Some(connection.peer()),
+            connection.source(),
             &parts.headers,
             time_to_headers,
         );

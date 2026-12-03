@@ -26,6 +26,7 @@ mod encoding_tls;
 mod failures;
 mod inspect;
 mod privacy;
+mod proxies;
 mod redirects;
 mod segmented;
 mod several;

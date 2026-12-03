@@ -48,7 +48,8 @@ pub use ipc_protocol::{
     AttentionKind, ConflictPolicy, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, RangeSupport,
 };
 pub use network_manager::{
-    Ceilings, ConnectionCount, ConnectionManager, ConnectionRecord, RequestOrigin, Resolver, TrustSummary,
+    BypassError, BypassList, Ceilings, ConnectionCount, ConnectionManager, ConnectionRecord, Credentials,
+    Proxy, ProxyError, ProxyKind, ProxyRules, ProxySetting, RequestOrigin, Resolver, TrustSummary,
 };
 pub use placement::PARTIAL_EXTENSION;
 pub use platform_services::OriginMark;

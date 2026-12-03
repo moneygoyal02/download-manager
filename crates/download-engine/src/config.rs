@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use network_manager::{Ceilings, Resolver, SystemResolver};
+use network_manager::{Ceilings, ProxySetting, Resolver, SystemResolver};
 use resource_manager::{Mode, Tuning};
 use segment_manager::{SMALLEST_SEGMENT, SpanLimits};
 
@@ -72,6 +72,11 @@ pub struct EngineConfig {
     pub max_restarts: u32,
     /// The Advanced setting that permits link-local addresses for addresses the user typed.
     pub allow_link_local: bool,
+    /// Which proxy the downloads of this engine go through, if any
+    /// (docs/phase-4d-plan.md, section 4.1). The setting is the engine's and not a download's:
+    /// it is read when a download starts and when one is taken up again, and no record of a
+    /// download names a proxy.
+    pub proxy: ProxySetting,
 }
 
 impl Default for EngineConfig {
@@ -115,6 +120,9 @@ impl EngineConfig {
             max_attempts: Some(30),
             max_restarts: 3,
             allow_link_local: false,
+            // No proxy, until the system's setting can be read (docs/phase-4d-plan.md, section 5,
+            // step 8): from then on the engine follows the system unless it is told otherwise.
+            proxy: ProxySetting::Direct,
         }
     }
 }

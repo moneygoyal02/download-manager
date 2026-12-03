@@ -4,12 +4,14 @@
 //! engine has no reason to trust, so none of these functions can panic, and the ones that decide
 //! what is written to disk accept only what the standards allow.
 
+mod challenge;
 mod content_range;
 mod disposition;
 mod encoding;
 mod retry_after;
 mod validators;
 
+pub use challenge::{offered_schemes, offers_basic};
 pub use content_range::{ContentRange, parse_content_range};
 pub use disposition::file_name_from_content_disposition;
 pub use encoding::{ContentCoding, parse_content_encoding};
