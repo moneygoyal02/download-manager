@@ -10,6 +10,11 @@
 //! The address rules are applied twice on the way to a connection: by the gate, on the addresses
 //! a host name resolves to, and here, on the address the socket is really connected to, before a
 //! byte is sent on it.
+//!
+//! A connection that goes through a proxy is opened to the proxy, and the rules for a source are
+//! not applied to the proxy's address: the user named it, or the system did
+//! (docs/phase-4d-plan.md, section 4.2). Nothing is looked up for the source on that way, and no
+//! socket goes to it.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -25,10 +30,11 @@ use rustls::pki_types::ServerName;
 
 use crate::address::{AddressPolicy, Hop};
 use crate::checked_url::{CheckedUrl, Origin, Scheme};
-use crate::error::{NetworkError, Phase, transport_error};
+use crate::error::{NetworkError, Phase, at_the_proxy, transport_error};
 use crate::gate::refusal_error;
 use crate::log::ConnectionLog;
 use crate::manager::Permit;
+use crate::proxy::Proxy;
 use crate::wire::{self, Connector, Driver, NoBody, Sender};
 
 /// Opens the connections of one session.
@@ -42,26 +48,88 @@ pub(crate) struct Dialer {
 }
 
 impl Dialer {
-    /// Opens a connection to the origin of `url`. The permit is the right to have it, and stays
+    /// Opens a connection for requests to the origin of `url`: to that origin itself, or to
+    /// `proxy` if the request goes through one. The permit is the right to have it, and stays
     /// with it: however this ends, the permit is given back only when no socket is left.
+    ///
+    /// The time allowed for connecting covers the whole way, a proxy's part of it included.
     ///
     /// # Errors
     ///
     /// `url_blocked` if the address rules refuse where the name leads or where the socket ends up;
-    /// `tls_error` if the server's certificate is refused; otherwise the classified failure.
+    /// `tls_error` if the server's certificate is refused; otherwise the classified failure. A
+    /// failure on the way to a proxy says in its words that it was the proxy's.
     pub(crate) async fn open(
         &self,
         url: &CheckedUrl,
         hop: Hop,
+        proxy: Option<&Proxy>,
         permit: Permit,
     ) -> Result<Connection, NetworkError> {
-        match tokio::time::timeout(self.connect_timeout, self.open_untimed(url, hop, permit)).await {
+        let opening = async {
+            match proxy {
+                None => self.open_untimed(url, hop, permit).await,
+                Some(proxy) => self.open_through(proxy, url, permit).await,
+            }
+        };
+        match tokio::time::timeout(self.connect_timeout, opening).await {
             Ok(outcome) => outcome,
-            Err(_) => Err(NetworkError::transient(
-                ErrorCode::NetTimeout,
-                "the connection could not be made in time",
-            )),
+            Err(_) => {
+                let late = NetworkError::transient(
+                    ErrorCode::NetTimeout,
+                    "the connection could not be made in time",
+                );
+                Err(match proxy {
+                    None => late,
+                    Some(proxy) => at_the_proxy(proxy, late),
+                })
+            }
         }
+    }
+
+    /// Opens a socket to `proxy`, for requests to the origin of `url`.
+    ///
+    /// The socket goes to the proxy and to nothing else. If the proxy is written as a name, that
+    /// name is looked up; the host of `url` is not, whatever it is. The address the socket ends
+    /// up at is written down and is not judged.
+    async fn open_through(
+        &self,
+        proxy: &Proxy,
+        url: &CheckedUrl,
+        permit: Permit,
+    ) -> Result<Connection, NetworkError> {
+        // As on the way to a source: the permit is held first and let go of last.
+        let permit = permit;
+        let place = proxy.socket_uri().map_err(|problem| {
+            NetworkError::permanent(
+                ErrorCode::Internal,
+                format!("the proxy {proxy} cannot be connected to: {problem}"),
+            )
+        })?;
+        let socket = self.connector.proxy_socket(place).await.map_err(|failure| {
+            at_the_proxy(proxy, transport_error(failure.as_ref(), Phase::BeforeHeaders))
+        })?;
+        let peer = socket
+            .peer()
+            .map_err(|error| at_the_proxy(proxy, transport_error(&error, Phase::BeforeHeaders)))?;
+        self.log.opened(peer);
+
+        // What is said to a proxy on this socket is built in the steps that follow this one
+        // (docs/phase-4d-plan.md, section 5, steps 4 to 6). Until then nothing is sent on it: the
+        // socket is closed here, and the permit is given back after it.
+        drop(socket);
+        drop(permit);
+        Err(NetworkError::permanent(
+            ErrorCode::Internal,
+            format!(
+                "{url} was to be asked for through the proxy {proxy}: this build cannot speak to {} proxy yet",
+                match proxy.kind() {
+                    crate::proxy::ProxyKind::Http => "an HTTP",
+                    crate::proxy::ProxyKind::Https => "an HTTPS",
+                    crate::proxy::ProxyKind::Socks5 => "a SOCKS5",
+                }
+            ),
+        ))
     }
 
     async fn open_untimed(

@@ -10,7 +10,9 @@
 //!   be sent on a connection made here: it would not compile.
 //!
 //! What may be connected to is not decided here. The address rules are applied by the resolver the
-//! connector is given (`gate.rs`) and by the caller (`connection.rs`).
+//! connector is given (`gate.rs`) and by the caller (`connection.rs`). A socket to a proxy is
+//! opened by a second connector with a resolver of its own, which knows the names of the
+//! session's proxies and no other name.
 #![allow(clippy::disallowed_types)]
 
 use std::error::Error;
@@ -33,7 +35,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tower_service::Service;
 
-use crate::gate::Gate;
+use crate::gate::{Gate, ProxyGate};
 
 /// The body of every request the engine sends: none.
 pub(crate) type NoBody = Empty<Bytes>;
@@ -51,19 +53,21 @@ pub(crate) type ConnectFailure = Box<dyn Error + Send + Sync>;
 #[derive(Clone)]
 pub(crate) struct Connector {
     tcp: HttpConnector<Gate>,
+    /// The way to a proxy: the same kind of socket, behind the gate for proxies.
+    proxy_tcp: HttpConnector<ProxyGate>,
     tls: TlsConnector,
 }
 
 impl Connector {
-    pub(crate) fn new(gate: Gate, tls: rustls::ClientConfig, connect_timeout: Duration) -> Self {
-        let mut tcp = HttpConnector::new_with_resolver(gate);
-        // `https` addresses are connected to as well; TLS is added to the socket afterwards.
-        tcp.enforce_http(false);
-        tcp.set_connect_timeout(Some(connect_timeout));
-        // A request head is small and must leave at once.
-        tcp.set_nodelay(true);
+    pub(crate) fn new(
+        gate: Gate,
+        proxy_gate: ProxyGate,
+        tls: rustls::ClientConfig,
+        connect_timeout: Duration,
+    ) -> Self {
         Self {
-            tcp,
+            tcp: sockets_behind(gate, connect_timeout),
+            proxy_tcp: sockets_behind(proxy_gate, connect_timeout),
             tls: TlsConnector::from(Arc::new(tls)),
         }
     }
@@ -77,12 +81,32 @@ impl Connector {
         Ok(Socket(stream.into_inner()))
     }
 
+    /// Opens a socket to a proxy at the host and port of `proxy`. A host name goes through the
+    /// gate for proxies, which looks up the names of the session's proxies and no other.
+    pub(crate) async fn proxy_socket(&self, proxy: http::Uri) -> Result<Socket, ConnectFailure> {
+        let mut tcp = self.proxy_tcp.clone();
+        std::future::poll_fn(|context| tcp.poll_ready(context)).await?;
+        let stream = tcp.call(proxy).await?;
+        Ok(Socket(stream.into_inner()))
+    }
+
     /// Adds TLS to a socket: the handshake, and with it the check of the server's certificate
     /// against `name`.
     pub(crate) async fn secure(&self, socket: Socket, name: ServerName<'static>) -> io::Result<Stream> {
         let stream = self.tls.connect(name, socket.0).await?;
         Ok(Stream::Secured(Box::new(stream)))
     }
+}
+
+/// The library's opener of sockets, with `resolver` as the only way from a name to an address.
+fn sockets_behind<R>(resolver: R, connect_timeout: Duration) -> HttpConnector<R> {
+    let mut tcp = HttpConnector::new_with_resolver(resolver);
+    // `https` addresses are connected to as well; TLS is added to the socket afterwards.
+    tcp.enforce_http(false);
+    tcp.set_connect_timeout(Some(connect_timeout));
+    // A request head is small and must leave at once.
+    tcp.set_nodelay(true);
+    tcp
 }
 
 /// A connected socket on which nothing has been sent yet.

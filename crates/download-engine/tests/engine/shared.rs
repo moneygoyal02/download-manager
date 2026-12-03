@@ -486,16 +486,23 @@ pub fn assert_talked_only_to(connections: &ConnectionRecord, servers: &[&TestSer
 
 /// The engine's own record of where it reached out names `allowed` and nothing else.
 ///
-/// The record has four parts, and each is compared:
+/// The record has five parts, and each is compared:
 ///
 /// - `connected`: where answers really came from;
 /// - `opened`: every connection that existed, written down the moment it did, answered or not
 ///   (since Phase 4B, when the engine began to open its connections itself);
 /// - `resolved`: every address a host name led to and the address rules let through;
 /// - `requested`: every destination a request was sent towards. This is the part that shows a
-///   connection which was tried and could not be made.
+///   connection which was tried and could not be made;
+/// - `via`: which of those were asked for through a proxy (since Phase 4D). An engine that was
+///   given no proxy must have asked for none that way.
 #[track_caller]
 pub fn assert_reached_only(connections: &ConnectionRecord, allowed: &BTreeSet<SocketAddr>) {
+    assert!(
+        connections.via.is_empty(),
+        "the engine asked for something through a proxy, and it was given none ({:?})",
+        connections.via
+    );
     for connected in &connections.connected {
         assert!(
             allowed.contains(connected),

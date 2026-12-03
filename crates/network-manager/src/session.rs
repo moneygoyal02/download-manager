@@ -18,6 +18,13 @@
 //! that already has connections does not let a further one wait: it takes the permit first,
 //! without waiting, and puts it on the line ([`Line::hold`]), so that a line which is to open a
 //! further connection always can.
+//!
+//! Which way a request goes, to its source or through a proxy, is decided in one place
+//! ([`Line::send`]), for every request anew and before anything is looked up or opened
+//! (docs/phase-4d-plan.md, section 4.2). With a proxy between, the address rules hold as far as
+//! they can be applied here (section 4.3): an address that is written into the request is judged
+//! as it always is; a name is left to the proxy, is never looked up here, and the record of the
+//! session says so.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -31,9 +38,10 @@ use crate::address::{AddressClass, AddressPolicy, Hop};
 use crate::checked_url::{CheckedUrl, Credentials, Origin};
 use crate::connection::{Connection, Dialer};
 use crate::error::{NetworkError, Phase, transport_error};
-use crate::gate::{ExpectedHosts, Gate, refusal_error};
+use crate::gate::{ExpectedHosts, Gate, ProxyGate, refusal_error};
 use crate::log::{ConnectionLog, ConnectionRecord};
 use crate::manager::{Ceilings, ConnectionCount, ConnectionManager, DownloadSlot, Permit};
+use crate::proxy::{Proxy, ProxyRules};
 use crate::request::Request;
 use crate::resolver::{Resolver, SystemResolver};
 use crate::response::Response;
@@ -55,6 +63,9 @@ pub struct SessionConfig {
     pub idle_timeout: Duration,
     pub policy: AddressPolicy,
     pub resolver: Arc<dyn Resolver>,
+    /// Which sources are reached through which proxy, as the setting stood when the download
+    /// started. A session that is made without any goes to every source directly.
+    pub proxy: ProxyRules,
     /// The place of this session's download among the downloads of the engine: every connection
     /// of the session needs a permit from it. A session that is made without one has a manager to
     /// itself, with the ceilings of the Balanced mode.
@@ -74,6 +85,7 @@ impl SessionConfig {
             idle_timeout: Duration::from_secs(30),
             policy,
             resolver: Arc::new(SystemResolver),
+            proxy: ProxyRules::direct(),
             connections: ConnectionManager::new(Ceilings::BALANCED).register(1),
             #[cfg(feature = "testing")]
             test_roots: Vec::new(),
@@ -161,6 +173,8 @@ struct Shared {
     stall_timeout: Duration,
     idle_timeout: Duration,
     policy: AddressPolicy,
+    /// Which sources are reached through which proxy.
+    proxy: ProxyRules,
     expected: Arc<ExpectedHosts>,
     log: Arc<ConnectionLog>,
     trust: TrustSummary,
@@ -199,24 +213,32 @@ impl Line {
     pub async fn send(&self, request: &Request, hop: Hop) -> Result<Response, NetworkError> {
         let shared = &self.shared;
         let url = request.url();
-        match url.literal_address() {
-            // An address written into the URL never reaches the resolver, so it is judged here.
-            Some(address) => {
+        // The way of this request: to its source, or through a proxy. It is decided here, from
+        // the address alone, before anything is looked up or opened.
+        let proxy = shared.proxy.proxy_for(url);
+        match (url.literal_address(), proxy) {
+            // An address written into the URL never reaches the resolver, so it is judged here,
+            // whichever way the request goes.
+            (Some(address), _) => {
                 shared
                     .policy
                     .judge(address, hop)
                     .map_err(|refusal| refusal_error(refusal, format!("{url}: {refusal}")))?;
             }
             // A name is judged by the gate, on the addresses the connection will really use.
-            None => shared.expected.expect(&url.host(), hop),
+            (None, None) => shared.expected.expect(&url.host(), hop),
+            // A name that goes through a proxy is looked up by the proxy. It is not looked up
+            // here, so there is no address to judge, and the gate is not told to expect the
+            // name: should anything ask it for this name, it refuses.
+            (None, Some(_)) => {}
         }
         // Written down only now, and before anything is sent: an address that the rules refuse is
         // not reached out to, and one that is tried and never answers still is.
-        shared.log.requested(&url.host(), url.port());
+        shared.log.requested(&url.host(), url.port(), proxy);
 
         let message = shared.message_for(request)?;
         shared.requests.fetch_add(1, Ordering::Relaxed);
-        let (connection, response, time_to_headers) = self.exchange(url, hop, &message).await?;
+        let (connection, response, time_to_headers) = self.exchange(url, hop, proxy, &message).await?;
 
         shared.log.connected(connection.peer());
         shared
@@ -236,12 +258,17 @@ impl Line {
     }
 
     /// Puts `message` on a connection to the origin of `url` and waits for the head of the answer:
-    /// on the connection that rests on this line, if it leads there, and otherwise on a new one.
-    /// Returns the connection, the answer, and how long the server took.
+    /// on the connection that rests on this line, if it leads there, and otherwise on a new one,
+    /// which goes through `proxy` if there is one. Returns the connection, the answer, and how
+    /// long the server took.
+    ///
+    /// A connection that rests leads where a new one would: the way of a request depends on its
+    /// address alone, and a connection is only used again for the origin it was opened for.
     async fn exchange(
         &self,
         url: &CheckedUrl,
         hop: Hop,
+        proxy: Option<&Proxy>,
         message: &http::Request<NoBody>,
     ) -> Result<(Connection, http::Response<Incoming>, Duration), NetworkError> {
         let shared = &self.shared;
@@ -263,7 +290,7 @@ impl Line {
             let attempt = async {
                 let mut connection = match (resting_now, permit) {
                     (Some(connection), _) => connection,
-                    (None, Some(permit)) => shared.dialer.open(url, hop, permit).await?,
+                    (None, Some(permit)) => shared.dialer.open(url, hop, proxy, permit).await?,
                     (None, None) => {
                         return Err(NetworkError::permanent(
                             ErrorCode::Internal,
@@ -412,13 +439,20 @@ impl Session {
             expected: Arc::clone(&expected),
             log: Arc::clone(&log),
         };
+        // The names this session may look up on the way to a proxy are fixed here, once: those
+        // of its own proxies.
+        let proxy_gate = ProxyGate {
+            resolver: Arc::clone(&config.resolver),
+            proxies: config.proxy.names_of_proxies().into(),
+            log: Arc::clone(&log),
+        };
         let user_agent = HeaderValue::from_str(&config.user_agent).map_err(|_| {
             NetworkError::permanent(ErrorCode::Internal, "the user agent cannot be sent as a header")
         })?;
 
         let shared = Arc::new(Shared {
             dialer: Dialer {
-                connector: Connector::new(gate, tls, config.connect_timeout),
+                connector: Connector::new(gate, proxy_gate, tls, config.connect_timeout),
                 policy: config.policy.clone(),
                 log: Arc::clone(&log),
                 connect_timeout: config.connect_timeout,
@@ -427,6 +461,7 @@ impl Session {
             stall_timeout: config.stall_timeout,
             idle_timeout: config.idle_timeout,
             policy: config.policy,
+            proxy: config.proxy,
             expected,
             log,
             trust,
@@ -476,9 +511,14 @@ impl Session {
         self.shared.requests.load(Ordering::Relaxed)
     }
 
-    /// Every destination this session reached out to so far.
+    /// Every destination this session reached out to so far, and which way.
     pub fn connections(&self) -> ConnectionRecord {
         self.shared.log.snapshot()
+    }
+
+    /// Which sources this session reaches through which proxy.
+    pub fn proxy_rules(&self) -> &ProxyRules {
+        &self.shared.proxy
     }
 
     /// How many connections this session's download has: open now, the most at once, and opened
@@ -503,6 +543,7 @@ impl std::fmt::Debug for Session {
         formatter
             .debug_struct("Session")
             .field("policy", &self.shared.policy)
+            .field("proxy", &self.shared.proxy)
             .field("trust", &self.shared.trust)
             .finish_non_exhaustive()
     }

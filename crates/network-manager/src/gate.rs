@@ -5,6 +5,10 @@
 //! past the rules (docs/security.md, section 3, DNS rebinding). The connector is given this gate as
 //! its resolver, so it can only ever connect to an address that passed here. A name the session
 //! did not ask for is refused outright.
+//!
+//! A proxy has a gate of its own ([`ProxyGate`]), which judges nothing: where a proxy stands is
+//! the user's choice, or the system's. It looks up the names of the session's proxies and no
+//! other name, so the name of a source can never be resolved on the way to a proxy.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -150,15 +154,72 @@ impl tower_service::Service<Name> for Gate {
 
     fn call(&mut self, name: Name) -> Self::Future {
         let gate = self.clone();
-        Box::pin(async move {
-            let addresses = gate.admitted(name.as_str()).await?;
-            // Port zero tells the connector to use the port of the address being fetched.
-            let addresses: Vec<SocketAddr> = addresses
-                .into_iter()
-                .map(|address| SocketAddr::new(address, 0))
-                .collect();
-            Ok(addresses.into_iter())
-        })
+        Box::pin(async move { Ok(for_the_connector(gate.admitted(name.as_str()).await?)) })
+    }
+}
+
+/// Addresses in the form the connector takes them. Port zero tells it to use the port of the
+/// address it was asked to connect to.
+fn for_the_connector(addresses: Vec<IpAddr>) -> std::vec::IntoIter<SocketAddr> {
+    let addresses: Vec<SocketAddr> = addresses
+        .into_iter()
+        .map(|address| SocketAddr::new(address, 0))
+        .collect();
+    addresses.into_iter()
+}
+
+/// The resolver of the connector that leads to a proxy.
+///
+/// A proxy is where the setting says it is: the user named it, or the system did, and it usually
+/// stands in the local network or on this machine. Its address is therefore not judged by the
+/// rules for a source (docs/phase-4d-plan.md, section 2.6, difference 5).
+///
+/// What this gate does hold to is whose name it looks up: the names of the proxies the session
+/// was given, and no other. A source that is reached through a proxy is looked up by the proxy.
+/// Its name never comes here, and if it did it would be refused before anybody was asked.
+#[derive(Clone)]
+pub(crate) struct ProxyGate {
+    pub(crate) resolver: Arc<dyn Resolver>,
+    /// The hosts of the session's proxies that are written as names, in lower case.
+    pub(crate) proxies: Arc<[String]>,
+    pub(crate) log: Arc<ConnectionLog>,
+}
+
+impl ProxyGate {
+    /// The addresses of the proxy `host`.
+    pub(crate) async fn admitted(&self, host: &str) -> Result<Vec<IpAddr>, ResolveFailure> {
+        let host = host.to_ascii_lowercase();
+        if !self.proxies.contains(&host) {
+            return Err(ResolveFailure::Unexpected { host });
+        }
+        let addresses = self
+            .resolver
+            .resolve(&host)
+            .await
+            .map_err(|error| ResolveFailure::Lookup {
+                host: host.clone(),
+                reason: error.to_string(),
+            })?;
+        if addresses.is_empty() {
+            return Err(ResolveFailure::NoAddress { host });
+        }
+        self.log.resolved(&host, &addresses);
+        Ok(addresses)
+    }
+}
+
+impl tower_service::Service<Name> for ProxyGate {
+    type Response = std::vec::IntoIter<SocketAddr>;
+    type Error = ResolveFailure;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Self::Error>> + Send>>;
+
+    fn poll_ready(&mut self, _context: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, name: Name) -> Self::Future {
+        let gate = self.clone();
+        Box::pin(async move { Ok(for_the_connector(gate.admitted(name.as_str()).await?)) })
     }
 }
 
@@ -292,5 +353,63 @@ mod tests {
         let error = gate.admitted("nas.test").await.unwrap_err().to_network_error();
         assert_eq!(error.code, ErrorCode::UrlBlocked);
         assert_eq!(error.attention, Some(AttentionKind::PrivateTarget));
+    }
+
+    fn proxy_gate(table: Vec<(&'static str, Vec<&'static str>)>, proxies: &[&str]) -> ProxyGate {
+        ProxyGate {
+            resolver: Arc::new(Table(table)),
+            proxies: proxies.iter().map(|name| (*name).to_owned()).collect(),
+            log: Arc::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn the_address_of_a_proxy_is_not_judged_by_the_rules_for_a_source() {
+        // Every one of these would be refused as the address of a source, or would wait for the
+        // user: on this machine, in the local network, on the link.
+        let gate = proxy_gate(
+            vec![(
+                "proxy.test",
+                vec!["127.0.0.1", "192.168.1.10", "169.254.7.7", "93.184.216.34"],
+            )],
+            &["proxy.test"],
+        );
+        let addresses = gate.admitted("Proxy.Test").await.unwrap();
+        assert_eq!(addresses.len(), 4);
+        // What was looked up is written down, as for a source.
+        let resolved = gate.log.snapshot().resolved;
+        assert_eq!(resolved.len(), 4);
+        assert!(resolved.iter().all(|(host, _)| host == "proxy.test"));
+    }
+
+    #[tokio::test]
+    async fn the_gate_of_a_proxy_looks_up_no_name_but_the_proxys() {
+        // The table knows the source, so a lookup would succeed if it were made.
+        let gate = proxy_gate(
+            vec![
+                ("proxy.test", vec!["127.0.0.1"]),
+                ("files.test", vec!["93.184.216.34"]),
+            ],
+            &["proxy.test"],
+        );
+        let failure = gate.admitted("files.test").await.unwrap_err();
+        assert_eq!(
+            failure,
+            ResolveFailure::Unexpected {
+                host: "files.test".to_owned()
+            }
+        );
+        assert!(gate.log.snapshot().resolved.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_proxy_whose_name_does_not_resolve_is_a_transient_dns_failure() {
+        let gate = proxy_gate(vec![("empty.test", vec![])], &["missing.test", "empty.test"]);
+        for name in ["missing.test", "empty.test"] {
+            let error = gate.admitted(name).await.unwrap_err().to_network_error();
+            assert_eq!(error.code, ErrorCode::NetDns, "{name}");
+            assert!(error.transient, "{name}");
+            assert!(error.detail.contains(name), "{}", error.detail);
+        }
     }
 }

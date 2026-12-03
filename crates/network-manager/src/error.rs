@@ -8,6 +8,7 @@ use std::error::Error;
 use ipc_protocol::{AttentionKind, ErrorCode};
 
 use crate::gate::ResolveFailure;
+use crate::proxy::Proxy;
 
 /// A classified network failure.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -66,6 +67,16 @@ impl NetworkError {
             turned_away: false,
         }
     }
+}
+
+/// A failure on the way to a proxy, in words that say which side failed
+/// (docs/phase-4d-plan.md, section 2.6, difference 6). The source of the download was not reached,
+/// so it has shown nothing: a proxy that refuses a connection is not a source that turns one away,
+/// and nothing is remembered about the source for it.
+pub(crate) fn at_the_proxy(proxy: &Proxy, mut failure: NetworkError) -> NetworkError {
+    failure.detail = format!("the proxy {proxy}: {}", failure.detail);
+    failure.turned_away = false;
+    failure
 }
 
 /// How far a request had got when it failed.

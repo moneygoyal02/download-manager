@@ -7,8 +7,9 @@
 //! ([`BypassList`](crate::BypassList)). What a setting comes to when a download starts is
 //! [`ProxyRules`]: the proxy for each kind of source, and that list.
 //!
-//! This file reads and holds; it connects to nothing. Which way one request goes, and the
-//! connection through a proxy, are built on it.
+//! This file reads and holds; it connects to nothing. Which way one request goes is decided
+//! here ([`ProxyRules::proxy_for`]), from the address of the request and from nothing else: no
+//! name is looked up for it. The connection through a proxy is built on that.
 //!
 //! A proxy's password is never printed: not by `Debug`, not by `Display`, and not by an error
 //! about an address that could not be read, whichever part of the address was at fault.
@@ -17,7 +18,7 @@ use std::fmt;
 use std::net::IpAddr;
 
 use crate::bypass::BypassList;
-use crate::checked_url::{Credentials, decoded_text, shown};
+use crate::checked_url::{CheckedUrl, Credentials, Scheme, decoded_text, shown};
 
 /// The longest address of a proxy that is read, in bytes.
 pub const MAX_PROXY_BYTES: usize = 2048;
@@ -232,6 +233,16 @@ impl Proxy {
     pub fn sends_its_password_in_the_clear(&self) -> bool {
         self.credentials.is_some() && self.kind != ProxyKind::Https
     }
+
+    /// Host and port in the form the connector takes: where the socket goes. The kind of the
+    /// proxy is no part of it, and neither are the user and the password.
+    pub(crate) fn socket_uri(&self) -> Result<http::Uri, http::uri::InvalidUri> {
+        match self.literal {
+            Some(IpAddr::V6(address)) => format!("http://[{address}]:{}", self.port),
+            _ => format!("http://{}:{}", self.host, self.port),
+        }
+        .parse()
+    }
 }
 
 /// The address of the proxy as it is written, without the user and the password.
@@ -310,6 +321,32 @@ impl ProxyRules {
     /// Whether no source at all goes through a proxy.
     pub fn is_direct(&self) -> bool {
         self.http.is_none() && self.https.is_none()
+    }
+
+    /// The proxy a request for `url` goes through, or `None` if it goes to its source: because
+    /// no proxy is set for sources of its kind, or because the list covers its host.
+    ///
+    /// The answer depends on the address alone and nothing is looked up for it, so every request
+    /// for one address goes one way, and a redirect is decided anew by its own address.
+    pub fn proxy_for(&self, url: &CheckedUrl) -> Option<&Proxy> {
+        let proxy = match url.scheme() {
+            Scheme::Http => self.http.as_ref(),
+            Scheme::Https => self.https.as_ref(),
+        }?;
+        (!self.bypass.covers(&url.host())).then_some(proxy)
+    }
+
+    /// The hosts of the proxies that are written as names: the only names that are looked up
+    /// here on the way to a proxy.
+    pub(crate) fn names_of_proxies(&self) -> Vec<String> {
+        let mut names: Vec<String> = [&self.http, &self.https]
+            .into_iter()
+            .flatten()
+            .filter(|proxy| proxy.literal.is_none())
+            .map(|proxy| proxy.host.clone())
+            .collect();
+        names.dedup();
+        names
     }
 }
 
@@ -559,6 +596,98 @@ mod tests {
         assert_eq!(
             [ProxyKind::Http, ProxyKind::Https, ProxyKind::Socks5].map(|kind| kind.to_string()),
             ["http", "https", "socks5"]
+        );
+    }
+
+    #[test]
+    fn the_way_of_a_request_follows_the_kind_of_its_source_and_the_list() {
+        let source = |text: &str| crate::parse_url(text).unwrap().url;
+        let for_http = proxy("http://plain.proxy.example:3128");
+        let for_https = proxy("socks5://[::1]:1080");
+        let rules = ProxyRules {
+            http: Some(for_http.clone()),
+            https: Some(for_https.clone()),
+            bypass: BypassList::parse("intranet.example, .corp.example, 10.0.0.0/8, <local>").unwrap(),
+        };
+
+        // Each kind of source has its proxy.
+        assert_eq!(
+            rules.proxy_for(&source("http://files.example/a.bin")),
+            Some(&for_http)
+        );
+        assert_eq!(
+            rules.proxy_for(&source("https://files.example/a.bin")),
+            Some(&for_https)
+        );
+        // The port, the path and the query change nothing.
+        assert_eq!(
+            rules.proxy_for(&source("https://files.example:8443/a/b?c=d")),
+            Some(&for_https)
+        );
+        // What the list covers goes to its source, whatever its kind: a host, a host below a
+        // domain, an address in a range, a name without a dot.
+        for direct in [
+            "http://intranet.example/a.bin",
+            "https://INTRANET.example/a.bin",
+            "https://build.corp.example/a.bin",
+            "http://10.1.2.3/a.bin",
+            "https://nas:8443/a.bin",
+        ] {
+            assert_eq!(rules.proxy_for(&source(direct)), None, "{direct}");
+        }
+        // A name is not what its address may be: nothing is looked up, so a range covers
+        // addresses that are written as such and no name.
+        assert_eq!(
+            rules.proxy_for(&source("http://ten.example/a.bin")),
+            Some(&for_http)
+        );
+        // An address outside the range, and an address written in an unusual way that is inside.
+        assert_eq!(rules.proxy_for(&source("http://11.1.2.3/a.bin")), Some(&for_http));
+        assert_eq!(rules.proxy_for(&source("http://0x0a.1.2.3/a.bin")), None);
+
+        // A proxy for one kind of source leaves the other kind alone.
+        let only_http = ProxyRules {
+            http: Some(for_http.clone()),
+            https: None,
+            bypass: BypassList::none(),
+        };
+        assert_eq!(
+            only_http.proxy_for(&source("http://files.example/")),
+            Some(&for_http)
+        );
+        assert_eq!(only_http.proxy_for(&source("https://files.example/")), None);
+        // And without a proxy everything goes to its source.
+        assert_eq!(
+            ProxyRules::direct().proxy_for(&source("http://files.example/")),
+            None
+        );
+
+        // Only a proxy that is written as a name has a name to look up.
+        assert_eq!(rules.names_of_proxies(), ["plain.proxy.example"]);
+        assert_eq!(
+            ProxyRules::through(for_http.clone(), BypassList::none()).names_of_proxies(),
+            ["plain.proxy.example"]
+        );
+        assert!(
+            ProxyRules::through(for_https, BypassList::none())
+                .names_of_proxies()
+                .is_empty()
+        );
+        assert!(ProxyRules::direct().names_of_proxies().is_empty());
+
+        // Where the socket to a proxy goes: its host and its port, an address of IPv6 in brackets.
+        assert_eq!(
+            for_http.socket_uri().unwrap().authority().unwrap().as_str(),
+            "plain.proxy.example:3128"
+        );
+        assert_eq!(
+            proxy("https://user:secret@[2001:db8::7]:8443")
+                .socket_uri()
+                .unwrap()
+                .authority()
+                .unwrap()
+                .as_str(),
+            "[2001:db8::7]:8443"
         );
     }
 
