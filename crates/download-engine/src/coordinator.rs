@@ -14,21 +14,23 @@
 //! The coordinator owns no socket and no file handle of its own. It asks `network-manager` for
 //! responses and hands blocks to the writer of `segment-manager`.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ipc_protocol::{AttentionKind, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, RangeSupport};
-use network_manager::headers::{ContentCoding, ContentRange, Validators};
+use network_manager::headers::{ContentCoding, ContentRange, EntityTag, LastModified, Validators};
 use network_manager::{
-    Accepted, AddressPolicy, Body, ByteRange, CheckedUrl, DownloadSlot, Expectation, Fetched, Framing,
-    NetworkError, RangeTrust, Request, RequestOrigin, ResponseHead, Session, SessionConfig, Violation,
-    check_partial, fetch, parse_url, status_error,
+    Accepted, AddressPolicy, Body, ByteRange, CheckedUrl, Credentials, DownloadSlot, Expectation, Fetched,
+    Framing, NetworkError, RangeTrust, Request, RequestOrigin, ResponseHead, Session, SessionConfig,
+    Violation, check_partial, fetch, parse_url, status_error,
 };
 use platform_services::{OriginMark, SparseFiles, mark_as_downloaded};
 use resource_manager::{Controller, Epoch, Reason, Sampler};
 use segment_manager::{
-    Allocation, FileSink, PoolShare, Sha256Digest, Span, WorkerId, WriteFailure, Writer, next_span,
+    Allocation, FileSink, PoolShare, SegmentMap, Sha256Digest, Span, WorkerId, WriteFailure, Writer,
+    held_ranges, next_span,
 };
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
@@ -40,11 +42,16 @@ use crate::files::{Destination, checked_destination, claim_announced, discard, f
 use crate::naming::{NameSources, choose_file_name, hides_an_executable, sanitise};
 use crate::placement::Placement;
 use crate::pump::{BodyEnd, Pump};
-use crate::ranged::{FIRST_WORKER, First, Parts, Transfer, WorkerEnd};
-use crate::records::{Change, DownloadId, Durability, Field, NewRecord, TEXT_LIMITS, fitting, shortened};
+use crate::ranged::{
+    FIRST_WORKER, First, Ledger, Overlap, Parts, Restored, Transfer, WorkerEnd, is_a_web_page,
+};
+use crate::records::{
+    Change, DownloadId, Durability, Field, NewRecord, Record, TEXT_LIMITS, fitting, shortened,
+};
+use crate::restore::{Found, compares, look, number_in};
 use crate::running::{Asked, Ending, Place};
 use crate::types::{
-    Completed, DownloadRequest, Event, Failure, Finished, OneConnection, Outcome, Progress, Report,
+    Completed, DownloadRequest, Event, Failure, Finished, OneConnection, Outcome, Progress, Report, Resume,
     TransferMode,
 };
 
@@ -301,6 +308,116 @@ pub(crate) struct Membership {
     /// The download's place among those that are at work. It is given back when the download
     /// has ended and its record says so.
     pub(crate) place: Place,
+    /// The credentials of the engine's downloads that were written into their addresses.
+    pub(crate) secrets: Secrets,
+    /// For a download that is on record and is taken up again: its record, and how.
+    pub(crate) resumption: Option<Resumption>,
+}
+
+/// A download that is on record and is taken up again: its record as it was read, and how.
+pub(crate) struct Resumption {
+    pub(crate) record: Record,
+    pub(crate) how: Resume,
+}
+
+/// Credentials that were written into the addresses of an engine's downloads. They are kept in
+/// memory for as long as the engine lives, so that a download that is paused goes on with them;
+/// they are never put on record (docs/security.md, section 3).
+#[derive(Clone, Default)]
+pub(crate) struct Secrets(Arc<Mutex<HashMap<i64, Credentials>>>);
+
+impl std::fmt::Debug for Secrets {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("Secrets(..)")
+    }
+}
+
+impl Secrets {
+    fn keep(&self, id: DownloadId, credentials: Credentials) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id.get(), credentials);
+    }
+
+    fn of(&self, id: DownloadId) -> Option<Credentials> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&id.get())
+            .cloned()
+    }
+
+    fn forget(&self, id: DownloadId) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&id.get());
+    }
+}
+
+/// The partial file as the engine writes it: in a product build, the file itself.
+#[cfg(not(feature = "testing"))]
+fn wrapped(
+    _: &Environment,
+    _: Option<DownloadId>,
+    _again: bool,
+    sink: Box<dyn FileSink>,
+) -> Box<dyn FileSink> {
+    sink
+}
+
+/// The partial file as the engine writes it: in a test, wrapped in what the test brought.
+/// `again` says that the file was there before and is taken up again.
+#[cfg(feature = "testing")]
+fn wrapped(
+    environment: &Environment,
+    id: Option<DownloadId>,
+    again: bool,
+    sink: Box<dyn FileSink>,
+) -> Box<dyn FileSink> {
+    let sink = match &environment.hooks.sink {
+        Some(wrap) => wrap(sink),
+        None => sink,
+    };
+    match &environment.hooks.sink_of {
+        Some(wrap) => wrap(crate::config::testing::Opening { id, again }, sink),
+        None => sink,
+    }
+}
+
+/// The validators a record holds, as answers are compared with them.
+fn validators_on_record(record: &Record) -> Validators {
+    Validators {
+        entity_tag: record
+            .entity_tag
+            .as_deref()
+            .and_then(|tag| EntityTag::parse(tag.as_bytes())),
+        last_modified: record
+            .last_modified
+            .as_deref()
+            .and_then(|date| LastModified::parse(date.as_bytes())),
+    }
+}
+
+/// What a transfer that is taken up again knows of the parts of its file: the map of a file
+/// whose size is known, and the cursor of one whose size no answer has stated.
+fn ledger_on_record(record: &Record, generation: u64) -> Result<Ledger, String> {
+    match record.total {
+        Some(total) => SegmentMap::restore(total, generation, &record.parts)
+            .map(Ledger::Map)
+            .map_err(|error| error.to_string()),
+        None => match record.parts.as_slice() {
+            [] => Ok(0),
+            [only] if only.first == 0 && only.held == only.length() => Ok(only.held),
+            _ => Err("a file without a known size has parts that are not its beginning".to_owned()),
+        }
+        .map(|cursor| Ledger::Open {
+            cursor,
+            total: None,
+            complete: false,
+        }),
+    }
 }
 
 /// A path as the text a record holds.
@@ -405,6 +522,22 @@ pub(crate) struct Coordinator {
     asked: Arc<Asked>,
     /// Held to the end: the engine counts the download as at work until this is let go of.
     _place: Place,
+    secrets: Secrets,
+    /// For a download that is taken up again, until it has been.
+    resumption: Option<Resumption>,
+    /// What a download that is taken up again goes on from, in place of a first answer.
+    restored: Option<Restored>,
+    /// The record is to be told when the first answer of this run has been accepted.
+    awaiting_first_answer: bool,
+    /// The media type of the file, as the first answer or the record gave it.
+    media_type: Option<String>,
+    /// While the download waits before its next attempt: the moment the wait ends, in seconds
+    /// since 1970.
+    due: Option<i64>,
+    /// The record has been told that the download is at work and has not stopped in order.
+    /// Until then the download has touched nothing, and what its record says of its partial
+    /// file stands.
+    at_work: bool,
 }
 
 /// Why a ranged transfer came to nothing for a connection that was the last one.
@@ -477,6 +610,19 @@ impl Coordinator {
             config.progress_interval,
             membership.connections.clone(),
         ));
+        // A download that is taken up again goes on in the generation its record is in, and
+        // knows of its source what its record knows: whatever ends it, even before its first
+        // request, puts back on record what was there.
+        let on_record = membership
+            .resumption
+            .as_ref()
+            .map(|resumption| &resumption.record);
+        let fence = on_record.map_or(0, |record| record.generation);
+        let validators = on_record.map(validators_on_record).unwrap_or_default();
+        let identity = on_record.map_or(IdentityStrength::None, |record| record.identity);
+        let range_support = on_record.map_or(RangeSupport::Unknown, |record| record.range_support);
+        let final_url = on_record.and_then(|record| record.final_url.clone());
+        let media_type = on_record.and_then(|record| record.media_type.clone());
         Self {
             config,
             environment,
@@ -490,26 +636,33 @@ impl Coordinator {
             source: Source::default(),
             file: None,
             generation: 0,
-            fence: 0,
+            fence,
             cursor: 0,
             failures_in_a_row: 0,
             retries: 0,
             restarts: 0,
             plain_only: false,
             referrer_wanted: false,
-            range_support: RangeSupport::Unknown,
-            identity: IdentityStrength::None,
+            range_support,
+            identity,
             integrity: IntegrityLevel::Pending,
-            final_url: None,
+            final_url,
             allocated: false,
             one_connection: None,
             checkpoints: membership.checkpoints,
             recorder: None,
             id: membership.id,
-            validators: Validators::default(),
+            validators,
             unsynced_noted: false,
             asked: membership.asked,
             _place: membership.place,
+            secrets: membership.secrets,
+            resumption: membership.resumption,
+            restored: None,
+            awaiting_first_answer: false,
+            media_type,
+            due: None,
+            at_work: false,
         }
     }
 
@@ -518,7 +671,7 @@ impl Coordinator {
         match self.prepare().await {
             Ok(net) => {
                 let net = Arc::new(net);
-                let halt = match self.begin_work().await {
+                let halt = match self.begin(&net).await {
                     Ok(()) => self.transfer(&net).await,
                     Err(halt) => halt,
                 };
@@ -541,22 +694,227 @@ impl Coordinator {
         }
     }
 
+    /// What a download does before its first request: it puts on record that it is at work,
+    /// and one that is taken up again looks at what it has on the disk.
+    async fn begin(&mut self, net: &Arc<Net>) -> Result<(), Halt> {
+        let Some(Resumption { record, how }) = self.resumption.take() else {
+            return self.begin_work(None).await;
+        };
+        if how.by_itself {
+            self.wait_until_due(&record).await?;
+        }
+        self.begin_work(how.conflict).await?;
+        self.restore(net, record, how).await
+    }
+
     /// The record says that the download is at work, and that it has not stopped in order,
     /// before the download touches anything: whatever the record said of its partial file as a
-    /// file that was closed in order is no longer true from here on.
-    async fn begin_work(&mut self) -> Result<(), Halt> {
+    /// file that was closed in order is no longer true from here on. `conflict` is another
+    /// policy for a file of the same name than the record has, if one was given.
+    async fn begin_work(&mut self, conflict: Option<ipc_protocol::ConflictPolicy>) -> Result<(), Halt> {
+        let mut change = Change::new()
+            .with(Field::State(DownloadState::Connecting))
+            .with(Field::CleanStop {
+                clean: false,
+                fingerprint: None,
+            })
+            .with(Field::Error(None))
+            .with(Field::Attention(None));
+        if let Some(policy) = conflict {
+            change = change.with(Field::Conflict(policy));
+        }
+        self.record(change, Durability::Full).await?;
+        self.at_work = true;
+        Ok(())
+    }
+
+    /// A download that is started by its host waits out a wait that is on record and not over:
+    /// a server that asked to be left alone for a while is left alone whether or not the
+    /// program was ended in between (docs/phase-4c-plan.md, section 4.6).
+    async fn wait_until_due(&mut self, record: &Record) -> Result<(), Halt> {
+        let Some(due) = record.next_retry_at else {
+            return Ok(());
+        };
+        let now = unix_seconds(self.environment.clock.now());
+        if due <= now {
+            return Ok(());
+        }
+        let delay = Duration::from_secs(u64::try_from(due - now).unwrap_or(0));
+        self.failures_in_a_row = record.failures;
+        self.due = Some(due);
         self.record(
             Change::new()
-                .with(Field::State(DownloadState::Connecting))
-                .with(Field::CleanStop {
-                    clean: false,
-                    fingerprint: None,
-                })
-                .with(Field::Error(None))
-                .with(Field::Attention(None)),
+                .with(Field::State(DownloadState::WaitingRetry))
+                .with(Field::Retry {
+                    failures: record.failures,
+                    next_at: Some(due),
+                }),
             Durability::Full,
         )
-        .await
+        .await?;
+        self.board.note(format!(
+            "the next attempt of this download is due in {} s; waiting until then",
+            delay.as_secs()
+        ));
+        self.board.enter(DownloadState::WaitingRetry);
+        tokio::select! {
+            biased;
+            () = self.stop.raised() => return Err(Halt::Stopped),
+            () = self.environment.clock.sleep(delay) => {}
+        }
+        self.due = None;
+        self.board.resume(Instant::now());
+        Ok(())
+    }
+
+    /// Takes up what a download that is on record has on the disk
+    /// (docs/download-engine.md, section 10). When this returns, the download either goes on
+    /// from the parts its file holds, or begins as a new one does: with a file that holds
+    /// nothing, or with none.
+    async fn restore(&mut self, net: &Arc<Net>, record: Record, how: Resume) -> Result<(), Halt> {
+        let ledger = ledger_on_record(&record, self.fence);
+        let (found, stale) = {
+            let record = record.clone();
+            blocking(move || {
+                let found = look(&record);
+                // How much a file holds of which its record claims nothing.
+                let stale = match &found {
+                    Found::NothingClaimed(Some(partial)) => partial.len().unwrap_or(0),
+                    _ => 0,
+                };
+                (found, stale)
+            })
+            .await?
+        };
+
+        // What becomes of what was fetched: it is gone on from, or given up, and then why.
+        enum Start {
+            GoOn(Ledger, Vec<Overlap>),
+            /// The record claims nothing: there is nothing to give up.
+            Anew,
+            GiveUp(Option<Failure>),
+        }
+        let corrupt = |why: String| Start::GiveUp(Some(Failure::new(ErrorCode::PartCorrupt, why)));
+        let (partial, start) = match (found, ledger) {
+            (Found::Missing, _) if !how.start_over => {
+                return Err(Halt::Attention(
+                    // The question is the same as for a file that changed: whether to start over.
+                    AttentionKind::SourceChanged,
+                    Failure::new(
+                        ErrorCode::PartMissing,
+                        format!(
+                            "the partial file is gone; {} bytes of it were on record",
+                            record.bytes
+                        ),
+                    ),
+                ));
+            }
+            (Found::Missing, _) => (None, Start::GiveUp(None)),
+            (Found::NothingClaimed(partial), _) => (partial, Start::Anew),
+            (Found::Corrupt { why, partial }, _) => (partial, corrupt(why)),
+            (Found::Held { partial, .. }, _) if how.start_over => (Some(partial), Start::GiveUp(None)),
+            (Found::Held { partial, overlaps }, Ok(ledger)) => (Some(partial), Start::GoOn(ledger, overlaps)),
+            (Found::Held { partial, .. }, Err(why)) => (
+                Some(partial),
+                corrupt(format!("the parts on record are not a file: {why}")),
+            ),
+        };
+
+        // The file, if there is one that can be written: under the names its record has.
+        if let (Some(partial), Some(path), Some(base_name)) =
+            (partial, record.partial_path.clone(), record.base_name.clone())
+        {
+            let held = match &start {
+                Start::GoOn(..) => held_ranges(&record.parts),
+                Start::Anew | Start::GiveUp(_) => Vec::new(),
+            };
+            let partial_path = PathBuf::from(path);
+            let sink = wrapped(&self.environment, self.id.get().copied(), true, Box::new(partial));
+            let writer = Writer::resume(sink, self.config.write_queue.max(1), self.fence, held);
+            self.file = Some(File {
+                number: number_in(&record.file_name, &base_name),
+                base_name,
+                name: record.file_name.clone(),
+                placement: Placement {
+                    final_path: net.destination.join(&record.file_name),
+                    partial_is_elsewhere: partial_path.parent() != Some(net.destination.as_path()),
+                    partial_path,
+                },
+                writer: Some(Arc::new(writer)),
+                closed: false,
+                in_place: false,
+                partial_remains: false,
+            });
+        }
+
+        match start {
+            Start::GoOn(ledger, overlaps) => {
+                self.source = Source {
+                    mode: Some(TransferMode::Ranged),
+                    total: record.total,
+                };
+                self.cursor = record.bytes;
+                self.range_support = RangeSupport::Yes;
+                self.board.set_total(record.total);
+                self.board.set_bytes(record.bytes);
+                if let Some(recorder) = self.recorder.as_mut()
+                    && let Some(writer) = self.file.as_ref().and_then(|file| file.writer.clone())
+                {
+                    // The record says of the file what the file holds: the timer has nothing
+                    // to tell until something is written.
+                    recorder.follow(writer, record.total);
+                }
+                tracing::info!(held = record.bytes, total = ?record.total, identity = %record.identity, "download taken up");
+                self.board.emit(Event::Resumed {
+                    file_name: record.file_name.clone(),
+                    total: record.total,
+                    held: record.bytes,
+                    identity: record.identity,
+                });
+                // Compared at once where the file cannot be told by a strong tag, or its
+                // volume could not sync. Otherwise only if the tag on record turns out not to
+                // be the server's.
+                let (overlaps, if_the_tag_is_set_aside) = if compares(&record) {
+                    (overlaps, Vec::new())
+                } else {
+                    (Vec::new(), overlaps)
+                };
+                self.restored = Some(Restored {
+                    ledger,
+                    validators: self.validators.clone(),
+                    final_url: record
+                        .final_url
+                        .clone()
+                        .unwrap_or_else(|| net.original.url().redacted()),
+                    overlaps,
+                    if_the_tag_is_set_aside,
+                });
+                Ok(())
+            }
+            Start::Anew => {
+                if stale > 0 {
+                    // A file of which nothing is on record: what a stream left behind, which
+                    // cannot be continued. It is emptied; the record claims nothing of it.
+                    if let Some(writer) = self.file.as_ref().and_then(|file| file.writer.as_ref()) {
+                        writer.restart(self.fence).await.map_err(write_halt)?;
+                    }
+                    self.board.note(
+                        "what was fetched before cannot be continued: the download starts from its first byte",
+                    );
+                }
+                Ok(())
+            }
+            Start::GiveUp(None) => {
+                self.forget_what_was_fetched().await?;
+                self.board
+                    .note("starting over: what was fetched before is given up");
+                self.board.publish_now();
+                Ok(())
+            }
+            // A partial file that is not what its record describes is not trusted: the file
+            // starts over, as it does when its source has changed.
+            Start::GiveUp(Some(reason)) => self.start_over(reason).await,
+        }
     }
 
     /// Checks what the download was given, before anything is sent anywhere.
@@ -577,9 +935,20 @@ impl Coordinator {
             None => None,
         };
 
+        // A download that is taken up again is on record already. The credentials that were
+        // written into its address are not: they are in the engine's memory, if this engine is
+        // the one that started it.
+        let mut credentials = parsed.credentials;
+        if let (Some(id), Some(checkpoints)) = (self.id.get().copied(), self.checkpoints.clone()) {
+            credentials = credentials.or_else(|| self.secrets.of(id));
+            self.recorder = Some(Recorder::new(checkpoints, id));
+        }
+
         // What was asked for is well formed: from here on the download is on record, in an
         // engine that keeps records, and whatever becomes of it is written there.
-        if let Some(checkpoints) = self.checkpoints.clone() {
+        if let Some(checkpoints) = self.checkpoints.clone()
+            && self.recorder.is_none()
+        {
             let new = NewRecord {
                 // Without the credentials: they were taken out of the address when it was read.
                 url: parsed.url.as_str().to_owned(),
@@ -598,6 +967,9 @@ impl Coordinator {
             let id = checkpoints.add(new).await?;
             // Set once: a coordinator is one download.
             let _ = self.id.set(id);
+            if let Some(credentials) = &credentials {
+                self.secrets.keep(id, credentials.clone());
+            }
             self.recorder = Some(Recorder::new(checkpoints, id));
             tracing::info!(download = %id, "download recorded");
         }
@@ -616,7 +988,7 @@ impl Coordinator {
         tracing::info!(url = %parsed.url, "download prepared");
         Ok(Net {
             session,
-            original: Request::get(parsed.url).with_credentials(parsed.credentials),
+            original: Request::get(parsed.url).with_credentials(credentials),
             referrer,
             destination,
         })
@@ -641,11 +1013,16 @@ impl Coordinator {
         }
     }
 
-    /// Sends the first request, fetches the file, then finishes it.
+    /// Sends the first request, fetches the file, then finishes it. A download that is taken
+    /// up again goes on from what it holds instead, and its first request asks for what is
+    /// missing.
     async fn attempt(&mut self, net: &Arc<Net>) -> Result<Completed, Stop> {
-        match self.open(net).await? {
-            Opened::Complete => {}
-            Opened::Ranged(first) => self.ranged(net, *first).await?,
+        match self.restored.take() {
+            Some(restored) => self.ranged_again(net, restored).await?,
+            None => match self.open(net).await? {
+                Opened::Complete => {}
+                Opened::Ranged(first) => self.ranged(net, *first).await?,
+            },
         }
         self.finalise(net).await
     }
@@ -680,6 +1057,7 @@ impl Coordinator {
         // The wait goes on record with the moment it ends: a download that is started again by
         // itself after the program was ended does not ask before that moment.
         let due = unix_seconds(self.environment.clock.now() + delay);
+        self.due = Some(due);
         self.record(
             Change::new()
                 .with(Field::State(DownloadState::WaitingRetry))
@@ -705,6 +1083,7 @@ impl Coordinator {
             () = self.stop.raised() => return Err(Halt::Stopped),
             () = self.environment.clock.sleep(delay) => {}
         }
+        self.due = None;
         self.record(
             Change::new()
                 .with(Field::State(DownloadState::Connecting))
@@ -733,10 +1112,23 @@ impl Coordinator {
 
     /// Moves to the next generation: the partial file is emptied, writes of the old generation that
     /// are still on their way are discarded, and nothing is known about the source any more.
-    ///
-    /// The record gives up what it held before the file is emptied (section 9): a stop between
-    /// the two leaves a file that holds more than its record claims, which is written over.
     async fn back_to_zero(&mut self, reason: Failure) -> Result<(), Halt> {
+        self.forget_what_was_fetched().await?;
+        tracing::info!(code = %reason.code, generation = self.generation, "starting over");
+        self.board.emit(Event::StartedOver {
+            reason,
+            generation: self.generation,
+        });
+        self.board.publish_now();
+        Ok(())
+    }
+
+    /// Gives up everything that was fetched, and moves to the next generation.
+    ///
+    /// The record gives it up before the file is emptied (section 9): a stop between the two
+    /// leaves a file that holds more than its record claims, which is written over. A download
+    /// that has no file that can be written names none on record from here on.
+    async fn forget_what_was_fetched(&mut self) -> Result<(), Halt> {
         self.generation += 1;
         self.fence += 1;
         self.cursor = 0;
@@ -744,33 +1136,28 @@ impl Coordinator {
         self.integrity = IntegrityLevel::Pending;
         self.allocated = false;
         self.validators = Validators::default();
-        self.record(
-            Change::new()
-                .with(Field::Generation(self.fence))
-                .with(Field::Parts {
-                    parts: Vec::new(),
-                    bytes: 0,
-                })
-                .with(Field::Total(None))
-                .with(Field::Validators {
-                    entity_tag: None,
-                    last_modified: None,
-                })
-                .with(Field::Identity(IdentityStrength::None))
-                .with(Field::Integrity(IntegrityLevel::Pending)),
-            Durability::Full,
-        )
-        .await?;
+        self.restored = None;
+        let mut change = Change::new()
+            .with(Field::Generation(self.fence))
+            .with(Field::Parts {
+                parts: Vec::new(),
+                bytes: 0,
+            })
+            .with(Field::Total(None))
+            .with(Field::Validators {
+                entity_tag: None,
+                last_modified: None,
+            })
+            .with(Field::Identity(IdentityStrength::None))
+            .with(Field::Integrity(IntegrityLevel::Pending));
+        if self.file.is_none() {
+            change = change.with(Field::PartialPath(None));
+        }
+        self.record(change, Durability::Full).await?;
         if let Some(writer) = self.file.as_ref().and_then(|file| file.writer.as_ref()) {
             writer.restart(self.fence).await.map_err(write_halt)?;
         }
         self.board.begin_again(Instant::now());
-        tracing::info!(code = %reason.code, generation = self.generation, "starting over");
-        self.board.emit(Event::StartedOver {
-            reason,
-            generation: self.generation,
-        });
-        self.board.publish_now();
         Ok(())
     }
 
@@ -982,6 +1369,7 @@ impl Coordinator {
         self.board.set_total(total);
         self.identity = head.validators.strength();
         self.validators = head.validators.clone();
+        self.media_type.clone_from(&head.media_type);
         self.final_url = Some(head.url.redacted());
 
         // What the answer says of the file, as the record holds it. It goes on record before a
@@ -1029,29 +1417,21 @@ impl Coordinator {
                 })
             })
             .await??;
-            let sink: Box<dyn FileSink> = Box::new(claimed.partial);
-            #[cfg(feature = "testing")]
-            let sink = match &self.environment.hooks.sink {
-                Some(wrap) => wrap(sink),
-                None => sink,
-            };
-            #[cfg(feature = "testing")]
-            let sink = match &self.environment.hooks.sink_of {
-                Some(wrap) => wrap(
-                    crate::config::testing::Opening {
-                        id: self.id.get().copied(),
-                        again: false,
-                    },
-                    sink,
-                ),
-                None => sink,
-            };
+            let sink = wrapped(
+                &self.environment,
+                self.id.get().copied(),
+                false,
+                Box::new(claimed.partial),
+            );
+            // In the generation the download is in: a download that is taken up again may
+            // create its file in a later one than the first.
+            let writer = Writer::resume(sink, self.config.write_queue.max(1), self.fence, Vec::new());
             self.file = Some(File {
                 base_name: name,
                 name: claimed.name,
                 number: claimed.number,
                 placement: claimed.placement,
-                writer: Some(Arc::new(Writer::start(sink, self.config.write_queue.max(1)))),
+                writer: Some(Arc::new(writer)),
                 closed: false,
                 in_place: false,
                 partial_remains: false,
@@ -1152,30 +1532,62 @@ impl Coordinator {
     /// ones where the file, the volume and the ceilings allow them. Returns when every byte has
     /// been handed to the writer.
     async fn ranged(&mut self, net: &Arc<Net>, first: First) -> Result<(), Stop> {
-        let Some(writer) = self.file.as_ref().and_then(|file| file.writer.clone()) else {
+        let head = first.response.head().clone();
+        let transfer = Arc::new(Transfer::new(self.parts(net)?, &first, &head));
+        self.fetch_in_spans(net, &transfer, Some(first)).await
+    }
+
+    /// Goes on with a file that is taken up again: the parts its record holds are there, and
+    /// what is missing is fetched, beginning on one connection as every download does. The
+    /// first request starts at the original address and is judged against the record
+    /// (docs/download-engine.md, section 10).
+    async fn ranged_again(&mut self, net: &Arc<Net>, restored: Restored) -> Result<(), Stop> {
+        let transfer = Arc::new(Transfer::restored(self.parts(net)?, restored));
+        // The record says `connecting` until an answer has been accepted.
+        self.awaiting_first_answer = true;
+        self.board.connecting(FIRST_WORKER, Instant::now());
+        self.fetch_in_spans(net, &transfer, None).await
+    }
+
+    /// What a ranged transfer of this download is made of.
+    fn parts(&self, net: &Arc<Net>) -> Result<Parts, Stop> {
+        let Some(file) = self.file.as_ref() else {
             return Err(internal("a ranged transfer began before its file was created"));
         };
-        let head = first.response.head().clone();
-        let transfer = Arc::new(Transfer::new(
-            Parts {
-                config: self.config.clone(),
-                clock: Arc::clone(&self.environment.clock),
-                net: Arc::clone(net),
-                board: Arc::clone(&self.board),
-                pool: self.pool.clone(),
-                writer,
-                fence: self.fence,
-                size_cap: self.request.size_cap,
-                referrer_wanted: self.referrer_wanted,
-                user_stop: self.user_stop.clone(),
-                identity: self.identity,
-                target: self.connections_wanted(),
-                cool_down: self.config.tuning.first_cool_down,
-            },
-            &first,
-            &head,
-        ));
+        let Some(writer) = file.writer.clone() else {
+            return Err(internal("a ranged transfer began with its file closed"));
+        };
+        let gzip_type = matches!(
+            self.media_type.as_deref(),
+            Some("application/gzip" | "application/x-gzip" | "application/x-gunzip")
+        );
+        Ok(Parts {
+            config: self.config.clone(),
+            clock: Arc::clone(&self.environment.clock),
+            net: Arc::clone(net),
+            board: Arc::clone(&self.board),
+            pool: self.pool.clone(),
+            writer,
+            fence: self.fence,
+            size_cap: self.request.size_cap,
+            referrer_wanted: self.referrer_wanted,
+            user_stop: self.user_stop.clone(),
+            identity: self.identity,
+            target: self.connections_wanted(),
+            cool_down: self.config.tuning.first_cool_down,
+            file_is_a_page: is_a_web_page(self.media_type.as_deref()),
+            gzip_is_the_file: gzip_type || has_gzip_extension(&file.base_name),
+        })
+    }
 
+    /// Runs the connections of a ranged transfer to their end. `first` is the answer to the
+    /// probe, for a download that began with one.
+    async fn fetch_in_spans(
+        &mut self,
+        net: &Arc<Net>,
+        transfer: &Arc<Transfer>,
+        first: Option<First>,
+    ) -> Result<(), Stop> {
         let mut workers: JoinSet<(WorkerId, WorkerEnd)> = JoinSet::new();
         let mut next_id = FIRST_WORKER.0 + 1;
         // The connection the answer arrived on goes on with it. Until a second one takes a part
@@ -1184,9 +1596,9 @@ impl Coordinator {
         workers.spawn(
             transfer
                 .worker(FIRST_WORKER, segment, self.failures_in_a_row, None)
-                .run(Some(first)),
+                .run(first),
         );
-        let outcome = self.supervise(net, &transfer, &mut workers, &mut next_id).await;
+        let outcome = self.supervise(net, transfer, &mut workers, &mut next_id).await;
 
         // Every connection has ended. What they came to is the download's now.
         let settled = transfer.settled();
@@ -1247,6 +1659,7 @@ impl Coordinator {
         let mut clock = tokio::time::interval_at(tokio::time::Instant::now() + epoch, epoch);
         clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let sized = transfer.total().is_some();
+        let mut answers = transfer.answers();
 
         loop {
             if verdict.is_none()
@@ -1257,6 +1670,27 @@ impl Coordinator {
                 transfer.wind_down();
             }
             tokio::select! {
+                // A download that was taken up again has its first answer: the record says
+                // that it is receiving.
+                answered = async { answers.wait_for(|answered| *answered).await.is_ok() },
+                    if self.awaiting_first_answer =>
+                {
+                    self.awaiting_first_answer = false;
+                    let recorded = if answered {
+                        let receiving = Change::new()
+                            .with(Field::State(DownloadState::Downloading))
+                            .with(Field::Error(None));
+                        self.record(receiving, Durability::Full).await
+                    } else {
+                        Ok(())
+                    };
+                    if let Err(halt) = recorded
+                        && verdict.is_none()
+                    {
+                        verdict = Some(Stop::Halt(halt));
+                        transfer.wind_down();
+                    }
+                }
                 ended = workers.join_next() => {
                     let Some(ended) = ended else {
                         // No connection is left.
@@ -1923,17 +2357,29 @@ impl Coordinator {
         // The record learns how the download ended before anyone else is told.
         if self.recorder.is_some() {
             let (validators, identity) = recorded_validators(&self.validators);
-            let mut change = last_word
-                .with(Field::State(state))
-                .with(Field::CleanStop { clean, fingerprint })
+            let mut change = last_word.with(Field::State(state));
+            if self.at_work {
+                // A download that ends before it has touched anything leaves what its record
+                // says of its partial file as it is.
+                change = change.with(Field::CleanStop { clean, fingerprint });
+            }
+            let mut change = change
                 .with(validators)
                 .with(Field::Identity(identity))
                 .with(Field::RangeSupport(self.range_support))
                 .with(Field::FinalUrl(self.final_url.clone()))
                 .with(Field::Retry {
                     failures: self.failures_in_a_row,
-                    next_at: None,
+                    // An engine that ends while a download waits before its next attempt
+                    // leaves the wait on record: the next start does not ask before it is over.
+                    next_at: self.due.filter(|_| outcome == Outcome::Requeued),
                 });
+            if matches!(outcome, Outcome::Completed(_))
+                && let Some(id) = self.id.get()
+            {
+                // Nothing will be asked for this download again.
+                self.secrets.forget(*id);
+            }
             let stopped_for = |failure: &Failure| {
                 Field::Error(Some((
                     failure.code,

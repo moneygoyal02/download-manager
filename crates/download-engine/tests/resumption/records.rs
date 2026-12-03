@@ -475,7 +475,10 @@ async fn the_parts_of_several_connections_are_on_record_where_they_lie() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn several_downloads_are_checkpointed_at_one_tick_and_in_one_transaction() {
-    let (lab, records) = recording();
+    let (mut lab, records) = recording();
+    // A tick that is longer than the time between two writes of a download at this speed: at
+    // every tick each of the three has something new on the disk.
+    lab.config.checkpoint_interval = Duration::from_millis(200);
     let engine = lab.engine();
     let mut servers = Vec::new();
     let mut downloads = Vec::new();
@@ -491,15 +494,19 @@ async fn several_downloads_are_checkpointed_at_one_tick_and_in_one_transaction()
     for download in &downloads {
         ids.push(on_record(download).await);
     }
-    assert!(eventually(|| ids.iter().all(|id| records.get(*id).bytes >= 2 * SPAN)).await);
+    assert!(eventually(|| ids.iter().all(|id| records.get(*id).bytes >= 3 * SPAN)).await);
 
-    // The three were written together, more than once.
-    let together = records
+    // The three were written together, more than once, and none of them by itself.
+    let batches: Vec<usize> = records
         .writes()
         .iter()
-        .filter(|write| matches!(write, Write::Checkpoint(batch) if batch.len() == 3))
-        .count();
-    assert!(together >= 2, "{:#?}", records.writes());
+        .filter_map(|write| match write {
+            Write::Checkpoint(batch) => Some(batch.len()),
+            _ => None,
+        })
+        .collect();
+    let together = batches.iter().filter(|size| **size == 3).count();
+    assert!(together >= 2, "{batches:?}");
     for (id, (_, content)) in ids.iter().zip(&servers) {
         assert_what_is_on_record_is_in_the_file(&records.get(*id), *content);
     }

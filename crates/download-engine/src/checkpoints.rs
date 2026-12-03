@@ -20,7 +20,7 @@ use tokio::sync::{Notify, OwnedMutexGuard};
 use tokio::task::JoinSet;
 
 use crate::coordinator::blocking;
-use crate::records::{Change, DownloadId, Durability, Field, NewRecord, Records};
+use crate::records::{Change, DownloadId, Durability, Field, NewRecord, Record, RecordError, Records};
 use crate::types::Failure;
 
 /// A timer that is always due would leave no turn for anything else.
@@ -96,6 +96,15 @@ impl Checkpoints {
         blocking(move || records.add(&new))
             .await?
             .map_err(|error| unrecorded(&error))
+    }
+
+    /// The record of one download, if there is one.
+    pub(crate) async fn load(&self, id: DownloadId) -> Result<Option<Record>, RecordError> {
+        let records = Arc::clone(&self.records);
+        match blocking(move || records.load(id)).await {
+            Ok(loaded) => loaded,
+            Err(failure) => Err(RecordError(failure.detail)),
+        }
     }
 
     /// Whether the timer runs: it does while at least one file is looked after.

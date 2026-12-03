@@ -117,6 +117,44 @@ impl Running {
         }
     }
 
+    /// As [`Running::enter`], for a download that is on record already and is taken up again.
+    /// `None` if that download is at work: a download does not run twice.
+    pub(crate) fn enter_recorded(
+        self: &Arc<Self>,
+        id: DownloadId,
+        stop: &Arc<watch::Sender<bool>>,
+        asked: &Arc<Asked>,
+    ) -> Option<(Place, Arc<OnceLock<DownloadId>>)> {
+        let cell = Arc::new(OnceLock::from(id));
+        let key = {
+            // Looked for and put on the list in one go, so that of two who ask at the same
+            // moment one finds the other.
+            let mut downloads = self.downloads();
+            if downloads.iter().any(|entry| entry.id.get() == Some(&id)) {
+                return None;
+            }
+            let key = self.next_key.fetch_add(1, Ordering::Relaxed);
+            downloads.push(Entry {
+                key,
+                id: Arc::clone(&cell),
+                stop: Arc::downgrade(stop),
+                asked: Arc::clone(asked),
+            });
+            key
+        };
+        if self.ending.load(Ordering::Acquire) {
+            asked.say(Ending::Quit);
+            stop.send_replace(true);
+        }
+        Some((
+            Place {
+                running: Arc::clone(self),
+                key,
+            },
+            cell,
+        ))
+    }
+
     /// How many downloads are at work.
     pub(crate) fn count(&self) -> usize {
         self.downloads().len()
@@ -231,6 +269,28 @@ mod tests {
         assert!(!running.holds(DownloadId::new(7)));
         drop(second.place);
         assert_eq!(running.count(), 0);
+    }
+
+    #[test]
+    fn a_download_that_is_at_work_is_not_entered_a_second_time() {
+        let running = Arc::new(Running::default());
+        let (stop, _told) = watch::channel(false);
+        let stop = Arc::new(stop);
+        let asked = Arc::new(Asked::default());
+        let id = DownloadId::new(4);
+
+        let (place, cell) = running.enter_recorded(id, &stop, &asked).expect("nobody runs it");
+        assert_eq!(cell.get(), Some(&id));
+        assert!(running.holds(id));
+        // While it is at work, nobody else can take it up.
+        assert!(running.enter_recorded(id, &stop, &asked).is_none());
+        assert_eq!(running.count(), 1);
+        // Another download can be.
+        let other = running.enter_recorded(DownloadId::new(5), &stop, &asked);
+        assert!(other.is_some());
+        // And when it has ended, it can be taken up again.
+        drop(place);
+        assert!(running.enter_recorded(id, &stop, &asked).is_some());
     }
 
     #[tokio::test]

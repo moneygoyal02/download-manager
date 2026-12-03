@@ -1,6 +1,7 @@
 //! The engine against the fault-injection server: every case of docs/phase-4a-plan.md, section
 //! 7.2, and every runtime check of section 8.1; and, as Phase 4B builds them, the cases of
-//! docs/phase-4b-plan.md, section 7.2; and those of docs/phase-4c-plan.md, section 7.2.
+//! docs/phase-4b-plan.md, section 7.2. The cases of Phase 4C are a program of their own,
+//! `resumption`.
 //!
 //! Since Phase 4C every engine of these tests keeps records in memory, and a witness compares the
 //! record of each download with its partial file at every write: a test fails if a record ever
@@ -24,11 +25,10 @@ mod destination;
 mod encoding_tls;
 mod failures;
 mod inspect;
-mod pausing;
 mod privacy;
-mod records;
 mod redirects;
 mod segmented;
 mod several;
+mod shared;
 mod source;
 mod transfer;

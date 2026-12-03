@@ -27,6 +27,7 @@ mod pump;
 mod ranged;
 mod rate;
 pub mod records;
+mod restore;
 mod retry;
 mod running;
 mod types;
@@ -58,11 +59,11 @@ use segment_manager::BufferPool;
 pub use segment_manager::{PoolStatistics, Sha256Digest, SpanLimits, StoredPart};
 pub use types::{
     Activity, Completed, DownloadRequest, Event, Failure, Finished, OneConnection, Outcome, Progress, Report,
-    TransferMode,
+    Resume, ResumeError, TransferMode,
 };
 
 use checkpoints::Checkpoints;
-use coordinator::{Coordinator, Membership, SlowFolders};
+use coordinator::{Coordinator, Membership, Resumption, Secrets, SlowFolders};
 use running::{Asked, Ending, Running};
 
 /// The download engine: settings, surroundings, and the way to start a download.
@@ -82,6 +83,9 @@ pub struct Engine {
     checkpoints: Option<Arc<Checkpoints>>,
     /// The downloads that are at work.
     running: Arc<Running>,
+    /// Credentials that were written into the addresses of this engine's downloads. They are
+    /// kept here, in memory, for as long as the engine lives, and nowhere else.
+    secrets: Secrets,
 }
 
 impl Engine {
@@ -98,6 +102,7 @@ impl Engine {
             slow_folders: SlowFolders::default(),
             checkpoints: None,
             running: Arc::default(),
+            secrets: Secrets::default(),
         }
     }
 
@@ -192,6 +197,8 @@ impl Engine {
                 id: Arc::clone(&id),
                 asked: Arc::clone(&asked),
                 place,
+                secrets: self.secrets.clone(),
+                resumption: None,
             },
             progress_sender,
             event_sender,
@@ -205,6 +212,97 @@ impl Engine {
             task: tokio::spawn(coordinator.run()),
             id,
         }
+    }
+
+    /// Takes up a download that is on record: one that was paused or stopped, that failed or
+    /// waits for a decision, or that was at work when the program ended
+    /// (docs/download-engine.md, section 10).
+    ///
+    /// What its partial file holds is checked against its record first. The first request then
+    /// starts at the original address, so that the redirects are walked anew, and asks for bytes
+    /// that are missing; with a strong entity tag it is conditional on it, and without one the
+    /// last bytes that are held are fetched again and compared before anything is added. A file
+    /// that is the same goes on from where it was. One that has changed starts over.
+    ///
+    /// Credentials that were written into the address are not on record. A download continues
+    /// with them in the engine that started it; in another one, a server that asks for them
+    /// leaves the download waiting.
+    ///
+    /// # Errors
+    ///
+    /// If the engine keeps no records, the download is not on record, is at work in this engine,
+    /// or is complete; or if the record cannot be read.
+    ///
+    /// # Panics
+    ///
+    /// If called outside a tokio runtime.
+    pub async fn resume(&self, id: DownloadId, how: Resume) -> Result<Download, ResumeError> {
+        let Some(checkpoints) = self.checkpoints.clone() else {
+            return Err(ResumeError::NoRecords);
+        };
+        let (progress_sender, progress) = watch::channel(Progress::initial());
+        let (event_sender, events) = mpsc::unbounded_channel();
+        let (stop, stop_receiver) = watch::channel(false);
+        let stop = Arc::new(stop);
+        let asked = Arc::new(Asked::default());
+        // Its place is taken before the record is read: of two who ask at once, one is refused.
+        let Some((place, cell)) = self.running.enter_recorded(id, &stop, &asked) else {
+            return Err(ResumeError::AtWork(id));
+        };
+        let record = checkpoints
+            .load(id)
+            .await
+            .map_err(ResumeError::Records)?
+            .ok_or(ResumeError::NotOnRecord(id))?;
+        if record.state == DownloadState::Completed {
+            return Err(ResumeError::Completed(id));
+        }
+
+        let request = DownloadRequest {
+            url: record.url.clone(),
+            destination: record.destination.clone().into(),
+            // The name the file has, without the number that was added to it: the download
+            // keeps its name whatever the server proposes now.
+            file_name: record
+                .base_name
+                .clone()
+                .or_else(|| Some(record.file_name.clone()).filter(|name| !name.is_empty())),
+            expected_sha256: record.expected_sha256,
+            conflict: how.conflict.unwrap_or(record.conflict),
+            origin: record.origin,
+            referrer: record.referrer.clone(),
+            size_cap: record.size_cap,
+            max_connections: record
+                .max_connections
+                .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
+        };
+        let coordinator = Coordinator::new(
+            self.config.clone(),
+            self.environment.clone(),
+            request,
+            Membership {
+                connections: self.connections.register(1),
+                buffers: self.pool.register(),
+                slow_folders: self.slow_folders.clone(),
+                checkpoints: Some(checkpoints),
+                id: Arc::clone(&cell),
+                asked: Arc::clone(&asked),
+                place,
+                secrets: self.secrets.clone(),
+                resumption: Some(Resumption { record, how }),
+            },
+            progress_sender,
+            event_sender,
+            stop_receiver,
+        );
+        Ok(Download {
+            progress,
+            events,
+            stop,
+            asked,
+            task: tokio::spawn(coordinator.run()),
+            id: cell,
+        })
     }
 
     /// Asks the server about a file without fetching it: name, size, type, and what it says or

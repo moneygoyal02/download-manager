@@ -53,6 +53,35 @@ impl DownloadRequest {
     }
 }
 
+/// How a download that is on record is taken up again (docs/download-engine.md, section 10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Resume {
+    /// What was fetched is given up, and the file starts from its first byte.
+    pub start_over: bool,
+    /// Another policy for a file of the same name than the one the download was given: the
+    /// answer to a download that waits because such a file exists.
+    pub conflict: Option<ConflictPolicy>,
+    /// The download is started by whoever runs the engine, and not because the user asked for
+    /// it now. A wait before its next attempt that is on record and not over is waited out; a
+    /// download the user resumes asks at once.
+    pub by_itself: bool,
+}
+
+/// Why a download could not be taken up.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ResumeError {
+    #[error("this engine keeps no records, so it has no download to take up")]
+    NoRecords,
+    #[error("there is no record of download {0}")]
+    NotOnRecord(crate::records::DownloadId),
+    #[error("download {0} is at work")]
+    AtWork(crate::records::DownloadId),
+    #[error("download {0} is complete")]
+    Completed(crate::records::DownloadId),
+    #[error("the record of the download could not be read: {0}")]
+    Records(crate::records::RecordError),
+}
+
 /// Why a download stopped, in the terms of docs/download-engine.md, section 15.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{code}: {detail}")]
@@ -292,6 +321,14 @@ pub enum Event {
         identity: IdentityStrength,
         /// The name ends in a harmless-looking extension followed by one that runs.
         hides_an_executable: bool,
+    },
+    /// A download that was on record is taken up again with what its partial file holds:
+    /// `held` bytes of it are there, and only what is missing is asked for.
+    Resumed {
+        file_name: String,
+        total: Option<u64>,
+        held: u64,
+        identity: IdentityStrength,
     },
     /// An attempt failed and another one follows after `delay`.
     Retrying {

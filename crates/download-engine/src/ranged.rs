@@ -23,7 +23,7 @@
 //!   has more connections than it may have, a permit that nobody has used is given back before
 //!   a connection that works is closed.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -112,8 +112,12 @@ struct Address {
     /// size and date agree, and is not compared any more.
     tag_ignored: bool,
     /// The content coding the first answer was labelled with. Every later answer must carry the
-    /// same label.
-    coding: ContentCoding,
+    /// same label. `None` in a download that is taken up again, until its first answer: what the
+    /// answers of an earlier run were labelled with is not on record.
+    coding: Option<ContentCoding>,
+    /// The redirects have been walked from the original address in this run. They have for a
+    /// download that began in it; one that is taken up again walks them with its first request.
+    walked: bool,
     /// The redirects have been walked again since the last byte arrived from the address they
     /// led to.
     rewalked: bool,
@@ -143,6 +147,41 @@ impl Address {
             self.validators.clone()
         }
     }
+}
+
+/// Whether a media type is that of a web page.
+pub(crate) fn is_a_web_page(media_type: Option<&str>) -> bool {
+    media_type.is_some_and(|media_type| {
+        let media_type = media_type.trim().to_ascii_lowercase();
+        media_type.starts_with("text/html") || media_type.starts_with("application/xhtml+xml")
+    })
+}
+
+/// Bytes a download holds and fetches once more before it goes on, to see that they are still
+/// what the server sends (docs/download-engine.md, section 10).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Overlap {
+    /// Where in the file they begin.
+    pub(crate) first: u64,
+    /// The bytes as they are in the partial file.
+    pub(crate) expected: Vec<u8>,
+}
+
+/// What a transfer that is taken up again begins with: what is on record of the file and on the
+/// disk, in place of a first answer.
+pub(crate) struct Restored {
+    pub(crate) ledger: Ledger,
+    /// The validators on record. Every answer is compared with them, and a strong entity tag
+    /// goes with every request as its condition.
+    pub(crate) validators: Validators,
+    /// The last address the file came from, as the record has it.
+    pub(crate) final_url: String,
+    /// To be fetched again and compared before anything else is asked for.
+    pub(crate) overlaps: Vec<Overlap>,
+    /// To be compared if the entity tag on record has to be set aside before an answer of this
+    /// run has been accepted: the file is then known by its size and date only, and nothing
+    /// ties what is held to what this server sends.
+    pub(crate) if_the_tag_is_set_aside: Vec<Overlap>,
 }
 
 /// What the ranged transfer left behind for the coordinator.
@@ -200,6 +239,22 @@ pub(crate) struct Transfer {
     turned_away_and_gone: AtomicU32,
     /// How long the workers have waited for the writer to take a block, all together.
     waited_for_writer: WaitLedger,
+    /// The file itself is a web page. For any other file, a web page in answer to a request is
+    /// the mark of an address that has expired, and never the file.
+    file_is_a_page: bool,
+    /// The file is gzip data, so an answer that is labelled as gzip-encoded is the file as it is.
+    gzip_is_the_file: bool,
+    /// What a download that is taken up again compares before it asks for anything it lacks.
+    to_compare: Mutex<Vec<Overlap>>,
+    /// What it compares if its entity tag is set aside before its first answer.
+    spare_to_compare: Mutex<Vec<Overlap>>,
+    /// Nothing is left to compare. No further connection is added before that, and no answer
+    /// is taken.
+    compared: AtomicBool,
+    /// Held by the connection that compares, so that one comparison serves all.
+    comparing: tokio::sync::Mutex<()>,
+    /// An answer has been accepted in this run.
+    answered: watch::Sender<bool>,
 }
 
 /// What a download's connections went through since the controller last asked.
@@ -229,6 +284,10 @@ pub(crate) struct Parts {
     pub(crate) target: usize,
     /// How long a host that turns a connection away is held to what it accepted, to begin with.
     pub(crate) cool_down: Duration,
+    /// The file itself is a web page.
+    pub(crate) file_is_a_page: bool,
+    /// The file is gzip data.
+    pub(crate) gzip_is_the_file: bool,
 }
 
 impl Transfer {
@@ -243,7 +302,57 @@ impl Transfer {
                 complete: false,
             },
         };
+        let address = Address {
+            target: first.request.clone(),
+            hop: first.hop,
+            version: 0,
+            validators: head.validators.clone(),
+            tag_ignored: false,
+            coding: Some(head.coding.clone()),
+            walked: true,
+            rewalked: false,
+            final_url: head.url.redacted(),
+            identity: parts.identity,
+            integrity: IntegrityLevel::Pending,
+        };
+        Self::with(parts, ledger, address, Vec::new(), Vec::new())
+    }
+
+    /// The transfer of a download that is taken up again: the parts of the file that are on
+    /// record are held, and what is missing is asked for from the original address, so that the
+    /// redirects are walked anew (docs/download-engine.md, section 10).
+    pub(crate) fn restored(parts: Parts, restored: Restored) -> Self {
+        let address = Address {
+            target: parts.net.original.clone(),
+            hop: Hop::First,
+            version: 0,
+            validators: restored.validators,
+            tag_ignored: false,
+            coding: None,
+            walked: false,
+            rewalked: false,
+            final_url: restored.final_url,
+            identity: parts.identity,
+            integrity: IntegrityLevel::Pending,
+        };
+        Self::with(
+            parts,
+            restored.ledger,
+            address,
+            restored.overlaps,
+            restored.if_the_tag_is_set_aside,
+        )
+    }
+
+    fn with(
+        parts: Parts,
+        ledger: Ledger,
+        address: Address,
+        overlaps: Vec<Overlap>,
+        spare: Vec<Overlap>,
+    ) -> Self {
         let (wind_down, _) = watch::channel(false);
+        let (answered, _) = watch::channel(false);
         Self {
             config: parts.config,
             clock: parts.clock,
@@ -255,18 +364,14 @@ impl Transfer {
             size_cap: parts.size_cap,
             referrer_wanted: parts.referrer_wanted,
             ledger: Mutex::new(ledger),
-            address: Mutex::new(Address {
-                target: first.request.clone(),
-                hop: first.hop,
-                version: 0,
-                validators: head.validators.clone(),
-                tag_ignored: false,
-                coding: head.coding.clone(),
-                rewalked: false,
-                final_url: head.url.redacted(),
-                identity: parts.identity,
-                integrity: IntegrityLevel::Pending,
-            }),
+            address: Mutex::new(address),
+            file_is_a_page: parts.file_is_a_page,
+            gzip_is_the_file: parts.gzip_is_the_file,
+            compared: AtomicBool::new(overlaps.is_empty()),
+            to_compare: Mutex::new(overlaps),
+            spare_to_compare: Mutex::new(spare),
+            comparing: tokio::sync::Mutex::new(()),
+            answered,
             walk: tokio::sync::Mutex::new(()),
             retries: AtomicU32::new(0),
             live: AtomicUsize::new(0),
@@ -356,11 +461,45 @@ impl Transfer {
         self.writer.wrote_slowly_beyond_the_end()
     }
 
-    /// Whether the file has a size and a part of it that a further connection could fetch.
+    /// Whether the file has a size and a part of it that a further connection could fetch. It
+    /// has none while a download that is taken up again still compares what it holds with what
+    /// the server sends: nothing is added to a file before that is done.
     pub(crate) fn has_work_for_another(&self) -> bool {
+        if !self.compared.load(Ordering::Acquire) {
+            return false;
+        }
         match &*self.ledger() {
             Ledger::Map(map) => map.has_work_for_another(self.config.smallest_segment),
             Ledger::Open { .. } => false,
+        }
+    }
+
+    /// Tells when an answer has been accepted in this run: from then on the download is
+    /// receiving, and not only asking.
+    pub(crate) fn answers(&self) -> watch::Receiver<bool> {
+        self.answered.subscribe()
+    }
+
+    /// Whether nothing is left to compare of what a download that is taken up again holds.
+    fn is_compared(&self) -> bool {
+        self.compared.load(Ordering::Acquire)
+    }
+
+    /// The next stretch of the file that is to be compared with what the server sends.
+    fn next_to_compare(&self) -> Option<Overlap> {
+        let waiting = self.to_compare.lock().unwrap_or_else(PoisonError::into_inner);
+        if waiting.is_empty() {
+            self.compared.store(true, Ordering::Release);
+        }
+        waiting.first().cloned()
+    }
+
+    /// The stretch at `first` is what the server sends.
+    fn has_compared(&self, first: u64) {
+        let mut waiting = self.to_compare.lock().unwrap_or_else(PoisonError::into_inner);
+        waiting.retain(|overlap| overlap.first != first);
+        if waiting.is_empty() {
+            self.compared.store(true, Ordering::Release);
         }
     }
 
@@ -497,6 +636,11 @@ impl Transfer {
     }
 
     /// Applies the mirror exception of section 7, unless it has been applied before.
+    ///
+    /// In a download that is taken up again, a tag that is set aside before an answer of this
+    /// run has been accepted leaves nothing that ties what is held to what the server sends
+    /// now: size and date are all that agree. What is held is then compared before anything is
+    /// added, as for a file that never had a strong tag (section 10).
     fn set_tag_aside(&self) {
         {
             let mut address = self.address();
@@ -505,6 +649,19 @@ impl Transfer {
             }
             address.tag_ignored = true;
             address.identity = IdentityStrength::Weak;
+        }
+        if !*self.answered.borrow() {
+            let spare = std::mem::take(
+                &mut *self
+                    .spare_to_compare
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner),
+            );
+            if !spare.is_empty() {
+                let mut waiting = self.to_compare.lock().unwrap_or_else(PoisonError::into_inner);
+                waiting.extend(spare);
+                self.compared.store(false, Ordering::Release);
+            }
         }
         self.board.note(
             "the entity tag differs between answers while size and date agree; it is no longer compared",
@@ -844,6 +1001,9 @@ impl Worker {
     /// Asks for the next span and takes it. Returns false when nothing is left for this
     /// connection to do.
     async fn span(&mut self) -> Result<bool, Trouble> {
+        // A download that is taken up again first sees that what it holds is what the server
+        // sends. No byte is asked for before that, on this connection or on any other.
+        self.compare_what_is_held().await?;
         // A download above its share gives a connection up at the end of a span.
         if !self.keeps_its_place() {
             return Ok(false);
@@ -873,6 +1033,14 @@ impl Worker {
         loop {
             let head = asked.response.head().clone();
             match self.judge(&head, span, &asked) {
+                // Something is to be compared that was not when this was asked: another
+                // connection found that the entity tag has to be set aside. Nothing is added to
+                // the file before the comparison is done, so this answer is not taken.
+                Verdict::Take(_) if !self.transfer.is_compared() => {
+                    drop(asked);
+                    self.compare_what_is_held().await?;
+                    asked = self.ask(range).await?;
+                }
                 Verdict::Take(accepted) => {
                     self.meter.answered_after(head.time_to_headers);
                     self.take_part(Part {
@@ -888,16 +1056,129 @@ impl Worker {
                 Verdict::AskAgain => {
                     // The body of an answer that is not used is never read.
                     drop(asked);
+                    // If it was the entity tag of a download that is taken up again that was set
+                    // aside, what is held is compared before anything is asked for again.
+                    self.compare_what_is_held().await?;
                     asked = self.ask(range).await?;
                 }
                 Verdict::WalkAgain => {
                     let version = asked.version;
                     drop(asked);
-                    asked = self.walk_again(range, head.status, version).await?;
+                    asked = self.walk_again(range, &head, version).await?;
                 }
                 Verdict::Trouble(trouble) => return Err(trouble),
             }
         }
+    }
+
+    /// Fetches again the bytes a download that is taken up again is to compare, and compares
+    /// them with what the partial file holds (docs/download-engine.md, section 10). It is done
+    /// where the file cannot be told by a strong entity tag, and on a volume that could not put
+    /// the file on the disk when asked. The comparison happens in memory: nothing of the file is
+    /// sent anywhere.
+    ///
+    /// Every answer is judged as the answer to any span is, so an address that has expired, a
+    /// file that has changed and a server that has stopped honouring ranges are found here as
+    /// they are found anywhere. Bytes that differ are a changed file.
+    async fn compare_what_is_held(&mut self) -> Result<(), Trouble> {
+        if self.transfer.is_compared() {
+            return Ok(());
+        }
+        let transfer = Arc::clone(&self.transfer);
+        // One connection compares, and the others wait for it: when their turn comes, nothing
+        // is left to compare.
+        let _comparing = tokio::select! {
+            biased;
+            () = self.stop.raised() => return Err(Halt::Stopped.into()),
+            comparing = transfer.comparing.lock() => comparing,
+        };
+        while let Some(overlap) = self.transfer.next_to_compare() {
+            let length = overlap.expected.len() as u64;
+            if length == 0 {
+                self.transfer.has_compared(overlap.first);
+                continue;
+            }
+            let span = Span {
+                first: overlap.first,
+                last: overlap.first + length - 1,
+            };
+            let range = ByteRange::Span {
+                first: span.first,
+                last: span.last,
+            };
+            let mut asked = self.ask(range).await?;
+            let (response, accepted) = loop {
+                let head = asked.response.head().clone();
+                match self.judge(&head, span, &asked) {
+                    Verdict::Take(accepted) => break (asked.response, accepted),
+                    Verdict::AskAgain => {
+                        drop(asked);
+                        asked = self.ask(range).await?;
+                    }
+                    Verdict::WalkAgain => {
+                        let version = asked.version;
+                        drop(asked);
+                        asked = self.walk_again(range, &head, version).await?;
+                    }
+                    // These bytes are held, so the file does not end before them.
+                    Verdict::Complete => {
+                        return Err(self.range_fault(
+                            "the server says the file ends before bytes that had arrived from it".to_owned(),
+                        ));
+                    }
+                    Verdict::Trouble(trouble) => return Err(trouble),
+                }
+            };
+            if accepted.length() != length {
+                return Err(self.range_fault(format!(
+                    "the server sent {} of the {length} bytes that were asked for",
+                    accepted.length()
+                )));
+            }
+            let mut body = response.into_body();
+            let mut received = vec![0_u8; overlap.expected.len()];
+            let mut filled = 0;
+            while filled < received.len() {
+                let read = tokio::select! {
+                    biased;
+                    () = self.stop.raised() => return Err(Halt::Stopped.into()),
+                    read = body.read(&mut received[filled..]) => read,
+                };
+                match read? {
+                    0 => {
+                        return Err(Trouble::Retry {
+                            failure: Failure::new(
+                                ErrorCode::NetReset,
+                                "the body ended before the range was complete",
+                            ),
+                            wait: None,
+                            turned_away: false,
+                        });
+                    }
+                    count => filled += count,
+                }
+            }
+            if received != overlap.expected {
+                // Nothing here says which bytes differ or what they are.
+                return Err(self.changed(format!(
+                    "bytes {} to {} of the file are not the ones the server sends now",
+                    span.first, span.last
+                )));
+            }
+            // The server keeps its word, and the address works.
+            self.proven = true;
+            self.range_faults = 0;
+            self.transfer.has_compared(overlap.first);
+            if !accepted.surplus {
+                // Reading the end of the body is what lets its connection serve the next request.
+                tokio::select! {
+                    biased;
+                    () = self.stop.raised() => return Err(Halt::Stopped.into()),
+                    _ = body.ends_here() => {}
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The span to ask for next: of the worker's segment, or of a new one if it has none.
@@ -950,8 +1231,62 @@ impl Worker {
         }
     }
 
-    /// Sends the request for `range` to the address the file is fetched from.
+    /// Sends the request for `range` to the address the file is fetched from. In a download
+    /// that is taken up again the first request starts at the original address instead, so that
+    /// the redirects are walked anew.
     async fn ask(&mut self, range: ByteRange) -> Result<Asked, Trouble> {
+        if self.transfer.address().walked {
+            self.ask_where_the_file_is(range).await
+        } else {
+            self.walk_first(range).await
+        }
+    }
+
+    /// The first request of a download that is taken up again. One connection walks the
+    /// redirects from the original address, and its answer comes from wherever they end now;
+    /// every other one asks there.
+    async fn walk_first(&mut self, range: ByteRange) -> Result<Asked, Trouble> {
+        let transfer = Arc::clone(&self.transfer);
+        let walking = tokio::select! {
+            biased;
+            () = self.stop.raised() => return Err(Halt::Stopped.into()),
+            walking = transfer.walk.lock() => walking,
+        };
+        if transfer.address().walked {
+            // Another connection has walked them while this one waited for its turn.
+            drop(walking);
+            return self.ask_where_the_file_is(range).await;
+        }
+        let tag_sent = transfer.address().conditional_tag();
+        let request = transfer
+            .net
+            .original
+            .clone()
+            .with_referrer(transfer.referrer())
+            .with_range(range)
+            .with_if_range(tag_sent.clone());
+        let fetched = tokio::select! {
+            biased;
+            () = self.stop.raised() => return Err(Halt::Stopped.into()),
+            outcome = fetch_on(self.wire.line(), request) => outcome,
+        }?;
+        let version = {
+            let mut address = transfer.address();
+            address.target = fetched.request;
+            address.hop = fetched.hop;
+            address.final_url = fetched.response.head().url.redacted();
+            address.walked = true;
+            address.version
+        };
+        drop(walking);
+        Ok(Asked {
+            response: fetched.response,
+            version,
+            tag_sent,
+        })
+    }
+
+    async fn ask_where_the_file_is(&mut self, range: ByteRange) -> Result<Asked, Trouble> {
         let (request, hop, version, tag_sent) = {
             let address = self.transfer.address();
             let tag = address.conditional_tag();
@@ -981,8 +1316,19 @@ impl Worker {
     /// The address stopped working. One connection walks the redirects again from the original
     /// address, and its answer to this request comes from wherever they end now; every other
     /// connection that finds the old address refused asks again at the new one.
-    async fn walk_again(&mut self, range: ByteRange, status: u16, version: u64) -> Result<Asked, Trouble> {
+    async fn walk_again(
+        &mut self,
+        range: ByteRange,
+        head: &ResponseHead,
+        version: u64,
+    ) -> Result<Asked, Trouble> {
         let transfer = Arc::clone(&self.transfer);
+        // What the address did, in words: its status, or that it sent a page for the file.
+        let did = if matches!(head.status, 200 | 203) {
+            format!("answers with a web page in place of the file ({})", head.status)
+        } else {
+            format!("stopped working ({})", head.status)
+        };
         let walking = tokio::select! {
             biased;
             () = self.stop.raised() => return Err(Halt::Stopped.into()),
@@ -1010,14 +1356,14 @@ impl Worker {
         match found {
             Found::Renewed => {
                 drop(walking);
-                return self.ask(range).await;
+                return self.ask_where_the_file_is(range).await;
             }
             Found::WalkedInVain => {
                 return Err(Halt::Attention(
                     AttentionKind::UrlExpired,
                     Failure::new(
                         ErrorCode::UrlExpired,
-                        format!("the address stopped working ({status}) after data had arrived"),
+                        format!("the address {did} after data had arrived"),
                     ),
                 )
                 .into());
@@ -1025,7 +1371,7 @@ impl Worker {
             Found::ToWalk => {}
         }
         transfer.board.note(format!(
-            "the address stopped working ({status}); starting again from the original address"
+            "the address {did}; starting again from the original address"
         ));
         let tag_sent = transfer.address().conditional_tag();
         let request = transfer
@@ -1063,7 +1409,18 @@ impl Worker {
             206 => {
                 let (recorded, same_coding) = {
                     let address = self.transfer.address();
-                    (address.recorded_validators(), address.coding == head.coding)
+                    let same_coding = match &address.coding {
+                        Some(coding) => *coding == head.coding,
+                        // The first answer of a download that is taken up again. Its offsets
+                        // describe the file if nothing is applied to the body, or if the label
+                        // describes a file that is gzip data itself.
+                        None => match head.coding {
+                            ContentCoding::Identity => true,
+                            ContentCoding::Gzip => self.transfer.gzip_is_the_file,
+                            ContentCoding::Deflate | ContentCoding::Unsupported(_) => false,
+                        },
+                    };
+                    (address.recorded_validators(), same_coding)
                 };
                 let expectation = Expectation {
                     first: span.first,
@@ -1072,7 +1429,13 @@ impl Worker {
                     validators: &recorded,
                 };
                 match check_partial(&expectation, head) {
-                    Ok(accepted) if same_coding => Verdict::Take(accepted),
+                    Ok(accepted) if same_coding => {
+                        self.transfer
+                            .address()
+                            .coding
+                            .get_or_insert_with(|| head.coding.clone());
+                        Verdict::Take(accepted)
+                    }
                     Ok(_) => Verdict::Trouble(
                         self.range_fault("the content encoding of the answers changed".to_owned()),
                     ),
@@ -1083,6 +1446,12 @@ impl Worker {
                     }
                     Err(Violation::Changed(change)) => Verdict::Trouble(self.changed(change.what)),
                 }
+            }
+            // A web page where the file was none: a page to sign in on, or one that says the
+            // link is no longer good. The address has expired; the file has not changed, and
+            // the page is not the file.
+            200 | 203 if is_a_web_page(head.media_type.as_deref()) && !self.transfer.file_is_a_page => {
+                Verdict::WalkAgain
             }
             200 | 203 => self.judge_whole_file(head, asked),
             416 => self.judge_unsatisfied(head),
@@ -1258,6 +1627,9 @@ impl Worker {
             }
         }
         transfer.board.downloading(self.id);
+        transfer
+            .answered
+            .send_if_modified(|answered| !std::mem::replace(answered, true));
         if !self.proven {
             self.proven = true;
             if self.id != FIRST_WORKER {

@@ -251,6 +251,18 @@ fn event_as_text(event: &Event) -> String {
                 media_type.as_deref().unwrap_or("type not stated")
             )
         }
+        Event::Resumed {
+            file_name,
+            total,
+            held,
+            identity,
+        } => {
+            let size = total.map_or_else(
+                || "size not stated".to_owned(),
+                |total| format!("of {total} bytes"),
+            );
+            format!("taken up again: {file_name}, {held} bytes on the disk, {size}, identity {identity}")
+        }
         Event::Retrying {
             failure,
             attempt,
@@ -291,6 +303,18 @@ fn event_as_json(event: &Event) -> Value {
             "mode": mode_name(*mode),
             "identity": identity.as_str(),
             "hides_an_executable": hides_an_executable,
+        }),
+        Event::Resumed {
+            file_name,
+            total,
+            held,
+            identity,
+        } => json!({
+            "event": "resumed",
+            "file_name": file_name,
+            "total": total,
+            "held": held,
+            "identity": identity.as_str(),
         }),
         Event::Retrying {
             failure,
