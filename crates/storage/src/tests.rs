@@ -171,7 +171,7 @@ fn the_schema_contains_only_the_expected_tables_and_no_binary_columns() {
         .unwrap()
         .map(Result::unwrap)
         .collect();
-    assert_eq!(tables, ["settings"]);
+    assert_eq!(tables, ["downloads", "segments", "settings"]);
 
     for table in &tables {
         let mut columns = connection

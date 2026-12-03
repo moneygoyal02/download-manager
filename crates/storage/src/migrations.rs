@@ -10,12 +10,19 @@ struct Migration {
 }
 
 /// Each phase adds the tables it needs as a new entry. Entries are never edited after release.
-const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    sql: include_str!("../migrations/0001_settings.sql"),
-}];
+const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        sql: include_str!("../migrations/0001_settings.sql"),
+    },
+    // Phase 4C: the record of a download and the parts of its file.
+    Migration {
+        version: 2,
+        sql: include_str!("../migrations/0002_downloads.sql"),
+    },
+];
 
-pub const LATEST_SCHEMA_VERSION: u32 = 1;
+pub const LATEST_SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn current_version(connection: &Connection) -> Result<u32, StorageError> {
     Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)

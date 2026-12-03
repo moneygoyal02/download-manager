@@ -19,4 +19,20 @@ pub enum StorageError {
 
     #[error("could not encode a value for storage: {0}")]
     Encode(#[from] serde_json::Error),
+
+    #[error("`{column}` takes at most {limit} bytes; the value has {length}")]
+    TooLong {
+        column: &'static str,
+        limit: usize,
+        length: usize,
+    },
+
+    #[error("`{column}` cannot hold the number {value}")]
+    OutOfRange { column: &'static str, value: u64 },
+
+    #[error("`{column}` holds `{value}`, which this build does not understand")]
+    Unreadable { column: &'static str, value: String },
+
+    #[error("the damaged database could not be moved aside: {0}")]
+    MoveAside(#[source] std::io::Error),
 }
