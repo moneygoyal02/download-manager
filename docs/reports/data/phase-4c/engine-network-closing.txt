@@ -1,0 +1,43 @@
+    Finished `release` profile [optimized] target(s) in 0.53s
+    Finished `release` profile [optimized] target(s) in 0.36s
+ok    one connection: the download completed and the file has the SHA-256 the server generated  (exit code 0, 20.2 s)
+ok    one connection: Windows was asked often enough to say something  (49 readings)
+ok    one connection: a connection of the process was seen in most readings  (48 of 49)
+ok    one connection: every connection that was seen went to the test server  (127.0.0.1:51659)
+ok    one connection: the process never listened on a TCP port
+ok    one connection: the process never had a UDP socket
+ok    one connection: what the engine wrote down agrees with what Windows showed  (127.0.0.1:51659)
+ok    one connection: the server counted the connections the engine says it opened, and only GET requests without a body  (server: 1, engine: 1, requests: 3)
+ok    one connection: Windows never showed more than one connection at once  (most at once: 1)
+ok    one connection: the server saw one connection in all  (connections: 1, most at once: 1)
+ok    a ceiling of 4: the download completed and the file has the SHA-256 the server generated  (exit code 0, 23.4 s)
+ok    a ceiling of 4: Windows was asked often enough to say something  (59 readings)
+ok    a ceiling of 4: a connection of the process was seen in most readings  (58 of 59)
+ok    a ceiling of 4: every connection that was seen went to the test server  (127.0.0.1:51665)
+ok    a ceiling of 4: the process never listened on a TCP port
+ok    a ceiling of 4: the process never had a UDP socket
+ok    a ceiling of 4: what the engine wrote down agrees with what Windows showed  (127.0.0.1:51665)
+ok    a ceiling of 4: the server counted the connections the engine says it opened, and only GET requests without a body  (server: 4, engine: 4, requests: 12)
+ok    a ceiling of 4: Windows showed several connections at once, and never more than 4  (most at once: 4)
+ok    a ceiling of 4: the server never had more than 4 connections at once  (most at once: 4, in all: 4)
+ok    a ceiling of 4: the engine's own count is within it too  (most at once: 4)
+ok    with a data folder: told to pause, the first run ends with exit code 5  (exit code 5, 10.4 s)
+ok    with a data folder, until the pause: Windows was asked often enough to say something  (27 readings)
+ok    with a data folder, until the pause: a connection of the process was seen in most readings  (26 of 27)
+ok    with a data folder, until the pause: every connection that was seen went to the test server  (127.0.0.1:65435)
+ok    with a data folder, until the pause: the process never listened on a TCP port
+ok    with a data folder, until the pause: the process never had a UDP socket
+ok    with a data folder, until the pause: what the engine wrote down agrees with what Windows showed  (127.0.0.1:65435)
+ok    with a data folder: the run that takes the download up completes it, with the SHA-256 the server generated  (exit code 0, 23.3 s)
+ok    with a data folder, taken up: Windows was asked often enough to say something  (60 readings)
+ok    with a data folder, taken up: a connection of the process was seen in most readings  (59 of 60)
+ok    with a data folder, taken up: every connection that was seen went to the test server  (127.0.0.1:65435)
+ok    with a data folder, taken up: the process never listened on a TCP port
+ok    with a data folder, taken up: the process never had a UDP socket
+ok    with a data folder, taken up: what the engine wrote down agrees with what Windows showed  (127.0.0.1:65435)
+ok    with a data folder, until the pause: Windows never showed more than 4 connections at once  (most at once: 4)
+ok    with a data folder, taken up: Windows never showed more than 4 connections at once  (most at once: 2)
+ok    with a data folder: the server counted the connections the two runs say they opened, never more than 4 at once, and only GET requests without a body  (server: 6, the two runs: 6, most at once: 4)
+ok    with a data folder: the server sent every byte of the file  (missing: 0)
+ok    with a data folder: the data folder holds the database and the lock, and the destination the file  (dlm.sqlite3, engine.lock | watched.bin)
+network watch: passed (40 checks)

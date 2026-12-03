@@ -590,6 +590,8 @@ impl Limits {
 #[derive(Clone)]
 pub struct Options {
     interface: IpAddr,
+    /// The port to listen on, or zero for one the system chooses.
+    port: u16,
     acceptor: Option<TlsAcceptor>,
     limits: Limits,
     threads: usize,
@@ -606,6 +608,7 @@ impl Options {
     pub fn new() -> Self {
         Self {
             interface: LOOPBACK,
+            port: 0,
             acceptor: None,
             limits: Limits::none(),
             threads: 1,
@@ -616,6 +619,15 @@ impl Options {
     #[must_use]
     pub fn at(mut self, address: IpAddr) -> Self {
         self.interface = address;
+        self
+    }
+
+    /// Listens on that port instead of one the system chooses: for a server that a later run of
+    /// a program must find at the address an earlier run wrote down. Starting fails if the port
+    /// is taken.
+    #[must_use]
+    pub fn port(mut self, port: u16) -> Self {
+        self.port = port;
         self
     }
 
@@ -917,6 +929,7 @@ impl TestServer {
     fn launch(options: Options, handler: Box<Handler>) -> Self {
         let Options {
             interface,
+            port,
             acceptor,
             limits,
             threads,
@@ -950,7 +963,12 @@ impl TestServer {
                     .expect("the test server needs a runtime");
                 let handle = runtime.handle().clone();
                 runtime.block_on(async move {
-                    let listener = match LoopbackListener::bind_at(interface).await {
+                    let listener = if port == 0 {
+                        LoopbackListener::bind_at(interface).await
+                    } else {
+                        LoopbackListener::bind_exactly(std::net::SocketAddr::new(interface, port)).await
+                    };
+                    let listener = match listener {
                         Ok(listener) => listener,
                         Err(error) => {
                             let _ = ready.send(Err(error));
@@ -1021,6 +1039,18 @@ impl TestServer {
     /// connections are measured from.
     pub fn age(&self) -> Duration {
         self.shared.started.elapsed()
+    }
+
+    /// The bytes of generated content that were handed to a socket with a success status so
+    /// far, counted as often as they were sent: the one number of [`TestServer::account`] that a
+    /// caller asks for again and again while a download runs, without the rest of the account.
+    pub fn bytes_served(&self) -> u64 {
+        self.record()
+            .served
+            .iter()
+            .filter_map(Served::content)
+            .map(|range| range.end - range.start)
+            .sum()
     }
 
     fn scheme(&self) -> &'static str {

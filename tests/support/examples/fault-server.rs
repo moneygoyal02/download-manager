@@ -10,7 +10,7 @@
 //!                     [--validators strong|weak|date|none]
 //!                     [--rate-per-connection <bytes per second>] [--rate-total <bytes per second>]
 //!                     [--max-connections <n> [--beyond refused|reset|429|503]]
-//!                     [--delay-ms <n>] [--threads <n>]
+//!                     [--delay-ms <n>] [--threads <n>] [--port <n>]
 //! fault-server sha256 [--size <bytes>] [--seed <n>]
 //! fault-server check  --file <path> [--size <bytes>] [--seed <n>]
 //! fault-server drain  --address <ip:port> [--path <path>] [--authority-der-hex <hex>]
@@ -27,8 +27,12 @@
 //! the file exactly once. The line `account` is answered with the same numbers as they stand, and
 //! the server goes on: a loop that ends its client by force again and again asks in between. The
 //! line `log` is answered with every connection and every request so far and the time of each,
-//! and the server goes on: a measurement lays those times beside the times of its client. Any
-//! other line, or the end of the input, ends the server. `--validators` says by what the file can
+//! and the server goes on: a measurement lays those times beside the times of its client. The
+//! line `served` is answered with the bytes of the file sent so far and nothing else, for a
+//! caller that asks many times a second. Any other line, or the end of the input, ends the
+//! server. With `--port` it listens on that port instead of one the system chooses, so that a
+//! later run of a program finds it at the address an earlier run wrote down; a server started
+//! again with the same size and seed serves the same file. `--validators` says by what the file can
 //! be recognised later: a strong entity tag and a date, a weak tag and a date, the date alone, or
 //! nothing. With `--threads` above one it can feed several connections at full speed; the most
 //! connections at the same moment can then read one too many (see `src/server.rs`). Its paths:
@@ -176,7 +180,14 @@ fn serve(words: &[String]) -> Result<(), String> {
     let content = content_of(words)?;
     let threads = usize::try_from(number(words, "--threads", 1)?)
         .map_err(|_| "`--threads`: the number is too large".to_owned())?;
-    let options = Options::new().limits(limits_of(words)?).threads(threads);
+    let mut options = Options::new().limits(limits_of(words)?).threads(threads);
+    if let Some(port) = optional_number(words, "--port")? {
+        let port = u16::try_from(port)
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or("`--port`: a port from 1 to 65535 is expected")?;
+        options = options.port(port);
+    }
     let mut file = FileResource::new(content);
     file.ranges = match option(words, "--ranges") {
         None | Some("honoured") => Ranges::Honoured,
@@ -231,6 +242,7 @@ fn serve(words: &[String]) -> Result<(), String> {
         match line.trim() {
             "account" => say(&server.account(content.len()).to_json()),
             "log" => say(&log_of(&server)),
+            "served" => say(&format!("{{\"bytes_served\":{}}}", server.bytes_served())),
             _ => break,
         }
     }

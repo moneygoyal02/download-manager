@@ -174,7 +174,7 @@ Dependency rules, enforced in CI:
 
 Rules 7 to 11 are enforced by the compiler and by lint configuration as well as by graph checks. Section 18.3 describes the layers.
 
-Decided with the plan of Phase 4C (`roadmap.md`, D31), not yet built: the engine writes the records of its downloads through an interface of its own, in typed values, because no crate that handles the content of files may reach `storage`. In Phase 4C the harness `dlm-engine` is the one program that joins that interface to the database. In 5A the join moves into `service-host`, and the engine with it; until then the desktop program contains no networking code.
+As built in Phase 4C (`roadmap.md`, D31): the engine writes the records of its downloads through an interface of its own, in typed values, because no crate that handles the content of files may reach `storage`. The harness `dlm-engine` is the one program that joins that interface to the database (`apps/engine/src/records.rs`); no crate below the harness may name `storage`, and `cargo xtask check-architecture` checks it. In 5A the join moves into `service-host`, and the engine with it; until then the desktop program contains no networking code.
 
 ## 5. Download engine
 
@@ -405,7 +405,7 @@ A passing run on one OS is never taken as evidence for another: the engine suite
 State after Phase 4A, on Windows only (`reports/phase-4a.md`):
 
 - The unit and engine-integration layers exist for single-connection and for segmented transfers: 193 engine cases against the fault-injection server after Phase 4B, and every case that completes a file compares its SHA-256 with the generator's. Of the filesystem layer, NTFS has run on two drives and the fallback to one connection is shown by injected faults (`reports/phase-4b.md` §5.6). The crash-recovery layer belongs to Phase 4C.
-- The crash-recovery layer is planned as a command of the development tool, `cargo xtask kill-loop`, written in Rust so that one loop can run on every system of the workflow. Beside it stands a model of a power cut, a file sink that forgets whatever was not synced, because a program that is ended by force loses nothing the system has already taken (`phase-4c-plan.md` §7.3 and §7.4; `roadmap.md`, D36). Not yet built.
+- The crash-recovery layer is a command of the development tool, `cargo xtask kill-loop`, written in Rust so that one loop can run on every system of the workflow. It ends the built harness by force again and again and judges every file by the test server's own program. Beside it stands a model of a power cut, a file sink that forgets whatever was not synced, because a program that is ended by force loses nothing the system has already taken (`phase-4c-plan.md` §7.3 and §7.4; `roadmap.md`, D36). Built in Phase 4C and run on Windows: 240 forced ends and 2,006 power cuts (`reports/phase-4c.md`, sections 5.2 and 5.3). In the workflow it is a job that is started by hand, and has not run there.
 - Fuzz targets wait for the Linux CI; property tests of the parsers, the name sanitiser and the range arithmetic stand in for them (`phase-4a-plan.md` §2.3, item 12).
 - The large-file layer has run by hand, as the 2 GiB and 8 GiB measurements of the report. It is not a nightly job yet, because no CI has run.
 - Disk faults are injected through the file-sink interface. The real size-limited volume is a Linux job.

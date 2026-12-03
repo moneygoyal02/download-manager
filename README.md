@@ -27,13 +27,12 @@ One thing on screen is not the application's own code. The window is drawn by th
 
 What exists:
 
-- **A download engine for one file**, as Rust crates and a command-line harness, `dlm-engine`. It fetches over HTTP and HTTPS, checks every response before a byte of it is written, continues after an interruption where the server allows it, starts over when the file on the server changed, keeps its memory bounded whatever the file size, verifies the size or a SHA-256 the user supplies, and never replaces an existing file unless told to ([docs/reports/phase-4a.md](docs/reports/phase-4a.md)). Since Phase 4B it fetches a file over several connections where that makes the download faster: it begins on one, a controller adds more only while they bring more speed and takes them away when a server pushes back or the disk is the slow side, and it stays on one connection where a volume or a server cannot do otherwise. Every result, the measurements and one verified download from a public site are in [docs/reports/phase-4b.md](docs/reports/phase-4b.md).
+- **A download engine for one file**, as Rust crates and a command-line harness, `dlm-engine`. It fetches over HTTP and HTTPS, checks every response before a byte of it is written, continues after an interruption where the server allows it, starts over when the file on the server changed, keeps its memory bounded whatever the file size, verifies the size or a SHA-256 the user supplies, and never replaces an existing file unless told to ([docs/reports/phase-4a.md](docs/reports/phase-4a.md)). Since Phase 4B it fetches a file over several connections where that makes the download faster: it begins on one, a controller adds more only while they bring more speed and takes them away when a server pushes back or the disk is the slow side, and it stays on one connection where a volume or a server cannot do otherwise. Every result, the measurements and one verified download from a public site are in [docs/reports/phase-4b.md](docs/reports/phase-4b.md). Since Phase 4C a download can be paused and taken up again, by the same run of the program or by the next, and survives the program being ended by force: the harness keeps a record of each download in a local database, written only after the bytes it speaks of are on the disk. The tests ended the program by force 240 times and cut the power, in a model, 2,006 times; every file was completed correctly afterwards ([docs/reports/phase-4c.md](docs/reports/phase-4c.md)).
 - **The desktop program of Phase 3**: the message protocol, per-user paths, the SQLite settings store, the command router, a desktop shell with a tray icon, and an interface that offers two settings and a diagnostics panel ([docs/reports/phase-3.md](docs/reports/phase-3.md)).
 
 What does not exist yet:
 
 - **The desktop program cannot download anything.** The engine is not connected to it. It moves into the desktop program in Phase 5A, behind the protocol, and gets its interface in Phase 5B. The program was rebuilt and still contains no networking code.
-- Pause, resume after the program has ended, and stored download state (Phase 4C).
 - Proxies (Phase 4D). Every connection is direct, and proxy settings are ignored.
 - Queues, scheduling, browser integration and media handling (Phases 6 to 9).
 
@@ -42,8 +41,8 @@ What does not exist yet:
 | Name, identifier, publisher | Placeholders until the owner confirms branding |
 | Licence | Not decided. This repository grants no licence |
 | Repository | On the development machine and, since 2026-12-03, on GitHub, where the owner put it |
-| Windows | The desktop program builds, starts and passes its tests on the development machine, including the smoke test and the page isolation self-test in the real WebView; the owner confirmed the visual checks. The engine and its harness pass their tests, the audit of the built program and the scripts below. What the workflow on GitHub shows has not been read yet |
-| macOS, Linux | Not built and not run on any machine seen so far, the engine included; what the workflow on GitHub did there has not been read. The page is not yet cut off from the network there. Counted as supported only after builds and tests have passed on each |
+| Windows | The desktop program builds, starts and passes its tests on the development machine, including the smoke test and the page isolation self-test in the real WebView; the owner confirmed the visual checks. The engine and its harness pass their tests, the audit of the built program and the scripts below. The workflow on GitHub has not passed: at its first run all three jobs failed while their tools were set up, before anything was compiled (`docs/roadmap.md`, D39). It is repaired as work of its own |
+| macOS, Linux | Not built and not run on any machine seen so far, the engine included; the workflow on GitHub has not got as far as building there. The page is not yet cut off from the network there. Counted as supported only after builds and tests have passed on each |
 
 ## Working on it
 
@@ -64,7 +63,7 @@ Requirements: Rust 1.100.1 (pinned in `rust-toolchain.toml`), Node.js 22 and pnp
 | `pnpm build` | Release build of the desktop program: `target/release/dlm-desktop` |
 | `pnpm dev` | Development build with the interface served from this machine and reloaded on change |
 
-The harness downloads one file and reports what happened. It is a test tool for the engine, not the application's command-line client, which comes in Phase 5A.
+The harness downloads files and reports what happened. It is a test tool for the engine, not the application's command-line client, which comes in Phase 5A.
 
 ```text
 dlm-engine download <url> --dir <folder> [--name <file name>] [--sha256 <hex>]
@@ -72,14 +71,21 @@ dlm-engine download <url> --dir <folder> [--name <file name>] [--sha256 <hex>]
                           [--max-bytes <n>] [--max-attempts <n>] [--events text|json|none]
                           [--partials-dir <folder>]
                           [--mode economy|balanced|performance] [--max-connections <n>]
+                          [--data-dir <folder>] [--checkpoint-interval <ms>] [--control stdin]
+dlm-engine resume <id> | --all  --data-dir <folder> [--start-over] [--on-conflict <policy>]
+                          [--mode <mode>] [--max-attempts <n>] [--events text|json|none]
+                          [--checkpoint-interval <ms>] [--control stdin]
+dlm-engine list --data-dir <folder> [--events text|json]
 dlm-engine inspect <url> [--events text|json]
 ```
 
 `--mode` chooses the ceilings and budgets the engine keeps to; Balanced is the default. A download begins on one connection in every mode and gets another only while that makes it faster. `--max-connections` lowers the ceiling for one download; with `1` the file comes over one connection. The final report says how many connections the download had at once at most, how many it opened in all, and why it stayed on one if something decided that it must. Both numbers count a connection from the moment the download has leave to open it, so they are never less than a server saw.
 
-Exit codes: `0` completed (or skipped, when that policy was chosen), `1` failed, `2` wrong usage, `3` a decision is needed (the file exists, the address expired, credentials are required), `4` the checksum did not match. It connects to the source of the download, and to wherever that source redirects it, and to nothing else. Its final report lists every address it connected to. The page named with `--referrer` is not sent unless the server refuses the first request without it; everything a download sends is listed in [docs/download-engine.md](docs/download-engine.md), section 4.4.
+With `--data-dir` the download is put on record in that folder: a SQLite database with what was asked for, what the server showed of the file, and which parts of the file are on the disk for sure. It holds no byte of the file and no credentials. Every ten seconds, thirty in the Economy mode, the file is put on the disk and the record brought up to date, in that order. A run that is told `pause`, `stop` or `quit` on its standard input (`--control stdin`), or that gets Ctrl+C, ends in order with exit code 5; one that is ended by force leaves a record that is at most one such interval behind. `resume` takes a download up from what is on record, in the same run of the program or in the next: it asks the server for the bytes that are missing, checks first that the file there is still the same one, and starts over if it is not. `list` shows what is on record. Without `--data-dir` nothing is stored between runs.
 
-On Windows, eight scripts work on the built programs. None needs elevation. The first three open the desktop program's window; the last four run `dlm-engine` against a test server on this machine and put their files below `target\tmp`.
+Exit codes: `0` completed (or skipped, when that policy was chosen), `1` failed, `2` wrong usage, `3` a decision is needed (the file exists, the address expired, credentials are required), `4` the checksum did not match, `5` paused, stopped or ended in order before the file was complete. It connects to the source of the download, and to wherever that source redirects it, and to nothing else. Its final report lists every address it connected to. The page named with `--referrer` is not sent unless the server refuses the first request without it; everything a download sends is listed in [docs/download-engine.md](docs/download-engine.md), section 4.4.
+
+On Windows, nine scripts work on the built programs. None needs elevation. The first three open the desktop program's window; the last five run `dlm-engine` against a test server on this machine and put their files below `target\tmp`.
 
 | Script | What it does |
 |---|---|
@@ -91,12 +97,14 @@ On Windows, eight scripts work on the built programs. None needs elevation. The 
 | `scripts\engine-network.ps1 [-Profile release] [-Ceiling <n>]` | Asks Windows which sockets the running harness has, once held to one connection, once under a ceiling, and once with a data folder, paused half way and taken up by the next run: every connection goes to the source, there are never more than the ceiling at once, and it listens on nothing |
 | `scripts\engine-measure.ps1 [-Scenarios <list>] [-OutputFolder <folder>]` | Throughput, processor time, memory, threads, bytes written and connections, for one connection and for several, with the connections a download had second by second and every decision about them; checks the ceilings on connections and the memory target of `docs/performance.md`. About half an hour and about 72 GiB of disk writes. Without `-OutputFolder` the scenarios it runs replace their rows in `docs\reports\data\phase-4b`; `-Scale 0.03 -Runs 1` tries the script with small files. Four scenarios that write nothing (`net`, `net-tls`, `net-8`, `net-tls-8`) run only when they are named. `-HarnessFolder`, `-Append`, `-Processors` and `-Priority` measure the programs of another version in turns with the present ones, on chosen processors: two versions can only be compared in the same hour |
 | `scripts\engine-measure-records.ps1 [-Scenarios <list>] [-OutputFolder <folder>]` | What the records cost a download: how long the writer stands still for each checkpoint, at the product's interval at full speed and from a server that sends 32 MiB a second, and at an interval of a second; how long a pause takes until every connection is closed and until it is on record, and how long the next run takes to its first new byte, with a strong entity tag and with the comparison of an overlap; the peak memory of a download with records, with the buffer pool in full use; and three downloads taken up at once. It uses the build for measurements, which writes down the time of every sync and of every write to the records (`--timings`), and the test server's list of its connections and requests with their times. About 41 GiB of disk writes. Without `-OutputFolder` the scenarios it runs replace their rows in `docs\reports\data\phase-4c`; `-Scale 0.125 -Runs 1` tries the script with small files |
+| `scripts\engine-restart-test.ps1 -Step before`, then `-Step after` | A download across a restart of Windows, which no test can produce. The first step starts the test server on a fixed port and a slow download with a data folder; the person at the machine restarts Windows; the second step starts the server again, takes the download up and checks the file, the record and what the server was asked for. The result goes to `docs\reports\data\phase-4c\restart-test.txt` |
 
 ## Documents
 
 | Document | Contents |
 |---|---|
 | [docs/roadmap.md](docs/roadmap.md) | Environment inspection, decision record, implementation order, phases with exit criteria, Definition of Done tracker |
+| [docs/reports/phase-4c.md](docs/reports/phase-4c.md) | The Phase 4C report: pause, resume and recovery as built, where the build differs from the plan, the tests, the kill loop and the power cuts, privacy checks, what the records cost, and the decisions the owner took on the way |
 | [docs/phase-4c-plan.md](docs/phase-4c-plan.md) | Phase 4C as approved: pause, resume and crash recovery; the five decisions and the owner's answers to them; how the record and the file are kept in step; work breakdown, tests, the kill loop, privacy checks, measurements, exit criteria, stop conditions |
 | [docs/reports/phase-4b.md](docs/reports/phase-4b.md) | The Phase 4B report: what the engine does with several connections, where the build differs from the plan, tests and results, what repeating the tests and measuring found, privacy checks, measurements, the one choice for the owner |
 | [docs/phase-4b-plan.md](docs/phase-4b-plan.md) | Phase 4B as approved: several connections per download, the five decisions and the owner's answers to them, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Approved by the owner on 2026-12-03**, including section 2.6, with the answers recorded in section 14 (decisions D31 to D36 of `roadmap.md`). In progress |
+| Status | **Approved by the owner on 2026-12-03**, including section 2.6, with the answers recorded in section 14 (decisions D31 to D36 of `roadmap.md`). **Delivered on 2026-12-03** (`reports/phase-4c.md`). Two things of this plan were reworded by the owner when the measurements were in: the exit criterion about what a forced end may cost (section 10; `roadmap.md`, D37) and the rule for what a checkpoint may cost (section 9; D40). The text below is the plan as it was approved, with a note at each of the two |
 | Revision | 2 (2026-12-03): the owner's answers recorded in section 14; sections 1 to 13 are the plan as it was presented and approved, unchanged. Revision 1 (2026-12-03): the plan as presented |
 | Builds on | `roadmap.md` §3 and §4 (row 4C), `download-engine.md` §3, §7, §8.2, §8.5, §9, §10, §15 and §18, `database.md` §3, §5 and §8, `architecture.md` §3.5, §3.6, §4, §13 and §18.3, `phase-4a-plan.md` §1.2, `reports/phase-4b.md` |
 
@@ -453,6 +453,8 @@ Recorded for each run, as before: time and throughput, processor time and from i
 
 **The rule for the checkpoint, set before the runs.** Its cost is the time the writer stands still for it, as a share of the run. If that share is above 5 % at the product's interval, I stop and put the choices to the owner: a longer interval, or a sync that does not hold the writer up. I do not change the interval to make the number look better.
 
+> **Outcome (2026-12-03, `roadmap.md`, D40).** Measured, the share was 1.42 % where the network was the slow side and 19.2 % where the disk was. I stopped and put the choices to the owner, who decided: the engine and the interval of 10 seconds stay as built; the rule binds where the network is the slow side; what a slow disk does to a checkpoint is reported as seen and looked at again in Phase 10.
+
 Disk writes of these measurements: about 35 GiB, never more than 8 GiB on disk at once.
 
 ## 10. Exit criteria
@@ -463,7 +465,7 @@ Phase 4C is complete on Windows when all of these hold:
 - [ ] Format, lints, all Rust tests, the interface checks, the architecture check and the licence check pass on Windows.
 - [ ] Every test of Phases 4A and 4B passes, unchanged in what it asserts.
 - [ ] Every case of section 7.2 passes, and in every test that completes a download the SHA-256 of the file equals the generator's.
-- [ ] The kill loop of section 7.3 has run in full: at least 200 kills, every file complete and correct, no download left that could not be continued, and no kill that cost more than one checkpoint interval of data.
+- [ ] The kill loop of section 7.3 has run in full: at least 200 kills, every file complete and correct, no download left that could not be continued, and no kill that cost more than one checkpoint interval of data. *Reworded by the owner on 2026-12-03 (`roadmap.md`, D37), because it cannot hold as written: "no kill cost more than one checkpoint interval of data plus what was in memory and on the wire."*
 - [ ] The power-cut test has run with at least 2,000 cuts: the record was never ahead of the file, and every download completed correctly.
 - [ ] Every stored state has a restart test, and every step of finishing has a test with a stop after it.
 - [ ] In no test and no measured run did a server see more connections at once than the ceiling in force.

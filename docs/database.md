@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Phase | 2 — Architecture (`settings` in Phase 3; `downloads` and `segments` in Phase 4C; the rest in Phase 5A) |
-| Status | Approved by the project owner on 2026-12-01. Amended on 2026-12-03 with the owner's decision on the plan of Phase 4C (`roadmap.md`, D36): what that phase changes in `downloads` (section 3.2), and which write has which durability (section 5). Decided, not yet built |
+| Status | Approved by the project owner on 2026-12-01. Amended on 2026-12-03 with the owner's decision on the plan of Phase 4C (`roadmap.md`, D36): what that phase changes in `downloads` (section 3.2), and which write has which durability (section 5). Built in Phase 4C as the second migration, `crates/storage/migrations/0002_downloads.sql`, with one column more than was decided (section 3.2) |
 | Crate | `storage` |
 | Engine | SQLite, bundled with the application through `rusqlite` |
 
@@ -279,20 +279,24 @@ Three tests hold this in place:
 
 ### 3.2 What Phase 4C changes in `downloads` and `segments`
 
-Decided with the plan of Phase 4C (`phase-4c-plan.md` §2.6, items 4 to 6; `roadmap.md`, D36). Not yet built.
+As built in Phase 4C (`phase-4c-plan.md` §2.6, items 4 to 6; `roadmap.md`, D36), as the second migration. The tables `downloads` and `segments` exist since then; the others of section 3 arrive with the phases that use them.
 
 ```sql
--- Three columns more in `downloads`.
+-- Four columns more in `downloads`: three that were decided with the plan, and `base_name`.
 origin        TEXT    NOT NULL DEFAULT 'typed'
                 CHECK (origin IN ('typed', 'captured')),          -- who asked for the download
 size_cap      INTEGER CHECK (size_cap IS NULL OR size_cap >= 0),  -- NULL = no cap
-volume_syncs  INTEGER NOT NULL DEFAULT 1 CHECK (volume_syncs IN (0, 1))  -- 0: the volume could not
+volume_syncs  INTEGER NOT NULL DEFAULT 1 CHECK (volume_syncs IN (0, 1)), -- 0: the volume could not
                                                                   -- put the file on the disk on request
+base_name     TEXT    CHECK (base_name IS NULL OR octet_length(base_name) <= 255)  -- the name before a number
+                                                                  -- was added to avoid another file
 ```
 
 - `origin` decides which addresses a download may reach (`security.md` §4). Without it a download that was captured from a web page would be judged, after a restart, by the rules for an address the user typed.
 - `size_cap` is part of what was asked for, like the conflict policy.
 - `volume_syncs` is the mark of `download-engine.md` §8.5: on such a volume every resume compares an overlap with the disk before it continues.
+- `base_name` was not in the plan. A download whose name was taken is given a number (`report (2).pdf`); when it is taken up again and that name is taken too, the next number is added to the name it had before the first one, not to the numbered name.
+- A build of the desktop program from the sources of Phase 4C brings its database to this schema when it starts, and the build of Phase 3 then refuses that database, as it refuses every schema it does not know. The data of development builds is disposable (`roadmap.md`, section 2.2).
 - `category_id` and its index are not created in Phase 4C. They join with the table they point to.
 - A row of `segments` is a part of the file that is on the disk for sure, with the gap behind it: `start_byte` is where the part begins, `completed_bytes` how long it is, `end_byte` where the gap ends. `status` is `done` for a row without a gap and `pending` otherwise. `retry_count` and the status `failed` are created as designed and not used: since Phase 4B a failure belongs to a connection, not to a part of the file, and the download's own failures in a row are in `downloads.retry_count`.
 - A file whose size no answer has stated has no rows in `segments`: `downloads.downloaded_size` is its cursor.
@@ -329,7 +333,7 @@ volume_syncs  INTEGER NOT NULL DEFAULT 1 CHECK (volume_syncs IN (0, 1))  -- 0: t
 
 `NORMAL` is safe for checkpoints because of the ordering rule in `download-engine.md` §9: file data is synced before the cursor is recorded, so a lost commit only makes the record more conservative.
 
-Decided with the plan of Phase 4C (`phase-4c-plan.md` §4.1; `roadmap.md`, D36), not yet built:
+As built in Phase 4C (`phase-4c-plan.md` §4.1; `roadmap.md`, D36):
 
 - Until the `events` table exists (5A), a change of state writes the status alone.
 - What a download announces before it changes its file is written with `FULL`, and the file is touched only when that write has returned: the path of a partial file that is about to be created, a fresh start in a new generation, and the fallback to one connection. Each of them makes the record say less than before, and a record may never say more than the disk holds.

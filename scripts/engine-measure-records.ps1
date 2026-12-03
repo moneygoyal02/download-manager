@@ -17,25 +17,28 @@
       large, large-records
                     8 GiB at full speed with the defaults of the Balanced mode, without records
                     and with them, at the product's checkpoint interval of ten seconds. What a
-                    checkpoint costs a download is the time its writer stands still for the sync
+                    checkpoint costs a download is the time its writer stands still for the sync.
+                    Here the disk is the slow side, and that time is reported and not limited
+                    (docs/roadmap.md, D40)
       line, line-records
                     1 GiB from a server that sends 32 MiB a second in all, without records and with
                     them at the product's interval: a checkpoint while the network is the slow
-                    side, as it is on most lines, and the disk has little to catch up with
+                    side, as it is on most lines, and the disk has little to catch up with. Here
+                    the rule holds: the writer may stand still for its checkpoints for 5 % of a
+                    run at most
       series, series-records
                     2 GiB at full speed, without records and with a checkpoint every second
       pause-1, pause-8
-                    512 MiB at full speed, on one connection and on a fixed eight, paused by the
-                    word `pause` when the server has sent half: how long until every connection
-                    is closed and until the record says `paused`. Then the next run takes the
-                    download up: how long until the first new byte is in the file, and the
-                    requests that took. The server gives the file a strong entity tag
+                    512 MiB from a server that sends 256 MiB a second in all, on one connection
+                    and on a fixed eight, paused by the word `pause` when the server has sent
+                    half: how long until every connection is closed and until the record says
+                    `paused`. Then the next run takes the download up: how long until the first
+                    new byte is in the file, and the requests that took. The server gives the
+                    file a strong entity tag. At full speed such a download is over in half a
+                    second, and a word from outside cannot find its middle
       pause-1-overlap, pause-8-overlap
                     the same with a weak entity tag, so that a download that is taken up compares
                     what it holds with what the server sends again before it goes on
-      pause-1-slow, pause-8-slow
-                    128 MiB from a server that sends 32 MiB a second in all: a pause while the
-                    disk has nothing to catch up with
       held-8, held-8-records
                     256 MiB on a fixed eight connections with every write held back by a few
                     milliseconds, which keeps the buffer pool in full use: the peak memory of a
@@ -54,6 +57,9 @@
     Every file is written below `target\tmp`, compared with the SHA-256 the server generated, and
     deleted before the next run. The results go to `docs\reports\data\phase-4c`. Other programs
     keep running while this measures; the system's processor load during each run is recorded.
+
+    A run that fails does not take the others with it: their rows are written, the failure is
+    named at the end, and the script ends with exit code 1.
 
     Nothing is installed and no elevation is needed. With the defaults the script writes about
     41 GiB in all and never has more than 8 GiB on the disk at once.
@@ -96,12 +102,10 @@ $catalogue = [ordered]@{
     "line-records"    = @{ Kind = "whole"; Mebibytes = 1024; Runs = 1; RateTotal = 32 * $mebibyte; Records = $true }
     "series"          = @{ Kind = "whole"; Mebibytes = 2048; Runs = 3; ServerThreads = 8 }
     "series-records"  = @{ Kind = "whole"; Mebibytes = 2048; Runs = 3; ServerThreads = 8; Records = $true; IntervalMilliseconds = 1000 }
-    "pause-1"         = @{ Kind = "pause"; Mebibytes = 512; Runs = 3; MaxConnections = 1 }
-    "pause-8"         = @{ Kind = "pause"; Mebibytes = 512; Runs = 3; Fixed = 8; ServerThreads = 8 }
-    "pause-1-overlap" = @{ Kind = "pause"; Mebibytes = 512; Runs = 3; MaxConnections = 1; Validators = "weak" }
-    "pause-8-overlap" = @{ Kind = "pause"; Mebibytes = 512; Runs = 3; Fixed = 8; ServerThreads = 8; Validators = "weak" }
-    "pause-1-slow"    = @{ Kind = "pause"; Mebibytes = 128; Runs = 3; MaxConnections = 1; RateTotal = 32 * $mebibyte }
-    "pause-8-slow"    = @{ Kind = "pause"; Mebibytes = 128; Runs = 3; Fixed = 8; ServerThreads = 8; RateTotal = 32 * $mebibyte }
+    "pause-1"         = @{ Kind = "pause"; Mebibytes = 512; Runs = 3; MaxConnections = 1; RateTotal = 256 * $mebibyte }
+    "pause-8"         = @{ Kind = "pause"; Mebibytes = 512; Runs = 3; Fixed = 8; ServerThreads = 8; RateTotal = 256 * $mebibyte }
+    "pause-1-overlap" = @{ Kind = "pause"; Mebibytes = 512; Runs = 3; MaxConnections = 1; RateTotal = 256 * $mebibyte; Validators = "weak" }
+    "pause-8-overlap" = @{ Kind = "pause"; Mebibytes = 512; Runs = 3; Fixed = 8; ServerThreads = 8; RateTotal = 256 * $mebibyte; Validators = "weak" }
     "held-8"          = @{ Kind = "whole"; Mebibytes = 256; Runs = 3; Fixed = 8; ServerThreads = 8; Hold = $true }
     "held-8-records"  = @{ Kind = "whole"; Mebibytes = 256; Runs = 3; Fixed = 8; ServerThreads = 8; Hold = $true; Records = $true }
     "three"           = @{ Kind = "three"; Mebibytes = 512; Runs = 2; ServerThreads = 8; Hold = $true; IntervalMilliseconds = 1000 }
@@ -275,7 +279,7 @@ function Send-ServerLine {
 # The bytes of the file the server has handed to its sockets so far.
 function Get-ServedBytes {
     param([Parameter(Mandatory)]$Server)
-    $line = Send-ServerLine -Server $Server -Line "account"
+    $line = Send-ServerLine -Server $Server -Line "served"
     if ($line -match '"bytes_served":(\d+)') {
         return [long]$Matches[1]
     }
@@ -823,6 +827,7 @@ $mostRuns = 0
 foreach ($scenario in $Scenarios) {
     $mostRuns = [Math]::Max($mostRuns, (Get-ScenarioRuns $catalogue[$scenario].Runs))
 }
+$failures = New-Object System.Collections.Generic.List[string]
 try {
     # In turns: run 1 of every scenario, then run 2 of every scenario that has one, in the
     # opposite order.
@@ -835,10 +840,16 @@ try {
             if ($Scenarios -notcontains $scenario -or $run -gt (Get-ScenarioRuns $catalogue[$scenario].Runs)) {
                 continue
             }
-            switch ($catalogue[$scenario].Kind) {
-                "whole" { Invoke-WholeRun -Scenario $scenario -Run $run }
-                "pause" { Invoke-PauseRun -Scenario $scenario -Run $run }
-                "three" { Invoke-ThreeRun -Scenario $scenario -Run $run }
+            try {
+                switch ($catalogue[$scenario].Kind) {
+                    "whole" { Invoke-WholeRun -Scenario $scenario -Run $run }
+                    "pause" { Invoke-PauseRun -Scenario $scenario -Run $run }
+                    "three" { Invoke-ThreeRun -Scenario $scenario -Run $run }
+                }
+            } catch {
+                # The runs that were made keep their rows.
+                $failures.Add("run $run of ${scenario}: $_")
+                Write-Host "FAILED run $run of ${scenario}: $_"
             }
         }
     }
@@ -984,6 +995,10 @@ foreach ($scenario in $catalogue.Keys) {
 Write-Host ""
 Write-Host "Results: $OutputFolder"
 $missed = $false
+foreach ($failure in $failures) {
+    Write-Host "FAIL  $failure"
+    $missed = $true
+}
 $everyRow = @($runRows.ToArray()) + @($pauseRows.ToArray())
 $wrong = @($everyRow | Where-Object { -not $_.sha256_matches -or $_.server_violations -ne 0 })
 if ($wrong.Count -gt 0) {
@@ -993,17 +1008,21 @@ if ($wrong.Count -gt 0) {
     Write-Host "ok    every file had the SHA-256 the server generated, and every request was a download"
 }
 
-# The rule that was set before the runs (docs/phase-4c-plan.md, section 9): at the product's
-# interval the writer may stand still for its checkpoints for 5 % of a run at most.
-$atTheProductsInterval = @($runRows | Where-Object { @("large-records", "line-records") -contains $_.scenario })
-foreach ($row in $atTheProductsInterval) {
-    $what = "at the product's interval the writer stood still for its checkpoints for $($row.standstill_percent) % of run $($row.run) of $($row.scenario) ($($row.checkpoints) checkpoints, $($row.checkpoint_sync_ms) ms of $($row.seconds) s)"
+# The rule for the checkpoint (docs/phase-4c-plan.md, section 9), as the owner reworded it after
+# the first runs (docs/roadmap.md, D40): at the product's interval the writer may stand still for
+# its checkpoints for 5 % of a run at most where the network is the slow side. Where the disk is
+# the slow side the wait is the disk's: it is reported, and not limited.
+foreach ($row in @($runRows | Where-Object { $_.scenario -eq "line-records" })) {
+    $what = "with the network as the slow side the writer stood still for its checkpoints for $($row.standstill_percent) % of run $($row.run) of $($row.scenario) ($($row.checkpoints) checkpoints, $($row.checkpoint_sync_ms) ms of $($row.seconds) s)"
     if ($row.standstill_percent -le 5) {
         Write-Host "ok    $what"
     } else {
         Write-Host "FAIL  $what; the rule is 5 % at most"
         $missed = $true
     }
+}
+foreach ($row in @($runRows | Where-Object { $_.scenario -eq "large-records" })) {
+    Write-Host "note  with the disk as the slow side the writer stood still for its checkpoints for $($row.standstill_percent) % of run $($row.run) of $($row.scenario) ($($row.checkpoints) checkpoints, $($row.checkpoint_sync_ms) ms of $($row.seconds) s): reported, not limited"
 }
 
 # The memory ceiling of D22: no transfer exceeds the buffer pool of its mode by more than 8 MiB.

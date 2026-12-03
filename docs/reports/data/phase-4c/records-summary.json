@@ -53,6 +53,60 @@
                            "size_factor":  1,
                            "hold_milliseconds":  5,
                            "note":  "Other programs were running. No antivirus exclusion was added."
+                       },
+                       {
+                           "scenarios":  "pause-1, pause-8, pause-1-overlap, pause-8-overlap",
+                           "measured_at":  "2026-12-03T19:47:55",
+                           "minutes":  1.2,
+                           "system":  "Microsoft Windows 11 Pro Insider Preview 10.0.26340",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  130.7,
+                           "harness":  "dlm-engine 0.1.0 (measurement build)",
+                           "harness_bytes":  7267840,
+                           "interface":  "loopback",
+                           "size_factor":  1,
+                           "hold_milliseconds":  5,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
+                       },
+                       {
+                           "scenarios":  "held-8, held-8-records",
+                           "measured_at":  "2026-12-03T19:49:30",
+                           "minutes":  0.3,
+                           "system":  "Microsoft Windows 11 Pro Insider Preview 10.0.26340",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  130.7,
+                           "harness":  "dlm-engine 0.1.0 (measurement build)",
+                           "harness_bytes":  7267840,
+                           "interface":  "loopback",
+                           "size_factor":  1,
+                           "hold_milliseconds":  5,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
+                       },
+                       {
+                           "scenarios":  "three",
+                           "measured_at":  "2026-12-03T19:49:52",
+                           "minutes":  0.3,
+                           "system":  "Microsoft Windows 11 Pro Insider Preview 10.0.26340",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  130.7,
+                           "harness":  "dlm-engine 0.1.0 (measurement build)",
+                           "harness_bytes":  7267840,
+                           "interface":  "loopback",
+                           "size_factor":  1,
+                           "hold_milliseconds":  5,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
                        }
                    ],
     "summary":  {
@@ -664,6 +718,765 @@
                                                                        "median":  36.6,
                                                                        "max":  37.7
                                                                    }
-                                       }
+                                       },
+                    "pause-1":  {
+                                    "bytes":  536870912,
+                                    "identity":  "strong",
+                                    "connections_at_the_word":  {
+                                                                    "runs":  3,
+                                                                    "min":  1,
+                                                                    "median":  1,
+                                                                    "max":  1
+                                                                },
+                                    "held_when_paused_mib":  {
+                                                                 "runs":  3,
+                                                                 "min":  257.2,
+                                                                 "median":  257.8,
+                                                                 "max":  257.8
+                                                             },
+                                    "sent_and_not_kept_mib":  {
+                                                                  "runs":  3,
+                                                                  "min":  0,
+                                                                  "median":  0,
+                                                                  "max":  0
+                                                              },
+                                    "connections_closed_after_ms":  {
+                                                                        "runs":  3,
+                                                                        "min":  0.2,
+                                                                        "median":  0.2,
+                                                                        "max":  0.2
+                                                                    },
+                                    "sync_after_the_word_ms":  {
+                                                                   "runs":  3,
+                                                                   "min":  124.2,
+                                                                   "median":  136.3,
+                                                                   "max":  152.8
+                                                               },
+                                    "on_record_after_ms":  {
+                                                               "runs":  3,
+                                                               "min":  126.3,
+                                                               "median":  140.5,
+                                                               "max":  156.9
+                                                           },
+                                    "record_write_ms":  {
+                                                            "runs":  3,
+                                                            "min":  1.14,
+                                                            "median":  1.17,
+                                                            "max":  2.68
+                                                        },
+                                    "program_ended_after_ms":  {
+                                                                   "runs":  3,
+                                                                   "min":  141.9,
+                                                                   "median":  160.1,
+                                                                   "max":  178.8
+                                                               },
+                                    "program_start_ms":  {
+                                                             "runs":  3,
+                                                             "min":  41.2,
+                                                             "median":  44.2,
+                                                             "max":  84.7
+                                                         },
+                                    "database_open_at_ms":  {
+                                                                "runs":  3,
+                                                                "min":  14.4,
+                                                                "median":  15.7,
+                                                                "max":  38.7
+                                                            },
+                                    "taken_up_at_ms":  {
+                                                           "runs":  3,
+                                                           "min":  31,
+                                                           "median":  33,
+                                                           "max":  70
+                                                       },
+                                    "first_request_at_ms":  {
+                                                                "runs":  3,
+                                                                "min":  32,
+                                                                "median":  34,
+                                                                "max":  70.4
+                                                            },
+                                    "first_write_at_ms":  {
+                                                              "runs":  3,
+                                                              "min":  33.3,
+                                                              "median":  35.3,
+                                                              "max":  71.7
+                                                          },
+                                    "first_write_after_start_ms":  {
+                                                                       "runs":  3,
+                                                                       "min":  74.5,
+                                                                       "median":  79.5,
+                                                                       "max":  156.4
+                                                                   },
+                                    "requests_before_first_write":  {
+                                                                        "runs":  3,
+                                                                        "min":  1,
+                                                                        "median":  1,
+                                                                        "max":  1
+                                                                    },
+                                    "requests_of_the_run":  {
+                                                                "runs":  3,
+                                                                "min":  86,
+                                                                "median":  87,
+                                                                "max":  90
+                                                            },
+                                    "fetched_again":  {
+                                                          "runs":  3,
+                                                          "min":  0,
+                                                          "median":  0,
+                                                          "max":  0
+                                                      },
+                                    "every_hash_matches":  true,
+                                    "system_load_percent":  {
+                                                                "runs":  3,
+                                                                "min":  52.4,
+                                                                "median":  52.7,
+                                                                "max":  57.2
+                                                            }
+                                },
+                    "pause-8":  {
+                                    "bytes":  536870912,
+                                    "identity":  "strong",
+                                    "connections_at_the_word":  {
+                                                                    "runs":  3,
+                                                                    "min":  8,
+                                                                    "median":  8,
+                                                                    "max":  8
+                                                                },
+                                    "held_when_paused_mib":  {
+                                                                 "runs":  3,
+                                                                 "min":  253.7,
+                                                                 "median":  256.2,
+                                                                 "max":  258.4
+                                                             },
+                                    "sent_and_not_kept_mib":  {
+                                                                  "runs":  3,
+                                                                  "min":  1,
+                                                                  "median":  1.06,
+                                                                  "max":  5.75
+                                                              },
+                                    "connections_closed_after_ms":  {
+                                                                        "runs":  3,
+                                                                        "min":  1.5,
+                                                                        "median":  2.4,
+                                                                        "max":  5.4
+                                                                    },
+                                    "sync_after_the_word_ms":  {
+                                                                   "runs":  3,
+                                                                   "min":  179.5,
+                                                                   "median":  269.9,
+                                                                   "max":  343.5
+                                                               },
+                                    "on_record_after_ms":  {
+                                                               "runs":  3,
+                                                               "min":  185.2,
+                                                               "median":  331.4,
+                                                               "max":  350.7
+                                                           },
+                                    "record_write_ms":  {
+                                                            "runs":  3,
+                                                            "min":  1.34,
+                                                            "median":  1.35,
+                                                            "max":  1.36
+                                                        },
+                                    "program_ended_after_ms":  {
+                                                                   "runs":  3,
+                                                                   "min":  203.4,
+                                                                   "median":  356.8,
+                                                                   "max":  368.4
+                                                               },
+                                    "program_start_ms":  {
+                                                             "runs":  3,
+                                                             "min":  44.4,
+                                                             "median":  53,
+                                                             "max":  74.5
+                                                         },
+                                    "database_open_at_ms":  {
+                                                                "runs":  3,
+                                                                "min":  15.4,
+                                                                "median":  19.2,
+                                                                "max":  30.1
+                                                            },
+                                    "taken_up_at_ms":  {
+                                                           "runs":  3,
+                                                           "min":  33,
+                                                           "median":  43,
+                                                           "max":  66
+                                                       },
+                                    "first_request_at_ms":  {
+                                                                "runs":  3,
+                                                                "min":  33.3,
+                                                                "median":  43.4,
+                                                                "max":  67.2
+                                                            },
+                                    "first_write_at_ms":  {
+                                                              "runs":  3,
+                                                              "min":  37.4,
+                                                              "median":  51.5,
+                                                              "max":  75.7
+                                                          },
+                                    "first_write_after_start_ms":  {
+                                                                       "runs":  3,
+                                                                       "min":  81.9,
+                                                                       "median":  104.5,
+                                                                       "max":  150.1
+                                                                   },
+                                    "requests_before_first_write":  {
+                                                                        "runs":  3,
+                                                                        "min":  1,
+                                                                        "median":  8,
+                                                                        "max":  8
+                                                                    },
+                                    "requests_of_the_run":  {
+                                                                "runs":  3,
+                                                                "min":  100,
+                                                                "median":  100,
+                                                                "max":  100
+                                                            },
+                                    "fetched_again":  {
+                                                          "runs":  3,
+                                                          "min":  0,
+                                                          "median":  0,
+                                                          "max":  0
+                                                      },
+                                    "every_hash_matches":  true,
+                                    "system_load_percent":  {
+                                                                "runs":  3,
+                                                                "min":  52,
+                                                                "median":  57.1,
+                                                                "max":  58.1
+                                                            }
+                                },
+                    "pause-1-overlap":  {
+                                            "bytes":  536870912,
+                                            "identity":  "weak",
+                                            "connections_at_the_word":  {
+                                                                            "runs":  3,
+                                                                            "min":  1,
+                                                                            "median":  1,
+                                                                            "max":  1
+                                                                        },
+                                            "held_when_paused_mib":  {
+                                                                         "runs":  3,
+                                                                         "min":  256.8,
+                                                                         "median":  257,
+                                                                         "max":  257
+                                                                     },
+                                            "sent_and_not_kept_mib":  {
+                                                                          "runs":  3,
+                                                                          "min":  0,
+                                                                          "median":  0,
+                                                                          "max":  0
+                                                                      },
+                                            "connections_closed_after_ms":  {
+                                                                                "runs":  3,
+                                                                                "min":  0.2,
+                                                                                "median":  0.2,
+                                                                                "max":  0.3
+                                                                            },
+                                            "sync_after_the_word_ms":  {
+                                                                           "runs":  3,
+                                                                           "min":  140.1,
+                                                                           "median":  153.5,
+                                                                           "max":  182.4
+                                                                       },
+                                            "on_record_after_ms":  {
+                                                                       "runs":  3,
+                                                                       "min":  145.8,
+                                                                       "median":  156.8,
+                                                                       "max":  185.8
+                                                                   },
+                                            "record_write_ms":  {
+                                                                    "runs":  3,
+                                                                    "min":  1.18,
+                                                                    "median":  1.22,
+                                                                    "max":  2.03
+                                                                },
+                                            "program_ended_after_ms":  {
+                                                                           "runs":  3,
+                                                                           "min":  163.6,
+                                                                           "median":  175.8,
+                                                                           "max":  202.9
+                                                                       },
+                                            "program_start_ms":  {
+                                                                     "runs":  3,
+                                                                     "min":  51.8,
+                                                                     "median":  57.2,
+                                                                     "max":  85.3
+                                                                 },
+                                            "database_open_at_ms":  {
+                                                                        "runs":  3,
+                                                                        "min":  20.9,
+                                                                        "median":  25.4,
+                                                                        "max":  43.4
+                                                                    },
+                                            "taken_up_at_ms":  {
+                                                                   "runs":  3,
+                                                                   "min":  43,
+                                                                   "median":  62,
+                                                                   "max":  72
+                                                               },
+                                            "first_request_at_ms":  {
+                                                                        "runs":  3,
+                                                                        "min":  44.2,
+                                                                        "median":  62.7,
+                                                                        "max":  74.4
+                                                                    },
+                                            "first_write_at_ms":  {
+                                                                      "runs":  3,
+                                                                      "min":  46.3,
+                                                                      "median":  64.7,
+                                                                      "max":  76.2
+                                                                  },
+                                            "first_write_after_start_ms":  {
+                                                                               "runs":  3,
+                                                                               "min":  103.5,
+                                                                               "median":  116.5,
+                                                                               "max":  161.5
+                                                                           },
+                                            "requests_before_first_write":  {
+                                                                                "runs":  3,
+                                                                                "min":  2,
+                                                                                "median":  2,
+                                                                                "max":  2
+                                                                            },
+                                            "requests_of_the_run":  {
+                                                                        "runs":  3,
+                                                                        "min":  86,
+                                                                        "median":  86,
+                                                                        "max":  89
+                                                                    },
+                                            "fetched_again":  {
+                                                                  "runs":  3,
+                                                                  "min":  65536,
+                                                                  "median":  65536,
+                                                                  "max":  65536
+                                                              },
+                                            "every_hash_matches":  true,
+                                            "system_load_percent":  {
+                                                                        "runs":  3,
+                                                                        "min":  57.1,
+                                                                        "median":  57.9,
+                                                                        "max":  59.6
+                                                                    }
+                                        },
+                    "pause-8-overlap":  {
+                                            "bytes":  536870912,
+                                            "identity":  "weak",
+                                            "connections_at_the_word":  {
+                                                                            "runs":  3,
+                                                                            "min":  8,
+                                                                            "median":  8,
+                                                                            "max":  8
+                                                                        },
+                                            "held_when_paused_mib":  {
+                                                                         "runs":  3,
+                                                                         "min":  255.4,
+                                                                         "median":  257.2,
+                                                                         "max":  257.2
+                                                                     },
+                                            "sent_and_not_kept_mib":  {
+                                                                          "runs":  3,
+                                                                          "min":  0.56,
+                                                                          "median":  0.81,
+                                                                          "max":  2.31
+                                                                      },
+                                            "connections_closed_after_ms":  {
+                                                                                "runs":  3,
+                                                                                "min":  1.2,
+                                                                                "median":  1.3,
+                                                                                "max":  1.5
+                                                                            },
+                                            "sync_after_the_word_ms":  {
+                                                                           "runs":  3,
+                                                                           "min":  164.5,
+                                                                           "median":  222.3,
+                                                                           "max":  795.1
+                                                                       },
+                                            "on_record_after_ms":  {
+                                                                       "runs":  3,
+                                                                       "min":  171.2,
+                                                                       "median":  284,
+                                                                       "max":  854.5
+                                                                   },
+                                            "record_write_ms":  {
+                                                                    "runs":  3,
+                                                                    "min":  1.28,
+                                                                    "median":  1.49,
+                                                                    "max":  4.84
+                                                                },
+                                            "program_ended_after_ms":  {
+                                                                           "runs":  3,
+                                                                           "min":  190.9,
+                                                                           "median":  305.7,
+                                                                           "max":  877.6
+                                                                       },
+                                            "program_start_ms":  {
+                                                                     "runs":  3,
+                                                                     "min":  52,
+                                                                     "median":  65.9,
+                                                                     "max":  67.9
+                                                                 },
+                                            "database_open_at_ms":  {
+                                                                        "runs":  3,
+                                                                        "min":  17.6,
+                                                                        "median":  20.6,
+                                                                        "max":  25.6
+                                                                    },
+                                            "taken_up_at_ms":  {
+                                                                   "runs":  3,
+                                                                   "min":  38,
+                                                                   "median":  61,
+                                                                   "max":  129
+                                                               },
+                                            "first_request_at_ms":  {
+                                                                        "runs":  3,
+                                                                        "min":  38.5,
+                                                                        "median":  61.8,
+                                                                        "max":  129.9
+                                                                    },
+                                            "first_write_at_ms":  {
+                                                                      "runs":  3,
+                                                                      "min":  41.2,
+                                                                      "median":  64.8,
+                                                                      "max":  135.7
+                                                                  },
+                                            "first_write_after_start_ms":  {
+                                                                               "runs":  3,
+                                                                               "min":  93.1,
+                                                                               "median":  130.8,
+                                                                               "max":  203.5
+                                                                           },
+                                            "requests_before_first_write":  {
+                                                                                "runs":  3,
+                                                                                "min":  3,
+                                                                                "median":  3,
+                                                                                "max":  3
+                                                                            },
+                                            "requests_of_the_run":  {
+                                                                        "runs":  3,
+                                                                        "min":  103,
+                                                                        "median":  107,
+                                                                        "max":  107
+                                                                    },
+                                            "fetched_again":  {
+                                                                  "runs":  3,
+                                                                  "min":  131072,
+                                                                  "median":  131072,
+                                                                  "max":  131072
+                                                              },
+                                            "every_hash_matches":  true,
+                                            "system_load_percent":  {
+                                                                        "runs":  3,
+                                                                        "min":  56.8,
+                                                                        "median":  57,
+                                                                        "max":  58.9
+                                                                    }
+                                        },
+                    "held-8":  {
+                                   "bytes":  268435456,
+                                   "records":  "False",
+                                   "checkpoint_interval_ms":  "",
+                                   "mebibytes_per_second":  {
+                                                                "runs":  3,
+                                                                "min":  108.1,
+                                                                "median":  139.4,
+                                                                "max":  142.1
+                                                            },
+                                   "seconds":  {
+                                                   "runs":  3,
+                                                   "min":  1.8,
+                                                   "median":  1.84,
+                                                   "max":  2.37
+                                               },
+                                   "cpu_seconds_per_gib":  {
+                                                               "runs":  3,
+                                                               "min":  1.438,
+                                                               "median":  2,
+                                                               "max":  2.438
+                                                           },
+                                   "peak_private_mib":  {
+                                                            "runs":  3,
+                                                            "min":  19.2,
+                                                            "median":  19.2,
+                                                            "max":  19.21
+                                                        },
+                                   "peak_working_set_mib":  {
+                                                                "runs":  3,
+                                                                "min":  28.71,
+                                                                "median":  28.77,
+                                                                "max":  28.79
+                                                            },
+                                   "pool_mib":  16,
+                                   "pool_most_in_use":  {
+                                                            "runs":  3,
+                                                            "min":  16,
+                                                            "median":  16,
+                                                            "max":  16
+                                                        },
+                                   "threads_most":  8,
+                                   "written_over_fetched":  {
+                                                                "runs":  3,
+                                                                "min":  1.00001,
+                                                                "median":  1.00001,
+                                                                "max":  1.00001
+                                                            },
+                                   "database_bytes":  null,
+                                   "checkpoints":  {
+                                                       "runs":  3,
+                                                       "min":  0,
+                                                       "median":  0,
+                                                       "max":  0
+                                                   },
+                                   "checkpoint_sync_ms":  {
+                                                              "runs":  3,
+                                                              "min":  0,
+                                                              "median":  0,
+                                                              "max":  0
+                                                          },
+                                   "longest_checkpoint_sync_ms":  {
+                                                                      "runs":  3,
+                                                                      "min":  0,
+                                                                      "median":  0,
+                                                                      "max":  0
+                                                                  },
+                                   "standstill_percent":  {
+                                                              "runs":  3,
+                                                              "min":  0,
+                                                              "median":  0,
+                                                              "max":  0
+                                                          },
+                                   "transaction_ms":  {
+                                                          "runs":  3,
+                                                          "min":  0,
+                                                          "median":  0,
+                                                          "max":  0
+                                                      },
+                                   "longest_transaction_ms":  {
+                                                                  "runs":  3,
+                                                                  "min":  0,
+                                                                  "median":  0,
+                                                                  "max":  0
+                                                              },
+                                   "sync_ms":  {
+                                                   "runs":  3,
+                                                   "min":  151.8,
+                                                   "median":  172.4,
+                                                   "max":  741.6
+                                               },
+                                   "every_hash_matches":  true,
+                                   "system_load_percent":  {
+                                                               "runs":  3,
+                                                               "min":  26.6,
+                                                               "median":  29.5,
+                                                               "max":  31.2
+                                                           }
+                               },
+                    "held-8-records":  {
+                                           "bytes":  268435456,
+                                           "records":  "True",
+                                           "checkpoint_interval_ms":  "10000",
+                                           "mebibytes_per_second":  {
+                                                                        "runs":  3,
+                                                                        "min":  136,
+                                                                        "median":  136.3,
+                                                                        "max":  143.8
+                                                                    },
+                                           "seconds":  {
+                                                           "runs":  3,
+                                                           "min":  1.78,
+                                                           "median":  1.88,
+                                                           "max":  1.88
+                                                       },
+                                           "cpu_seconds_per_gib":  {
+                                                                       "runs":  3,
+                                                                       "min":  1.688,
+                                                                       "median":  1.875,
+                                                                       "max":  1.938
+                                                                   },
+                                           "peak_private_mib":  {
+                                                                    "runs":  3,
+                                                                    "min":  19.59,
+                                                                    "median":  19.64,
+                                                                    "max":  19.68
+                                                                },
+                                           "peak_working_set_mib":  {
+                                                                        "runs":  3,
+                                                                        "min":  29.12,
+                                                                        "median":  29.22,
+                                                                        "max":  29.25
+                                                                    },
+                                           "pool_mib":  16,
+                                           "pool_most_in_use":  {
+                                                                    "runs":  3,
+                                                                    "min":  16,
+                                                                    "median":  16,
+                                                                    "max":  16
+                                                                },
+                                           "threads_most":  10,
+                                           "written_over_fetched":  {
+                                                                        "runs":  3,
+                                                                        "min":  1.00056,
+                                                                        "median":  1.00056,
+                                                                        "max":  1.00056
+                                                                    },
+                                           "database_bytes":  {
+                                                                  "runs":  3,
+                                                                  "min":  40960,
+                                                                  "median":  40960,
+                                                                  "max":  40960
+                                                              },
+                                           "checkpoints":  {
+                                                               "runs":  3,
+                                                               "min":  0,
+                                                               "median":  0,
+                                                               "max":  0
+                                                           },
+                                           "checkpoint_sync_ms":  {
+                                                                      "runs":  3,
+                                                                      "min":  0,
+                                                                      "median":  0,
+                                                                      "max":  0
+                                                                  },
+                                           "longest_checkpoint_sync_ms":  {
+                                                                              "runs":  3,
+                                                                              "min":  0,
+                                                                              "median":  0,
+                                                                              "max":  0
+                                                                          },
+                                           "standstill_percent":  {
+                                                                      "runs":  3,
+                                                                      "min":  0,
+                                                                      "median":  0,
+                                                                      "max":  0
+                                                                  },
+                                           "transaction_ms":  {
+                                                                  "runs":  3,
+                                                                  "min":  0,
+                                                                  "median":  0,
+                                                                  "max":  0
+                                                              },
+                                           "longest_transaction_ms":  {
+                                                                          "runs":  3,
+                                                                          "min":  0,
+                                                                          "median":  0,
+                                                                          "max":  0
+                                                                      },
+                                           "sync_ms":  {
+                                                           "runs":  3,
+                                                           "min":  128.2,
+                                                           "median":  143.4,
+                                                           "max":  284.5
+                                                       },
+                                           "every_hash_matches":  true,
+                                           "system_load_percent":  {
+                                                                       "runs":  3,
+                                                                       "min":  26,
+                                                                       "median":  27.8,
+                                                                       "max":  32.9
+                                                                   }
+                                       },
+                    "three":  {
+                                  "bytes":  1610612736,
+                                  "records":  "True",
+                                  "checkpoint_interval_ms":  "1000",
+                                  "mebibytes_per_second":  {
+                                                               "runs":  2,
+                                                               "min":  381,
+                                                               "median":  393.2,
+                                                               "max":  405.3
+                                                           },
+                                  "seconds":  {
+                                                  "runs":  2,
+                                                  "min":  3.79,
+                                                  "median":  3.91,
+                                                  "max":  4.03
+                                              },
+                                  "cpu_seconds_per_gib":  {
+                                                              "runs":  2,
+                                                              "min":  1.635,
+                                                              "median":  1.682,
+                                                              "max":  1.729
+                                                          },
+                                  "peak_private_mib":  {
+                                                           "runs":  2,
+                                                           "min":  20.26,
+                                                           "median":  20.32,
+                                                           "max":  20.37
+                                                       },
+                                  "peak_working_set_mib":  {
+                                                               "runs":  2,
+                                                               "min":  29.82,
+                                                               "median":  29.89,
+                                                               "max":  29.96
+                                                           },
+                                  "pool_mib":  16,
+                                  "pool_most_in_use":  {
+                                                           "runs":  2,
+                                                           "min":  12,
+                                                           "median":  12,
+                                                           "max":  12
+                                                       },
+                                  "threads_most":  14,
+                                  "written_over_fetched":  {
+                                                               "runs":  2,
+                                                               "min":  1.00012,
+                                                               "median":  1.00012,
+                                                               "max":  1.00012
+                                                           },
+                                  "database_bytes":  {
+                                                         "runs":  2,
+                                                         "min":  40960,
+                                                         "median":  40960,
+                                                         "max":  40960
+                                                     },
+                                  "checkpoints":  {
+                                                      "runs":  2,
+                                                      "min":  3,
+                                                      "median":  3,
+                                                      "max":  3
+                                                  },
+                                  "checkpoint_sync_ms":  {
+                                                             "runs":  2,
+                                                             "min":  1682.8,
+                                                             "median":  2041.7,
+                                                             "max":  2400.5
+                                                         },
+                                  "longest_checkpoint_sync_ms":  {
+                                                                     "runs":  2,
+                                                                     "min":  221.2,
+                                                                     "median":  287.8,
+                                                                     "max":  354.4
+                                                                 },
+                                  "standstill_percent":  {
+                                                             "runs":  2,
+                                                             "min":  44.4,
+                                                             "median":  51.97,
+                                                             "max":  59.55
+                                                         },
+                                  "transaction_ms":  {
+                                                         "runs":  2,
+                                                         "min":  1.4,
+                                                         "median":  1.44,
+                                                         "max":  1.47
+                                                     },
+                                  "longest_transaction_ms":  {
+                                                                 "runs":  2,
+                                                                 "min":  0.52,
+                                                                 "median":  0.53,
+                                                                 "max":  0.55
+                                                             },
+                                  "sync_ms":  {
+                                                  "runs":  2,
+                                                  "min":  1919.3,
+                                                  "median":  2278.6,
+                                                  "max":  2637.8
+                                              },
+                                  "every_hash_matches":  true,
+                                  "system_load_percent":  {
+                                                              "runs":  2,
+                                                              "min":  31.9,
+                                                              "median":  34.4,
+                                                              "max":  36.9
+                                                          }
+                              }
                 }
 }

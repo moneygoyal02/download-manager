@@ -1,0 +1,57 @@
+    Finished `release` profile [optimized] target(s) in 0.48s
+    Finished `release` profile [optimized] target(s) in 0.35s
+ok    a download completes with exit code 0  (exit code 0)
+ok    the file has the SHA-256 of what the server generated
+ok    the final object names the outcome, the size and the integrity level
+ok    the harness reached out to the test server and to nothing else  (127.0.0.1:49163)
+ok    the folder holds the finished file and nothing else
+ok    a small file comes over one connection, in the Balanced mode unless another is named  (most at once: 1, mode: balanced)
+ok    --mode economy reaches the engine: its buffers are sixteen of 256 KiB  (mode: economy, block: 262144)
+ok    a matching checksum completes as hash_verified
+ok    redirects are followed
+ok    a checksum that does not match exits with 4  (exit code 4)
+ok    the file that failed its checksum is kept as a partial file, not under its name
+ok    a missing file exits with 1  (exit code 1)
+ok    a failed download leaves nothing behind
+ok    eleven redirects exit with 1 (redirect_limit)
+ok    a reset with no retries allowed exits with 1 (net_reset)
+ok    a file larger than --max-bytes exits with 1 (size_limit)
+ok    a destination that does not exist exits with 1 (path_invalid)
+ok    a request for credentials exits with 3  (exit code 3)
+ok    an existing file exits with 3 and is left as it was
+ok    with --on-conflict skip the same case exits with 0 and downloads nothing
+ok    with --on-conflict rename the file gets a numbered name
+ok    a wrong command line exits with 2 and prints the usage: no command  (exit code 2)
+ok    a wrong command line exits with 2 and prints the usage: no --dir  (exit code 2)
+ok    a wrong command line exits with 2 and prints the usage: an unknown option  (exit code 2)
+ok    a wrong command line exits with 2 and prints the usage: --trust-root in a plain build  (exit code 2)
+ok    a wrong command line exits with 2 and prints the usage: a mode that does not exist  (exit code 2)
+ok    a wrong command line exits with 2 and prints the usage: a ceiling of no connections  (exit code 2)
+ok    a wrong command line exits with 2 and prints the usage: --connections in a plain build  (exit code 2)
+ok    a wrong command line exits with 2 and prints the usage: --threads in a plain build  (exit code 2)
+ok    --help prints the usage and exits with 0
+ok    --version names the program and no measurement build  (dlm-engine 0.1.0)
+ok    inspect reports the name and the size, and exits with 0
+ok    inspect of a missing file exits with 1
+ok    the server received nothing but GET and HEAD requests without a body  (requests: 47, connections: 15)
+ok    both downloads complete with the SHA-256 of what the server generated  (exit codes 0 and 0)
+ok    left to itself, a download that lasts adds a connection, within the eight of its mode  (most at once: 2, opened in all: 2)
+ok    with --max-connections 1 the same file comes over one connection  (most at once: 1, opened in all: 1)
+ok    the download with more connections is the faster one  (13.4 s against 20 s)
+ok    the server counted the connections the two downloads say they opened, and never more at once  (connections: 3, most at once: 3)
+ok    told to pause, a download with a data folder exits with 5 and says that it is paused  (exit code 5, 6165622 bytes)
+ok    the first thing such a download says is its number on record
+ok    list shows the download as paused, with what it held when it was paused  (state: paused, bytes: 6165622)
+ok    the next run takes the download up with exactly what was on record at the pause  (held: 6165622)
+ok    a run that is ended by force leaves the log of the database beside it
+ok    after a kill the next run says that the database was not closed, and that it is in order  (the run before did not close the database: it was checked, and it is in order | at work when the run before ended without warning, and queued again: download 1)
+ok    it takes the download up with more than was held at the pause, and not from the start  (held: 11450441)
+ok    the download completes with exit code 0 and the SHA-256 of what the server generated  (exit code 0)
+ok    the server sent every byte of the file, to one connection at a time, and little of it twice  (missing: 0, sent twice: 922746, most at once: 1)
+ok    a download of 256 MiB with a checkpoint every 250 ms completes  (exit code 0, 4 s)
+ok    it makes the database no more than 64 KiB larger  (40960 bytes before, 40960 after)
+ok    the server of the large file sent every byte once
+ok    both downloads are on record as completed, and neither names a partial file
+ok    the data folder holds the database and the lock, and nothing else  (dlm.sqlite3, engine.lock)
+ok    the destination holds the two files, and nothing else  (large.bin, recorded.bin)
+harness test: passed (54 checks)
