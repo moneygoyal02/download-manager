@@ -25,7 +25,8 @@ use test_support::{Content, FileResource, TempDir, TestServer, hex, scratch_dir,
 
 pub const KIB: u64 = 1024;
 pub const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
-pub const SECOND_LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+/// A second host on this machine: `::1`, which every system has without being set up.
+pub use test_support::SECOND_LOOPBACK;
 /// The length of every request span in the tests, unless a test changes it.
 pub const SPAN: u64 = 64 * KIB;
 

@@ -615,7 +615,9 @@ impl Options {
         }
     }
 
-    /// Listens on another loopback address, for example `127.0.0.2` or `::1`.
+    /// Listens on another loopback address: `::1`, which every system has
+    /// ([`SECOND_LOOPBACK`](crate::SECOND_LOOPBACK)), or one such as `127.0.0.2` where the
+    /// system answers on it, which macOS does not.
     #[must_use]
     pub fn at(mut self, address: IpAddr) -> Self {
         self.interface = address;
@@ -897,8 +899,8 @@ impl TestServer {
         Self::launch(Options::new(), Box::new(handler))
     }
 
-    /// The same on another loopback address, for example `127.0.0.2` or `::1`: a second host for
-    /// tests of rules that tell hosts apart.
+    /// The same on another loopback address, as a rule [`SECOND_LOOPBACK`](crate::SECOND_LOOPBACK):
+    /// a second host for tests of rules that tell hosts apart.
     ///
     /// # Panics
     ///
@@ -2086,9 +2088,12 @@ mod tests {
 
     #[test]
     fn a_second_server_can_live_on_another_loopback_address() {
-        let second: IpAddr = "127.0.0.2".parse().unwrap();
+        // The one that every system has without being set up.
+        let second = crate::SECOND_LOOPBACK;
+        assert!(second.is_loopback() && second != LOOPBACK);
         let server = TestServer::start_at(second, |_| Reply::empty(204));
         assert_eq!(server.address().ip(), second);
+        assert_eq!(server.url("/a"), format!("http://[::1]:{}/a", server.port()));
         let mut client = RawClient::connect(server.address()).unwrap();
         client.send(&get("/", "")).unwrap();
         assert!(client.read_head().unwrap().starts_with("HTTP/1.1 204 "));

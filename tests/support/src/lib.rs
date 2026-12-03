@@ -17,6 +17,7 @@ pub mod server;
 pub mod sockets;
 pub mod tls;
 
+use std::net::{IpAddr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 
 pub use catchall::{Capture, CatchAll};
@@ -29,6 +30,12 @@ pub use server::{
 pub use sockets::unused_port;
 pub use tempfile::TempDir;
 pub use tls::{Leaf, ServerIdentity, ServerTls, TestAuthority, TlsVersions};
+
+/// A second address on the loopback interface, for a test that needs a second host on this
+/// machine: `::1`. It is there on every system without being set up. A second address of IPv4,
+/// such as `127.0.0.2`, answers on Windows and on Linux and not on macOS, which gives its loopback
+/// interface `127.0.0.1` and no other.
+pub const SECOND_LOOPBACK: IpAddr = IpAddr::V6(Ipv6Addr::LOCALHOST);
 
 /// The marker cargo writes into the root of its build output folder.
 const BUILD_FOLDER_MARKER: &str = "CACHEDIR.TAG";
