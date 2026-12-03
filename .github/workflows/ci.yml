@@ -60,6 +60,14 @@ jobs:
           # The harness has one optional feature, for measurements. Its code is checked too.
           cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
           cargo test --package dlm-engine --features measurement
+      # In the run above every engine of the tests keeps records, and a witness compares them with
+      # the files. Here the same tests run with engines that keep none, as the harness is without
+      # a data folder (docs/phase-4c-plan.md, section 5, step 5).
+      - name: Engine tests without records
+        shell: pwsh
+        run: |
+          $env:DLM_TESTS_WITHOUT_RECORDS = "1"
+          cargo test --package download-engine --test engine
       - name: Project rules
         shell: pwsh
         run: |
@@ -118,6 +126,9 @@ jobs:
           # The harness has one optional feature, for measurements. Its code is checked too.
           cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
           cargo test --package dlm-engine --features measurement
+      # The same tests of the engine with engines that keep no records (see the Windows job).
+      - name: Engine tests without records
+        run: DLM_TESTS_WITHOUT_RECORDS=1 cargo test --package download-engine --test engine
       # The audits fail here until a baseline has been recorded on this system and reviewed.
       - name: Project rules
         run: |
@@ -169,6 +180,9 @@ jobs:
           # The harness has one optional feature, for measurements. Its code is checked too.
           cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
           cargo test --package dlm-engine --features measurement
+      # The same tests of the engine with engines that keep no records (see the Windows job).
+      - name: Engine tests without records
+        run: DLM_TESTS_WITHOUT_RECORDS=1 cargo test --package download-engine --test engine
       # The audits fail here until a baseline has been recorded on this system and reviewed.
       - name: Project rules
         run: |

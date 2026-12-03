@@ -136,6 +136,8 @@ struct Shared {
     slow_beyond_the_end: AtomicBool,
     /// The volume said that it cannot put a file on the disk on request.
     cannot_sync: AtomicBool,
+    /// How often the file has been changed: a write, a fresh start, a cut. It only grows.
+    changes: AtomicU64,
 }
 
 impl Shared {
@@ -266,6 +268,13 @@ impl Writer {
     /// said that it cannot (docs/download-engine.md, section 8.5).
     pub fn volume_syncs(&self) -> bool {
         !self.shared.cannot_sync.load(Ordering::Acquire)
+    }
+
+    /// How often the file has been changed since the writer began: by a write, a fresh start or
+    /// a cut. The number only grows, so two readings that are equal say that nothing happened to
+    /// the file between them, and that a checkpoint would have nothing new to tell.
+    pub fn changes(&self) -> u64 {
+        self.shared.changes.load(Ordering::Acquire)
     }
 
     /// Starts the download over: the destination is emptied, and from now on only writes of
@@ -499,6 +508,7 @@ fn run(
                         match sink.write_at(offset, block.filled()) {
                             Ok(()) => {
                                 shared.written.fetch_add(length, Ordering::AcqRel);
+                                shared.changes.fetch_add(1, Ordering::AcqRel);
                                 written.add(offset, end);
                                 if let (Some(limit), Some(started)) = (timed, started)
                                     && started.elapsed() > limit
@@ -541,6 +551,7 @@ fn run(
             Command::Restart { generation, done } => {
                 current_generation = generation;
                 shared.written.store(0, Ordering::Release);
+                shared.changes.fetch_add(1, Ordering::AcqRel);
                 written = Written::default();
                 // A file that starts over is written in order again until it is allocated anew.
                 slow_after = None;
@@ -567,6 +578,7 @@ fn run(
                     current_generation = generation;
                     written.cut_to(length);
                     shared.written.store(written.bytes(), Ordering::Release);
+                    shared.changes.fetch_add(1, Ordering::AcqRel);
                     slow_after = None;
                     shared.slow_beyond_the_end.store(false, Ordering::Release);
                 } else {
@@ -1054,6 +1066,42 @@ mod tests {
         let durable = writer.checkpoint().await.unwrap();
         assert_eq!((durable.generation, durable.bytes), (1, 0));
         assert!(durable.parts.is_empty());
+        writer.finish().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_writer_counts_what_changes_the_file_and_nothing_else() {
+        let pool = BufferPool::new(8, 4).register();
+        let writer = Writer::start(Box::new(MemorySink::new()), 4);
+        assert_eq!(writer.changes(), 0);
+
+        // Asking changes nothing: a checkpoint, a sync, the facts, the parts.
+        writer.checkpoint().await.unwrap();
+        writer.sync().await.unwrap();
+        writer.facts().await.unwrap();
+        writer.covered().await.unwrap();
+        assert_eq!(writer.changes(), 0);
+
+        // A write does, once it has reached the file.
+        writer
+            .write(0, 0, block_of(&pool, b"12345678").await)
+            .await
+            .unwrap();
+        writer.sync().await.unwrap();
+        assert_eq!(writer.changes(), 1);
+        // A write of another generation is thrown away and counts for nothing.
+        writer
+            .write(7, 8, block_of(&pool, b"discard!").await)
+            .await
+            .unwrap();
+        writer.sync().await.unwrap();
+        assert_eq!(writer.changes(), 1);
+
+        // A cut and a fresh start do, also where the count of bytes ends as it began.
+        writer.cut_to(1, 8).await.unwrap();
+        assert_eq!((writer.changes(), writer.written()), (2, 8));
+        writer.restart(2).await.unwrap();
+        assert_eq!((writer.changes(), writer.written()), (3, 0));
         writer.finish().await.unwrap();
     }
 

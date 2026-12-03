@@ -530,6 +530,32 @@ pub mod testing {
     #[derive(Debug, Clone, Default)]
     pub struct Power {
         state: Arc<Mutex<PowerState>>,
+        watchers: Watchers,
+    }
+
+    /// What was done to a file under [`Power`].
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum FileChange {
+        Written,
+        Synced,
+        /// The file was emptied.
+        Emptied,
+        /// The file was cut back to a shorter length.
+        CutBack,
+        /// The file was given a length.
+        Lengthened,
+    }
+
+    type Watcher = Arc<dyn Fn(FileChange) + Send + Sync>;
+
+    /// Those who are told of every change to the file.
+    #[derive(Clone, Default)]
+    struct Watchers(Arc<Mutex<Vec<Watcher>>>);
+
+    impl std::fmt::Debug for Watchers {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("Watchers(..)")
+        }
     }
 
     impl Power {
@@ -539,6 +565,30 @@ pub mod testing {
 
         fn state(&self) -> MutexGuard<'_, PowerState> {
             self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        }
+
+        /// From now on `watcher` is told of every change to the file, right after it was made
+        /// and on the thread that made it. It may ask this model what the file holds; a test
+        /// uses it to compare the file with its record at every step.
+        pub fn watch(&self, watcher: impl Fn(FileChange) + Send + Sync + 'static) {
+            self.watchers
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(Arc::new(watcher));
+        }
+
+        fn tell(&self, change: FileChange) {
+            // Told without the list being held, so that a watcher may add another.
+            let watchers: Vec<Watcher> = self
+                .watchers
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            for watcher in watchers {
+                watcher(change);
+            }
         }
 
         /// Wraps `inner`: what goes through the result is watched by this model.
@@ -571,6 +621,15 @@ pub mod testing {
         /// The parts that were written since the last sync, joined.
         pub fn unsynced(&self) -> Vec<(u64, u64)> {
             joined(self.state().unsynced.clone())
+        }
+
+        /// Everything that was written and is in the file, synced or not: in order, and joined
+        /// where the parts touch.
+        pub fn written(&self) -> Vec<(u64, u64)> {
+            let state = self.state();
+            let mut all = state.synced.clone();
+            all.extend(state.unsynced.iter().copied());
+            joined(all)
         }
 
         /// How long the file was at the last sync.
@@ -735,35 +794,44 @@ pub mod testing {
             self.refuse_if_cut()?;
             self.inner.write_at(offset, data)?;
             let end = offset + data.len() as u64;
-            let mut state = self.power.state();
-            state.unsynced.push((offset, end));
-            state.length = state.length.max(end);
+            {
+                let mut state = self.power.state();
+                state.unsynced.push((offset, end));
+                state.length = state.length.max(end);
+            }
+            self.power.tell(FileChange::Written);
             Ok(())
         }
 
         fn sync(&mut self) -> io::Result<()> {
             self.refuse_if_cut()?;
             self.inner.sync()?;
-            let mut state = self.power.state();
-            let mut all = std::mem::take(&mut state.synced);
-            all.append(&mut state.unsynced);
-            state.synced = joined(all);
-            state.synced_length = state.length;
-            state.shrunk_from = None;
+            {
+                let mut state = self.power.state();
+                let mut all = std::mem::take(&mut state.synced);
+                all.append(&mut state.unsynced);
+                state.synced = joined(all);
+                state.synced_length = state.length;
+                state.shrunk_from = None;
+            }
+            self.power.tell(FileChange::Synced);
             Ok(())
         }
 
         fn truncate(&mut self) -> io::Result<()> {
             self.refuse_if_cut()?;
             self.inner.truncate()?;
-            let mut state = self.power.state();
-            // Whether the file is empty or as it was is not known until the next sync, so
-            // nothing of it is on the disk for sure.
-            let before = state.length.max(state.shrunk_from.unwrap_or(0));
-            state.shrunk_from = (before > 0).then_some(before);
-            state.synced.clear();
-            state.unsynced.clear();
-            state.length = 0;
+            {
+                let mut state = self.power.state();
+                // Whether the file is empty or as it was is not known until the next sync, so
+                // nothing of it is on the disk for sure.
+                let before = state.length.max(state.shrunk_from.unwrap_or(0));
+                state.shrunk_from = (before > 0).then_some(before);
+                state.synced.clear();
+                state.unsynced.clear();
+                state.length = 0;
+            }
+            self.power.tell(FileChange::Emptied);
             Ok(())
         }
 
@@ -774,22 +842,28 @@ pub mod testing {
         fn allocate(&mut self, length: u64) -> io::Result<()> {
             self.refuse_if_cut()?;
             self.inner.allocate(length)?;
-            let mut state = self.power.state();
-            state.length = state.length.max(length);
+            {
+                let mut state = self.power.state();
+                state.length = state.length.max(length);
+            }
+            self.power.tell(FileChange::Lengthened);
             Ok(())
         }
 
         fn cut_to(&mut self, length: u64) -> io::Result<()> {
             self.refuse_if_cut()?;
             self.inner.cut_to(length)?;
-            let mut state = self.power.state();
-            if length < state.length {
-                let before = state.length.max(state.shrunk_from.unwrap_or(0));
-                state.shrunk_from = Some(before);
-                state.synced = below(&state.synced, length);
-                state.unsynced = below(&state.unsynced, length);
-                state.length = length;
+            {
+                let mut state = self.power.state();
+                if length < state.length {
+                    let before = state.length.max(state.shrunk_from.unwrap_or(0));
+                    state.shrunk_from = Some(before);
+                    state.synced = below(&state.synced, length);
+                    state.unsynced = below(&state.unsynced, length);
+                    state.length = length;
+                }
             }
+            self.power.tell(FileChange::CutBack);
             Ok(())
         }
     }
@@ -812,7 +886,9 @@ pub mod testing {
 mod tests {
     use std::io;
 
-    use super::testing::{Aftermath, Loss, MemorySink, Power};
+    use std::sync::{Arc, Mutex};
+
+    use super::testing::{Aftermath, FileChange, Loss, MemorySink, Power};
     use super::{FileSink, PartialFile};
 
     /// A sink in memory under the model, and a clone of the sink to see what is left in it.
@@ -1065,6 +1141,7 @@ mod tests {
         assert!(power.aftermath().is_none());
         assert_eq!(power.synced(), [(0, 12_000)]);
         assert_eq!(power.unsynced(), []);
+        assert_eq!(power.written(), [(0, 12_000)]);
         assert_eq!(power.synced_length(), 12_000);
 
         // The next run writes on, through a new sink under the same model.
@@ -1076,6 +1153,39 @@ mod tests {
         // Without a cut the sink leaves the file alone.
         assert!(power.aftermath().is_none());
         assert_eq!(memory.content(), bytes_at(0, 13_000));
+    }
+
+    #[test]
+    fn someone_who_watches_is_told_of_every_change_and_sees_the_file_as_it_is_then() {
+        /// What the watcher was told, and what was on the disk for sure at that moment.
+        type Seen = Vec<(FileChange, Vec<(u64, u64)>)>;
+
+        let (power, _memory, mut sink) = powered();
+        let seen: Arc<Mutex<Seen>> = Arc::default();
+        power.watch({
+            let (power, seen) = (power.clone(), Arc::clone(&seen));
+            move |change| seen.lock().unwrap().push((change, power.synced()))
+        });
+
+        write(sink.as_mut(), 0, 5_000);
+        sink.sync().expect("the sync is taken");
+        sink.allocate(20_000).expect("the length is given");
+        sink.cut_to(3_000).expect("the cut is taken");
+        sink.truncate().expect("the file is emptied");
+        // A call that fails is no change.
+        power.cut(Loss::Everything);
+        assert!(sink.sync().is_err());
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                (FileChange::Written, vec![]),
+                (FileChange::Synced, vec![(0, 5_000)]),
+                (FileChange::Lengthened, vec![(0, 5_000)]),
+                (FileChange::CutBack, vec![(0, 3_000)]),
+                (FileChange::Emptied, vec![]),
+            ]
+        );
     }
 
     #[test]

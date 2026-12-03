@@ -60,6 +60,10 @@ pub struct EngineConfig {
     pub flush_after: Duration,
     /// Progress is published at most this often.
     pub progress_interval: Duration,
+    /// How often an engine that keeps records puts the files of its downloads on the disk and
+    /// records how far they have come (docs/download-engine.md, section 9). An engine without
+    /// records has no use for it.
+    pub checkpoint_interval: Duration,
     pub backoff: Backoff,
     /// After this many automatic retries the download fails with its last error. `None` for no
     /// limit.
@@ -106,6 +110,7 @@ impl EngineConfig {
             write_queue: 16,
             flush_after: Duration::from_secs(1),
             progress_interval: settings.progress_interval,
+            checkpoint_interval: settings.checkpoint_interval,
             backoff: Backoff::default(),
             max_attempts: Some(30),
             max_restarts: 3,
@@ -166,9 +171,25 @@ pub mod testing {
     use segment_manager::FileSink;
 
     use crate::clock::{Clock, Sleeping};
+    use crate::records::DownloadId;
+    pub use crate::records::memory::{MemoryRecords, Write};
+    pub use crate::witness::Witness;
 
     /// Wraps the partial file of a download: in a test, in something that is slow or that fails.
     pub type SinkWrapper = Arc<dyn Fn(Box<dyn FileSink>) -> Box<dyn FileSink> + Send + Sync>;
+
+    /// Whose partial file is being opened, and whether it was there before.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct Opening {
+        /// The download, if the engine keeps a record of it.
+        pub id: Option<DownloadId>,
+        /// The file was there already: a download is taken up again.
+        pub again: bool,
+    }
+
+    /// Wraps the partial file of a download and is told whose it is: for a test that follows the
+    /// file of each download apart.
+    pub type OwnedSinkWrapper = Arc<dyn Fn(Opening, Box<dyn FileSink>) -> Box<dyn FileSink> + Send + Sync>;
 
     /// Sorts addresses into classes: in a test, says which loopback address plays a public host.
     pub type Classifier = Arc<dyn Fn(IpAddr) -> AddressClass + Send + Sync>;
@@ -205,6 +226,9 @@ pub mod testing {
         pub classifier: Option<Classifier>,
         /// Wraps the partial file. What the wrapper lets through still reaches the file.
         pub sink: Option<SinkWrapper>,
+        /// Wraps the partial file once more, around what `sink` made of it, and is told whose
+        /// file it is.
+        pub sink_of: Option<OwnedSinkWrapper>,
         /// Every decision of the controller is told as a note of the download: what it was
         /// given and what it said, as `controller {...}` with the numbers in JSON. A product
         /// build tells only the changes; a measurement wants to say why nothing changed.
@@ -325,5 +349,17 @@ mod tests {
             // The controller and the map agree on what is worth a connection.
             assert_eq!(config.tuning.smallest_segment, config.smallest_segment, "{mode}");
         }
+    }
+
+    #[test]
+    fn each_mode_brings_its_checkpoint_interval() {
+        assert_eq!(
+            Mode::ALL.map(|mode| EngineConfig::for_mode(mode).checkpoint_interval),
+            [30, 10, 10].map(Duration::from_secs)
+        );
+        assert_eq!(
+            EngineConfig::default().checkpoint_interval,
+            Duration::from_secs(10)
+        );
     }
 }

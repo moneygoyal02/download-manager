@@ -5,15 +5,17 @@
 //! [`Download`], through which the caller follows it and can stop it. [`Engine::inspect`] is the
 //! advisory preflight.
 //!
-//! A download is one file over one connection or over several, in one run of the program: nothing
-//! is stored between runs, and a download that stops cannot be taken up again. Stored state and
-//! resume arrive with Phase 4C.
+//! An engine that is given a place for its records ([`Engine::with_records`]) writes down what
+//! each download was asked to do, what the server showed of the file, which parts of the file are
+//! on the disk for sure, and where the download stands ([`records`]). An engine without one stores
+//! nothing between runs, and a download of it that stops cannot be taken up again.
 //!
 //! This crate opens no socket and writes no byte of a file itself. Requests go through
 //! `network-manager`, the only crate that can open a connection; file content goes through
 //! `segment-manager`.
 
 mod board;
+mod checkpoints;
 mod clock;
 mod config;
 mod coordinator;
@@ -24,8 +26,13 @@ mod placement;
 mod pump;
 mod ranged;
 mod rate;
+pub mod records;
 mod retry;
 mod types;
+#[cfg(feature = "testing")]
+mod witness;
+
+use std::sync::{Arc, OnceLock};
 
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -43,15 +50,17 @@ pub use network_manager::{
 };
 pub use placement::PARTIAL_EXTENSION;
 pub use platform_services::OriginMark;
+pub use records::{DownloadId, Records};
 pub use resource_manager::{Mode, ModeSettings, Tuning, UnknownMode};
 pub use retry::Backoff;
 use segment_manager::BufferPool;
-pub use segment_manager::{PoolStatistics, Sha256Digest, SpanLimits};
+pub use segment_manager::{PoolStatistics, Sha256Digest, SpanLimits, StoredPart};
 pub use types::{
     Completed, DownloadRequest, Event, Failure, Finished, OneConnection, Outcome, Progress, Report,
     TransferMode,
 };
 
+use checkpoints::Checkpoints;
 use coordinator::{Coordinator, Membership, SlowFolders};
 
 /// The download engine: settings, surroundings, and the way to start a download.
@@ -67,9 +76,13 @@ pub struct Engine {
     pool: BufferPool,
     /// Folders in which files are written in order for the rest of the session.
     slow_folders: SlowFolders,
+    /// The records of this engine and the timer that brings them up to date, if it keeps any.
+    checkpoints: Option<Arc<Checkpoints>>,
 }
 
 impl Engine {
+    /// An engine that keeps no records: its downloads leave nothing behind but their files, and
+    /// one that stops cannot be taken up again.
     pub fn new(config: EngineConfig, environment: Environment) -> Self {
         let connections = ConnectionManager::new(config.ceilings);
         let pool = BufferPool::new(config.block_size.max(1), config.pool_blocks.max(1));
@@ -79,6 +92,20 @@ impl Engine {
             connections,
             pool,
             slow_folders: SlowFolders::default(),
+            checkpoints: None,
+        }
+    }
+
+    /// An engine that keeps a record of every download in `records`
+    /// (docs/download-engine.md, section 9): written before a download touches its file where
+    /// the record then says less, and after the file is on the disk where it then says more.
+    /// While a download is at work, its record is brought up to date every
+    /// [`EngineConfig::checkpoint_interval`].
+    pub fn with_records(config: EngineConfig, environment: Environment, records: Arc<dyn Records>) -> Self {
+        let checkpoints = Checkpoints::new(records, config.checkpoint_interval);
+        Self {
+            checkpoints: Some(checkpoints),
+            ..Self::new(config, environment)
         }
     }
 
@@ -110,6 +137,7 @@ impl Engine {
         // for each until it lets go of the handle.
         let (event_sender, events) = mpsc::unbounded_channel();
         let (stop, stop_receiver) = watch::channel(false);
+        let id = Arc::new(OnceLock::new());
         let coordinator = Coordinator::new(
             self.config.clone(),
             self.environment.clone(),
@@ -120,6 +148,8 @@ impl Engine {
                 // From here on two blocks of the pool are kept for this download.
                 buffers: self.pool.register(),
                 slow_folders: self.slow_folders.clone(),
+                checkpoints: self.checkpoints.clone(),
+                id: Arc::clone(&id),
             },
             progress_sender,
             event_sender,
@@ -130,6 +160,7 @@ impl Engine {
             events,
             stop,
             task: tokio::spawn(coordinator.run()),
+            id,
         }
     }
 
@@ -156,9 +187,18 @@ pub struct Download {
     events: mpsc::UnboundedReceiver<Event>,
     stop: watch::Sender<bool>,
     task: JoinHandle<Finished>,
+    id: Arc<OnceLock<DownloadId>>,
 }
 
 impl Download {
+    /// The number the download is on record under. `None` in an engine that keeps no records,
+    /// and until the download is on record: it is once what it was asked to do has been found
+    /// well formed, which is before its first request. A download whose address or destination
+    /// cannot be used is never on record.
+    pub fn id(&self) -> Option<DownloadId> {
+        self.id.get().copied()
+    }
+
     /// The numbers of the download at this moment.
     pub fn progress(&self) -> Progress {
         *self.progress.borrow()

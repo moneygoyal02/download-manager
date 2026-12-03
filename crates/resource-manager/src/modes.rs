@@ -49,6 +49,9 @@ pub struct ModeSettings {
     pub block_bytes: usize,
     /// Progress is published at most this often.
     pub progress_interval: Duration,
+    /// How often the engine puts the files of its downloads on the disk and records how far they
+    /// have come. What a stop without warning costs is what arrives in one such interval.
+    pub checkpoint_interval: Duration,
     /// The share of one logical processor the engine's process may use before the controller stops
     /// adding connections. The design names this ceiling without a number; these are the initial
     /// values of Phase 4B, chosen from the cost measured in Phase 4A (about one second of
@@ -66,7 +69,7 @@ impl ModeSettings {
 impl Mode {
     pub const ALL: [Self; 3] = [Self::Economy, Self::Balanced, Self::Performance];
 
-    /// The table of section 16, as far as Phase 4B enforces it.
+    /// The table of section 16, as far as Phases 4B and 4C enforce it.
     pub const fn settings(self) -> ModeSettings {
         match self {
             Self::Economy => ModeSettings {
@@ -80,6 +83,7 @@ impl Mode {
                 pool_bytes: 4 * MIB,
                 block_bytes: 256 * KIB,
                 progress_interval: Duration::from_millis(500),
+                checkpoint_interval: Duration::from_secs(30),
                 processor_ceiling: 0.25,
             },
             Self::Balanced => ModeSettings {
@@ -93,6 +97,7 @@ impl Mode {
                 pool_bytes: 16 * MIB,
                 block_bytes: MIB,
                 progress_interval: Duration::from_millis(250),
+                checkpoint_interval: Duration::from_secs(10),
                 processor_ceiling: 0.50,
             },
             Self::Performance => ModeSettings {
@@ -106,6 +111,7 @@ impl Mode {
                 pool_bytes: 48 * MIB,
                 block_bytes: MIB,
                 progress_interval: Duration::from_millis(250),
+                checkpoint_interval: Duration::from_secs(10),
                 processor_ceiling: 1.00,
             },
         }
@@ -221,6 +227,14 @@ mod tests {
                 performance.active_downloads
             ],
             [1, 3, 5]
+        );
+    }
+
+    #[test]
+    fn a_checkpoint_every_ten_seconds_and_every_thirty_in_economy() {
+        assert_eq!(
+            Mode::ALL.map(|mode| mode.settings().checkpoint_interval),
+            [30, 10, 10].map(Duration::from_secs)
         );
     }
 

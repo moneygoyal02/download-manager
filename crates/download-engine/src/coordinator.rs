@@ -15,8 +15,8 @@
 //! responses and hands blocks to the writer of `segment-manager`.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ipc_protocol::{AttentionKind, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, RangeSupport};
 use network_manager::headers::{ContentCoding, ContentRange, Validators};
@@ -34,12 +34,14 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 use crate::board::Board;
+use crate::checkpoints::{Checkpoints, Recorder, parts_field};
 use crate::config::{EngineConfig, Environment};
-use crate::files::{Destination, checked_destination, claim, discard, file_halt, move_into_place};
-use crate::naming::{NameSources, choose_file_name, hides_an_executable};
+use crate::files::{Destination, checked_destination, claim_announced, discard, file_halt, move_into_place};
+use crate::naming::{NameSources, choose_file_name, hides_an_executable, sanitise};
 use crate::placement::Placement;
 use crate::pump::{BodyEnd, Pump};
 use crate::ranged::{FIRST_WORKER, First, Parts, Transfer, WorkerEnd};
+use crate::records::{Change, DownloadId, Durability, Field, NewRecord, TEXT_LIMITS, fitting, shortened};
 use crate::types::{
     Completed, DownloadRequest, Event, Failure, Finished, OneConnection, Outcome, Progress, Report,
     TransferMode,
@@ -280,12 +282,62 @@ impl SlowFolders {
 }
 
 /// What a download has of the things its engine has once: its place among the downloads that
-/// share the engine's connections, its share of the engine's buffers, and the engine's list of
-/// folders that are written in order. The first two end with the download.
+/// share the engine's connections, its share of the engine's buffers, the engine's list of
+/// folders that are written in order, and the engine's records, if it keeps any. The first two
+/// end with the download.
 pub(crate) struct Membership {
     pub(crate) connections: DownloadSlot,
     pub(crate) buffers: PoolShare,
     pub(crate) slow_folders: SlowFolders,
+    /// The records of the engine and the timer that brings them up to date.
+    pub(crate) checkpoints: Option<Arc<Checkpoints>>,
+    /// Where the download's id is put when it has been recorded, for whoever holds the download.
+    pub(crate) id: Arc<OnceLock<DownloadId>>,
+}
+
+/// A path as the text a record holds.
+///
+/// # Errors
+///
+/// `path_invalid` for a path that is not Unicode text: a record of it would name another path.
+fn recorded_path(path: &Path) -> Result<String, Failure> {
+    path.to_str().map(str::to_owned).ok_or_else(|| {
+        Failure::new(
+            ErrorCode::PathInvalid,
+            "the path is not Unicode text and cannot be put on record",
+        )
+    })
+}
+
+/// A moment as seconds since 1970, as a record holds it.
+fn unix_seconds(moment: SystemTime) -> i64 {
+    moment
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// What a record holds of the validators of a file: the texts that fit their limits, and how
+/// firmly the file can be recognised by them. A value that does not fit is not recorded, and the
+/// file counts as one that cannot be recognised by it.
+fn recorded_validators(validators: &Validators) -> (Field, IdentityStrength) {
+    let kept = Validators {
+        entity_tag: validators
+            .entity_tag
+            .clone()
+            .filter(|tag| tag.as_str().len() <= TEXT_LIMITS.entity_tag),
+        last_modified: validators
+            .last_modified
+            .clone()
+            .filter(|date| date.as_str().len() <= TEXT_LIMITS.last_modified),
+    };
+    let identity = kept.strength();
+    (
+        Field::Validators {
+            entity_tag: kept.entity_tag.map(|tag| tag.as_str().to_owned()),
+            last_modified: kept.last_modified.map(|date| date.as_str().to_owned()),
+        },
+        identity,
+    )
 }
 
 /// The coordinator of one download.
@@ -330,6 +382,17 @@ pub(crate) struct Coordinator {
     allocated: bool,
     /// Why this download stays on one connection, if something decided that.
     one_connection: Option<OneConnection>,
+
+    /// The records of the engine, if it keeps any.
+    checkpoints: Option<Arc<Checkpoints>>,
+    /// This download's hand on its record, from the moment it is on record.
+    recorder: Option<Recorder>,
+    /// Told the id of the download when it is on record.
+    id: Arc<OnceLock<DownloadId>>,
+    /// The validators of the file as the first answer of this generation gave them.
+    validators: Validators,
+    /// The user has been told that the volume cannot put the file on the disk on request.
+    unsynced_noted: bool,
 }
 
 /// Why a ranged transfer came to nothing for a connection that was the last one.
@@ -428,6 +491,11 @@ impl Coordinator {
             final_url: None,
             allocated: false,
             one_connection: None,
+            checkpoints: membership.checkpoints,
+            recorder: None,
+            id: membership.id,
+            validators: Validators::default(),
+            unsynced_noted: false,
         }
     }
 
@@ -436,11 +504,45 @@ impl Coordinator {
         match self.prepare().await {
             Ok(net) => {
                 let net = Arc::new(net);
-                let halt = self.transfer(&net).await;
+                let halt = match self.begin_work().await {
+                    Ok(()) => self.transfer(&net).await,
+                    Err(halt) => halt,
+                };
                 self.conclude(halt, Some(&net)).await
             }
             Err(halt) => self.conclude(halt, None).await,
         }
+    }
+
+    /// Writes to the record of this download and waits for it. Nothing, in an engine that keeps
+    /// no records.
+    ///
+    /// # Errors
+    ///
+    /// If the record cannot be written. What the write announced is then not done.
+    async fn record(&self, change: Change, durability: Durability) -> Result<(), Halt> {
+        match &self.recorder {
+            Some(recorder) => recorder.write(change, durability).await.map_err(Halt::Failed),
+            None => Ok(()),
+        }
+    }
+
+    /// The record says that the download is at work, and that it has not stopped in order,
+    /// before the download touches anything: whatever the record said of its partial file as a
+    /// file that was closed in order is no longer true from here on.
+    async fn begin_work(&mut self) -> Result<(), Halt> {
+        self.record(
+            Change::new()
+                .with(Field::State(DownloadState::Connecting))
+                .with(Field::CleanStop {
+                    clean: false,
+                    fingerprint: None,
+                })
+                .with(Field::Error(None))
+                .with(Field::Attention(None)),
+            Durability::Full,
+        )
+        .await
     }
 
     /// Checks what the download was given, before anything is sent anywhere.
@@ -460,6 +562,31 @@ impl Coordinator {
             }
             None => None,
         };
+
+        // What was asked for is well formed: from here on the download is on record, in an
+        // engine that keeps records, and whatever becomes of it is written there.
+        if let Some(checkpoints) = self.checkpoints.clone() {
+            let new = NewRecord {
+                // Without the credentials: they were taken out of the address when it was read.
+                url: parsed.url.as_str().to_owned(),
+                destination: recorded_path(&destination)?,
+                wanted_name: self.request.file_name.as_deref().and_then(sanitise),
+                origin: self.request.origin,
+                referrer: referrer.as_ref().map(|referrer| referrer.as_str().to_owned()),
+                conflict: self.request.conflict,
+                expected_sha256: self.request.expected_sha256,
+                size_cap: self.request.size_cap,
+                max_connections: self
+                    .request
+                    .max_connections
+                    .map(|limit| u32::try_from(limit.max(1)).unwrap_or(u32::MAX)),
+            };
+            let id = checkpoints.add(new).await?;
+            // Set once: a coordinator is one download.
+            let _ = self.id.set(id);
+            self.recorder = Some(Recorder::new(checkpoints, id));
+            tracing::info!(download = %id, "download recorded");
+        }
 
         let session = new_session(
             &self.config,
@@ -536,6 +663,23 @@ impl Coordinator {
                 .delay(self.failures_in_a_row, self.environment.clock.jitter()),
         };
         tracing::info!(code = %failure.code, attempt = self.failures_in_a_row, ?delay, "retrying");
+        // The wait goes on record with the moment it ends: a download that is started again by
+        // itself after the program was ended does not ask before that moment.
+        let due = unix_seconds(self.environment.clock.now() + delay);
+        self.record(
+            Change::new()
+                .with(Field::State(DownloadState::WaitingRetry))
+                .with(Field::Retry {
+                    failures: self.failures_in_a_row,
+                    next_at: Some(due),
+                })
+                .with(Field::Error(Some((
+                    failure.code,
+                    shortened(&failure.detail, TEXT_LIMITS.error_detail),
+                )))),
+            Durability::Full,
+        )
+        .await?;
         self.board.emit(Event::Retrying {
             failure,
             attempt: self.failures_in_a_row,
@@ -547,6 +691,16 @@ impl Coordinator {
             () = self.stop.raised() => return Err(Halt::Stopped),
             () = self.environment.clock.sleep(delay) => {}
         }
+        self.record(
+            Change::new()
+                .with(Field::State(DownloadState::Connecting))
+                .with(Field::Retry {
+                    failures: self.failures_in_a_row,
+                    next_at: None,
+                }),
+            Durability::Full,
+        )
+        .await?;
         // The wait is not part of the transfer and must not be read as a slow connection.
         self.board.resume(Instant::now());
         self.board.enter(DownloadState::Connecting);
@@ -565,6 +719,9 @@ impl Coordinator {
 
     /// Moves to the next generation: the partial file is emptied, writes of the old generation that
     /// are still on their way are discarded, and nothing is known about the source any more.
+    ///
+    /// The record gives up what it held before the file is emptied (section 9): a stop between
+    /// the two leaves a file that holds more than its record claims, which is written over.
     async fn back_to_zero(&mut self, reason: Failure) -> Result<(), Halt> {
         self.generation += 1;
         self.fence += 1;
@@ -572,6 +729,24 @@ impl Coordinator {
         self.source = Source::default();
         self.integrity = IntegrityLevel::Pending;
         self.allocated = false;
+        self.validators = Validators::default();
+        self.record(
+            Change::new()
+                .with(Field::Generation(self.fence))
+                .with(Field::Parts {
+                    parts: Vec::new(),
+                    bytes: 0,
+                })
+                .with(Field::Total(None))
+                .with(Field::Validators {
+                    entity_tag: None,
+                    last_modified: None,
+                })
+                .with(Field::Identity(IdentityStrength::None))
+                .with(Field::Integrity(IntegrityLevel::Pending)),
+            Durability::Full,
+        )
+        .await?;
         if let Some(writer) = self.file.as_ref().and_then(|file| file.writer.as_ref()) {
             writer.restart(self.fence).await.map_err(write_halt)?;
         }
@@ -792,7 +967,24 @@ impl Coordinator {
         self.source.total = total;
         self.board.set_total(total);
         self.identity = head.validators.strength();
+        self.validators = head.validators.clone();
         self.final_url = Some(head.url.redacted());
+
+        // What the answer says of the file, as the record holds it. It goes on record before a
+        // byte of the file is written.
+        let (validators, identity) = recorded_validators(&head.validators);
+        let source = Change::new()
+            .with(Field::State(DownloadState::Downloading))
+            .with(Field::Total(total))
+            .with(validators)
+            .with(Field::Identity(identity))
+            .with(Field::MediaType(fitting(
+                head.media_type.as_deref(),
+                TEXT_LIMITS.media_type,
+            )))
+            .with(Field::FinalUrl(self.final_url.clone()))
+            .with(Field::RangeSupport(self.range_support))
+            .with(Field::Error(None));
 
         if self.file.is_none() {
             let name = self.name_for(head);
@@ -803,11 +995,41 @@ impl Coordinator {
                 cloud_roots: self.environment.cloud_roots.clone(),
                 partials_folder: self.environment.partials_folder.clone(),
             };
-            let claimed = blocking(move || claim(&destination)).await??;
+            let pen = self.recorder.as_ref().map(Recorder::pen);
+            let base_name = name.clone();
+            let claimed = blocking(move || {
+                claim_announced(&destination, &mut |name, placement| {
+                    // The record names the partial file before the file exists: a stop between
+                    // the two leaves a record of a file of which nothing is claimed.
+                    let Some(pen) = &pen else {
+                        return Ok(());
+                    };
+                    let change = source
+                        .clone()
+                        .with(Field::Names {
+                            name: name.to_owned(),
+                            base_name: base_name.clone(),
+                        })
+                        .with(Field::PartialPath(Some(recorded_path(&placement.partial_path)?)));
+                    pen.write(&change, Durability::Full).map_err(Halt::Failed)
+                })
+            })
+            .await??;
             let sink: Box<dyn FileSink> = Box::new(claimed.partial);
             #[cfg(feature = "testing")]
             let sink = match &self.environment.hooks.sink {
                 Some(wrap) => wrap(sink),
+                None => sink,
+            };
+            #[cfg(feature = "testing")]
+            let sink = match &self.environment.hooks.sink_of {
+                Some(wrap) => wrap(
+                    crate::config::testing::Opening {
+                        id: self.id.get().copied(),
+                        again: false,
+                    },
+                    sink,
+                ),
                 None => sink,
             };
             self.file = Some(File {
@@ -819,6 +1041,18 @@ impl Coordinator {
                 in_place: false,
                 partial_remains: false,
             });
+        } else {
+            self.record(source, Durability::Full).await?;
+        }
+
+        // A file that is fetched in spans can be taken up again, and the engine's timer looks
+        // after it from here on. A file that arrives as one stream cannot: its record claims
+        // nothing of it until it is whole (section 9).
+        if let Some(recorder) = self.recorder.as_mut() {
+            match (mode, self.file.as_ref().and_then(|file| file.writer.clone())) {
+                (TransferMode::Ranged, Some(writer)) => recorder.follow(writer, total),
+                _ => recorder.let_go().await,
+            }
         }
 
         // A file that the filesystem cannot hold fails before any of it is fetched.
@@ -944,8 +1178,10 @@ impl Coordinator {
         self.cursor = settled.received;
         self.source.total = settled.total;
         self.identity = settled.identity;
+        self.validators = settled.validators;
         self.final_url = Some(settled.final_url);
         self.retries += settled.retries;
+        self.note_a_volume_that_cannot_sync();
         outcome?;
         if !settled.complete {
             return Err(internal("the connections ended with a part of the file missing"));
@@ -1316,6 +1552,24 @@ impl Coordinator {
         let fence = self.fence + 1;
         let kept = transfer.collapse(fence).map_err(Stop::from)?;
         self.fence = fence;
+        if self.recorder.is_some() {
+            // The record gives up what lay out of order before the file is cut back
+            // (section 9). What it keeps of the beginning must be on the disk for sure, so the
+            // file is put there first.
+            let durable = writer.checkpoint().await.map_err(write_halt)?;
+            let safe = match durable.parts.first() {
+                Some(&(0, end)) => end.min(kept),
+                _ => 0,
+            };
+            let beginning: &[(u64, u64)] = if safe > 0 { &[(0, safe)] } else { &[] };
+            let mut change = Change::new()
+                .with(Field::Generation(fence))
+                .with(parts_field(beginning, transfer.total()));
+            if !durable.synced {
+                change = change.with(Field::VolumeSyncs(false));
+            }
+            self.record(change, Durability::Full).await?;
+        }
         writer.cut_to(fence, kept).await.map_err(write_halt)?;
         self.board.set_bytes(kept);
         self.allocated = false;
@@ -1327,6 +1581,26 @@ impl Coordinator {
         transfer.set_target(1);
         self.stay_on_one(OneConnection::SlowWrites);
         Ok(())
+    }
+
+    /// Tells the user, once, that the volume has said it cannot put the file on the disk on
+    /// request. The download goes on; what is on record of it may not be there after a power cut
+    /// (section 8.5).
+    fn note_a_volume_that_cannot_sync(&mut self) {
+        if self.unsynced_noted || self.recorder.is_none() {
+            return;
+        }
+        let syncs = self
+            .file
+            .as_ref()
+            .and_then(|file| file.writer.as_ref())
+            .is_none_or(|writer| writer.volume_syncs());
+        if !syncs {
+            self.unsynced_noted = true;
+            self.board.note(
+                "the volume cannot put a file on the disk on request;                  what is on record of this download may not survive a power cut",
+            );
+        }
     }
 
     /// The referrer to attach to a request that starts at the original address: none, until a
@@ -1394,18 +1668,23 @@ impl Coordinator {
         self.board.enter(DownloadState::Verifying);
 
         // 1. Everything on the disk, the count of it, and that it is the file from its first byte
-        //    to its last with nothing twice and nothing missing.
+        //    to its last with nothing twice and nothing missing. This is the last checkpoint, and
+        //    the download takes it itself: the engine's timer lets go of the file first.
+        if let Some(recorder) = self.recorder.as_mut() {
+            recorder.let_go().await;
+        }
         let Some(writer) = self.file.as_ref().and_then(|file| file.writer.as_ref()) else {
             return Err(internal("there is no file to finish"));
         };
-        let written = writer.sync().await.map_err(write_halt)?;
+        let durable = writer.checkpoint().await.map_err(write_halt)?;
+        let written = durable.bytes;
         if written != self.cursor {
             return Err(Stop::from(Failure::new(
                 ErrorCode::Internal,
                 format!("{written} bytes were written of {} received", self.cursor),
             )));
         }
-        let covered = writer.covered().await.map_err(write_halt)?;
+        let covered = &durable.parts;
         let whole: &[(u64, u64)] = if written == 0 { &[] } else { &[(0, written)] };
         if covered != whole {
             return Err(Stop::from(Failure::new(
@@ -1413,6 +1692,18 @@ impl Coordinator {
                 format!("the file of {written} bytes is not covered exactly once: {covered:?}"),
             )));
         }
+        // The file is on the disk, so the record may say that all of it is there, and that it
+        // is being finished. A file that arrived as one stream is on record from here on, and
+        // one whose size no server stated has the size it turned out to have.
+        let mut whole_file = Change::new()
+            .with(Field::State(DownloadState::Verifying))
+            .with(Field::Total(Some(written)))
+            .with(parts_field(covered, Some(written)));
+        if !durable.synced {
+            whole_file = whole_file.with(Field::VolumeSyncs(false));
+        }
+        self.record(whole_file, Durability::Full).await?;
+        self.note_a_volume_that_cannot_sync();
         let Some(file) = self.file.as_mut() else {
             return Err(internal("there is no file to finish"));
         };
@@ -1490,35 +1781,77 @@ impl Coordinator {
         })
     }
 
-    /// Closes what is open, decides what becomes of the partial file, and reports.
+    /// Closes what is open, decides what becomes of the partial file, puts the end on record,
+    /// and reports.
     async fn conclude(mut self, halt: Halt, net: Option<&Arc<Net>>) -> Finished {
         let mut bytes = self.cursor;
         let mut partial_path = None;
         let mut pool = None;
         let mut file_name = None;
+        // What the record learns of the file at this end, and the names of a file that is in
+        // place.
+        let mut last_word = Change::new();
+        let mut placed_as = None;
+        // The download ends in order unless it leaves a partial file that could not be put on
+        // the disk and closed. Of one that could, the record keeps the length and the time.
+        let mut clean = true;
+        let mut fingerprint = None;
 
         if let Some(mut file) = self.file.take() {
+            let mut closed_in_order = false;
             if let Some(writer) = file.writer.take() {
+                // The engine's timer lets go of the file first: this is the last checkpoint, and
+                // whoever closes the file has to be the only one to hold its writer.
+                if let Some(recorder) = self.recorder.as_mut() {
+                    recorder.let_go().await;
+                }
                 // Whatever was received goes to the disk before the file is left alone. A failure
-                // here changes nothing: the download has ended for another reason already.
-                let _ = writer.sync().await;
+                // here changes nothing: the download has ended for another reason already, and
+                // its record keeps what it said before.
+                let durable = writer.checkpoint().await.ok();
                 bytes = writer.written();
                 if let Some(writer) = Arc::into_inner(writer) {
-                    let _ = writer.finish().await;
+                    closed_in_order = writer.finish().await.is_ok() && durable.is_some();
+                }
+                // A file that is fetched in spans can be taken up again, so its record learns
+                // what of it is on the disk now. Of one that arrives as one stream the record
+                // claims nothing.
+                if let Some(durable) = durable
+                    && self.source.mode == Some(TransferMode::Ranged)
+                {
+                    last_word = last_word.with(parts_field(&durable.parts, self.source.total));
+                    if !durable.synced {
+                        last_word = last_word.with(Field::VolumeSyncs(false));
+                    }
                 }
             }
             // The blocks are back by now: the writer has written or discarded every one.
             pool = Some(self.pool.statistics());
-            file_name = Some(file.name);
+            file_name = Some(file.name.clone());
             let partial = file.placement.partial_path;
             if file.in_place {
                 partial_path = file.partial_remains.then_some(partial);
+                placed_as = Some((file.name, file.base_name));
+                last_word = last_word.with(Field::PartialPath(None));
             } else if bytes > 0 {
+                if closed_in_order && self.recorder.is_some() {
+                    // The file was put on the disk and closed: how long it is and when it was
+                    // last written, to know it again by when the download is taken up.
+                    let path = partial.clone();
+                    fingerprint = blocking(move || platform_services::files::fingerprint(&path))
+                        .await
+                        .ok()
+                        .and_then(Result::ok);
+                }
+                clean = fingerprint.is_some();
                 partial_path = Some(partial);
             } else {
                 // An empty partial file is of no use to anyone.
                 let path = partial.clone();
                 let gone = blocking(move || discard(&path)).await.unwrap_or(false);
+                if gone {
+                    last_word = last_word.with(Field::PartialPath(None));
+                }
                 partial_path = (!gone).then_some(partial);
             }
         }
@@ -1542,6 +1875,61 @@ impl Coordinator {
                 tracing::info!(code = %failure.code, detail = %failure.detail, state = %state, "download ended");
             }
             Outcome::Skipped { .. } | Outcome::Stopped => tracing::info!(state = %state, "download ended"),
+        }
+
+        // The record learns how the download ended before anyone else is told.
+        if self.recorder.is_some() {
+            let (validators, identity) = recorded_validators(&self.validators);
+            let mut change = last_word
+                .with(Field::State(state))
+                .with(Field::CleanStop { clean, fingerprint })
+                .with(validators)
+                .with(Field::Identity(identity))
+                .with(Field::RangeSupport(self.range_support))
+                .with(Field::FinalUrl(self.final_url.clone()))
+                .with(Field::Retry {
+                    failures: self.failures_in_a_row,
+                    next_at: None,
+                });
+            let stopped_for = |failure: &Failure| {
+                Field::Error(Some((
+                    failure.code,
+                    shortened(&failure.detail, TEXT_LIMITS.error_detail),
+                )))
+            };
+            change = match &outcome {
+                Outcome::Completed(completed) => {
+                    let mut change = change
+                        .with(Field::Error(None))
+                        .with(Field::Attention(None))
+                        .with(Field::Integrity(completed.integrity))
+                        .with(Field::Sha256(completed.sha256))
+                        .with(Field::CompletedAt(Some(unix_seconds(
+                            self.environment.clock.now(),
+                        ))));
+                    if let Some((name, base_name)) = placed_as {
+                        // The name the file got in the end, which a file that took its name
+                        // meanwhile may have changed.
+                        change = change.with(Field::Names { name, base_name });
+                    }
+                    change
+                }
+                Outcome::Failed(failure) => change.with(stopped_for(failure)).with(Field::Attention(None)),
+                Outcome::NeedsAttention { kind, failure } => change
+                    .with(stopped_for(failure))
+                    .with(Field::Attention(Some(*kind))),
+                Outcome::Skipped { .. } | Outcome::Stopped => {
+                    change.with(Field::Error(None)).with(Field::Attention(None))
+                }
+            };
+            if let Err(Halt::Failed(failure)) = self.record(change, Durability::Full).await {
+                // The download has ended as it has. What the record says of it is older, and
+                // says less.
+                self.board.note(format!(
+                    "the end of the download is not on record: {}",
+                    failure.detail
+                ));
+            }
         }
 
         self.board.finish(state, bytes);

@@ -87,7 +87,23 @@ pub(crate) struct Claim {
 /// # Errors
 ///
 /// What the policy says about an existing file, or why the partial file could not be created.
+#[cfg(test)]
 pub(crate) fn claim(destination: &Destination) -> Result<Claim, Halt> {
+    claim_announced(destination, &mut |_, _| Ok(()))
+}
+
+/// As [`claim`], and `announce` is told the name the file will have and where its partial file
+/// is about to be created, before it is created. A download that keeps a record writes both down
+/// there: the record names a file before the file exists, never the other way round
+/// (docs/download-engine.md, section 9).
+///
+/// # Errors
+///
+/// As [`claim`], and what `announce` returns; nothing is created then.
+pub(crate) fn claim_announced(
+    destination: &Destination,
+    announce: &mut dyn FnMut(&str, &Placement) -> Result<(), Halt>,
+) -> Result<Claim, Halt> {
     if !is_single_component(&destination.name) {
         return Err(Halt::Failed(Failure::new(
             ErrorCode::PathInvalid,
@@ -110,6 +126,7 @@ pub(crate) fn claim(destination: &Destination) -> Result<Claim, Halt> {
             std::fs::create_dir_all(folder)
                 .map_err(|error| file_halt("creating the folder for partial files", &error))?;
         }
+        announce(&name, &placement)?;
         match PartialFile::create(&placement.partial_path) {
             Ok(partial) => {
                 return Ok(Claim {

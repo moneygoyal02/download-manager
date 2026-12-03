@@ -151,6 +151,9 @@ pub(crate) struct Settled {
     pub(crate) total: Option<u64>,
     pub(crate) complete: bool,
     pub(crate) identity: IdentityStrength,
+    /// The validators later answers were compared with at the end: without the entity tag, if
+    /// the mirror exception set it aside.
+    pub(crate) validators: Validators,
     pub(crate) integrity: IntegrityLevel,
     pub(crate) final_url: String,
     pub(crate) retries: u32,
@@ -435,6 +438,7 @@ impl Transfer {
             total,
             complete,
             identity: address.identity,
+            validators: address.recorded_validators(),
             integrity: if complete && address.integrity == IntegrityLevel::Pending {
                 // Every byte up to the size the server declared has arrived.
                 IntegrityLevel::SizeVerified

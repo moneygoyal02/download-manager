@@ -7,10 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use download_engine::testing::{Hooks, RecordingClock};
+use download_engine::records::Record;
+use download_engine::testing::{Hooks, MemoryRecords, RecordingClock, Witness};
 use download_engine::{
     AttentionKind, Completed, ConnectionRecord, DownloadRequest, DownloadState, Engine, EngineConfig,
-    Environment, ErrorCode, Event, Failure, Finished, Outcome, Report, SpanLimits,
+    Environment, ErrorCode, Event, Failure, Finished, Outcome, Report, SpanLimits, TransferMode,
 };
 use network_manager::AddressClass;
 use network_manager::testing::StaticResolver;
@@ -40,15 +41,55 @@ pub fn names() -> StaticResolver {
         .with("nowhere.test", &[])
 }
 
+/// Set to run the tests with engines that keep no records, as every engine was before Phase 4C
+/// and as the harness is without a data folder. Without it every engine of a test keeps records
+/// in memory, and a witness compares them with the files at every write.
+pub const WITHOUT_RECORDS: &str = "DLM_TESTS_WITHOUT_RECORDS";
+
+/// Set to a number of milliseconds to run the tests with a checkpoint that often, instead of
+/// every ten seconds, which no test lives to see. The files of every download are then put on the
+/// disk and recorded many times while the test does whatever it does, and the witness compares
+/// each time.
+pub const CHECKPOINT_EVERY: &str = "DLM_TESTS_CHECKPOINT_MS";
+
 /// A place for one test: a destination folder, and the settings and surroundings of an engine.
 pub struct Lab {
     folder: TempDir,
     pub clock: Arc<RecordingClock>,
     pub config: EngineConfig,
     pub environment: Environment,
+    /// The records of every engine of this lab. `None` when the tests run without records.
+    pub records: Option<Arc<MemoryRecords>>,
+    /// Follows every write to the records and to the partial files, and holds the engine to the
+    /// rule that a record never says more than the disk holds (docs/phase-4c-plan.md, 4.1). It
+    /// is asked when a download has ended in [`Lab::run`], and when the lab goes.
+    pub witness: Option<Witness>,
+}
+
+impl Drop for Lab {
+    fn drop(&mut self) {
+        // A test that has failed already says why; a second panic would hide it.
+        if !std::thread::panicking()
+            && let Some(witness) = &self.witness
+        {
+            witness.assert_no_record_was_ahead();
+        }
+    }
 }
 
 impl Lab {
+    /// A lab whose engines keep records, whatever the tests were told: for a test of the records
+    /// themselves.
+    pub fn recording() -> Self {
+        let mut lab = Self::new();
+        if lab.records.is_none() {
+            let records = Arc::new(MemoryRecords::new());
+            lab.witness = Some(Witness::new(&records));
+            lab.records = Some(records);
+        }
+        lab
+    }
+
     /// Small buffers, spans of a fixed length, and a clock that does not wait.
     pub fn new() -> Self {
         let clock = Arc::new(RecordingClock::new());
@@ -74,11 +115,24 @@ impl Lab {
             partials_folder: None,
             hooks: Hooks::default(),
         };
+        let records = std::env::var_os(WITHOUT_RECORDS)
+            .is_none()
+            .then(|| Arc::new(MemoryRecords::new()));
+        let witness = records.as_ref().map(Witness::new);
+        let mut config = config;
+        if let Some(milliseconds) = std::env::var(CHECKPOINT_EVERY)
+            .ok()
+            .and_then(|text| text.parse().ok())
+        {
+            config.checkpoint_interval = Duration::from_millis(milliseconds);
+        }
         Self {
             folder: scratch_dir(),
             clock,
             config,
             environment,
+            records,
+            witness,
         }
     }
 
@@ -88,7 +142,13 @@ impl Lab {
     }
 
     pub fn engine(&self) -> Engine {
-        Engine::new(self.config.clone(), self.environment.clone())
+        let (Some(records), Some(witness)) = (&self.records, &self.witness) else {
+            return Engine::new(self.config.clone(), self.environment.clone());
+        };
+        // Set here, so that a test that brings hooks of its own cannot lose the witness.
+        let mut environment = self.environment.clone();
+        environment.hooks.sink_of = Some(witness.sink_hook());
+        Engine::with_records(self.config.clone(), environment, Arc::clone(records) as _)
     }
 
     /// A download of `url` into the destination folder, with every option at its default.
@@ -96,18 +156,31 @@ impl Lab {
         DownloadRequest::new(url, self.path())
     }
 
-    /// Runs a download to its end and returns everything it said on the way.
+    /// Runs a download to its end and returns everything it said on the way. With records, the
+    /// record the download left is compared with what the download says of itself.
     pub async fn run(&self, request: DownloadRequest) -> Run {
         let mut download = self.engine().start(request);
         let mut events = Vec::new();
         while let Some(event) = download.next_event().await {
             events.push(event);
         }
+        let id = download.id();
         let Finished { outcome, report } = download.finished().await;
+        let record = match (&self.records, id) {
+            (Some(records), Some(id)) => Some(records.get(id)),
+            _ => None,
+        };
+        if let Some(record) = &record {
+            assert_record_agrees(record, &outcome, &report);
+        }
+        if let Some(witness) = &self.witness {
+            witness.assert_no_record_was_ahead();
+        }
         Run {
             outcome,
             report,
             events,
+            record,
         }
     }
 
@@ -156,6 +229,139 @@ pub struct Run {
     pub outcome: Outcome,
     pub report: Report,
     pub events: Vec<Event>,
+    /// What the download left on record. `None` when the tests run without records, and for a
+    /// download whose address or destination could not be used.
+    pub record: Option<Record>,
+}
+
+/// What a record must say of a download that has ended, whatever the download was
+/// (docs/phase-4c-plan.md, sections 4.1 and 4.2).
+#[track_caller]
+pub fn assert_record_agrees(record: &Record, outcome: &Outcome, report: &Report) {
+    let said = || {
+        format!(
+            "
+record: {record:#?}
+outcome: {outcome:?}
+report: {report:#?}"
+        )
+    };
+    assert_eq!(record.state, report.state, "the state on record{}", said());
+
+    // The parts are the file from its first byte to its last, in order, and `bytes` is what
+    // they hold.
+    let held: u64 = record.parts.iter().map(|part| part.held).sum();
+    assert_eq!(record.bytes, held, "the bytes on record{}", said());
+    let mut next = 0;
+    for part in &record.parts {
+        assert_eq!(part.first, next, "the parts on record{}", said());
+        assert!(part.held <= part.length(), "the parts on record{}", said());
+        next = part.last + 1;
+    }
+    // Never more than the download had: the record follows the disk.
+    assert!(
+        record.bytes <= report.bytes,
+        "more on record than was written{}",
+        said()
+    );
+
+    match outcome {
+        Outcome::Completed(completed) => {
+            assert_eq!(record.bytes, completed.bytes, "{}", said());
+            assert_eq!(record.total, Some(completed.bytes), "{}", said());
+            assert_eq!(record.integrity, completed.integrity, "{}", said());
+            assert_eq!(record.sha256, completed.sha256, "{}", said());
+            assert!(record.completed_at.is_some(), "{}", said());
+            assert_eq!(record.partial_path, None, "{}", said());
+            assert_eq!((&record.error, record.attention), (&None, None), "{}", said());
+            // The record names the file as it is called now.
+            let name = completed.path.file_name().unwrap().to_string_lossy();
+            assert_eq!(record.file_name, name, "{}", said());
+            assert_eq!(
+                std::path::Path::new(&record.destination).join(&record.file_name),
+                completed.path,
+                "{}",
+                said()
+            );
+        }
+        Outcome::Failed(failure) => {
+            assert_eq!(
+                record.error.as_ref().map(|(code, _)| *code),
+                Some(failure.code),
+                "{}",
+                said()
+            );
+            assert_eq!(record.attention, None, "{}", said());
+        }
+        Outcome::NeedsAttention { kind, failure } => {
+            assert_eq!(
+                record.error.as_ref().map(|(code, _)| *code),
+                Some(failure.code),
+                "{}",
+                said()
+            );
+            assert_eq!(record.attention, Some(*kind), "{}", said());
+        }
+        Outcome::Skipped { .. } | Outcome::Stopped => {
+            assert_eq!((&record.error, record.attention), (&None, None), "{}", said());
+        }
+    }
+
+    if !matches!(outcome, Outcome::Completed(_)) {
+        // A partial file that was left behind is the one on record, and one that holds bytes
+        // the record claims is as long as they reach. A file that arrived as one stream cannot
+        // be continued, and nothing of it is on record.
+        match &report.partial_path {
+            Some(partial) => {
+                assert_eq!(
+                    record.partial_path.as_deref(),
+                    partial.to_str(),
+                    "the partial file on record{}",
+                    said()
+                );
+                let claimed_up_to = record
+                    .parts
+                    .iter()
+                    .filter(|part| part.held > 0)
+                    .map(|part| part.first + part.held)
+                    .max()
+                    .unwrap_or(0);
+                let length = std::fs::metadata(partial).map_or(0, |metadata| metadata.len());
+                assert!(claimed_up_to <= length, "a file of {length} bytes{}", said());
+                // A file that was put on the disk and closed in order is known again by its
+                // length and its time.
+                if record.clean_stop {
+                    assert_eq!(
+                        record.fingerprint,
+                        platform_services::files::fingerprint(partial).ok(),
+                        "the fingerprint on record{}",
+                        said()
+                    );
+                    // And of a file that can be taken up again, everything that had arrived
+                    // is on record then: the last checkpoint was taken at the end.
+                    if report.mode == Some(TransferMode::Ranged) {
+                        assert_eq!(record.bytes, report.bytes, "the last checkpoint{}", said());
+                    }
+                } else {
+                    assert_eq!(record.fingerprint, None, "{}", said());
+                }
+            }
+            None => {
+                assert_eq!(record.bytes, 0, "bytes on record and no partial file{}", said());
+                // An end that leaves no partial file is an end in order.
+                assert!(record.clean_stop, "{}", said());
+                assert_eq!(record.fingerprint, None, "{}", said());
+            }
+        }
+        if report.mode != Some(TransferMode::Ranged) {
+            assert_eq!(record.bytes, 0, "bytes of a stream on record{}", said());
+        }
+    }
+    // Credentials are never on record: an address on record has no user in it.
+    assert!(!record.url.contains('@'), "{}", said());
+    // The generation on record counts every time something that was fetched was given up; a
+    // fresh start is one of them.
+    assert!(record.generation >= report.generation, "{}", said());
 }
 
 impl Run {
