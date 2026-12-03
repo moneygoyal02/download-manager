@@ -156,7 +156,7 @@ Additions to the structure suggested in the brief, and why:
 | `apps/engine`, `apps/cli` | The engine must be runnable and testable without any UI |
 | `crates/service-host` | One place wires the engine, queues, scheduler and media together, so those crates do not depend on each other in a cycle |
 | `packages/protocol` | The desktop UI and the extension share generated types |
-| `tests/support` | Shared fault-injection server and data generator |
+| `tests/support` | Shared fault-injection server, a proxy for the tests (HTTP, HTTPS and SOCKS5, since Phase 4D) and data generator |
 
 Dependency rules, enforced in CI:
 

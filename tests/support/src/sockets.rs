@@ -1,9 +1,11 @@
-//! Sockets for the test server and the catch-all listener.
+//! Sockets for the test server, the test proxy and the catch-all listener.
 //!
 //! This is the only file of the crate that names a socket type, and it is on the short list of lint
 //! exceptions that `cargo xtask check-architecture` verifies. Nothing here is part of a product
 //! build, and every listener is bound to the loopback interface: the tests never accept a
-//! connection from another machine and never open one to it.
+//! connection from another machine and never open one to it. The one thing here that connects by
+//! itself, for the test proxy on its way to a source, refuses every address that is not a loopback
+//! address.
 #![allow(clippy::disallowed_types)]
 
 use std::io::{self, Read, Write};
@@ -110,6 +112,31 @@ pub struct Connection {
 }
 
 impl Connection {
+    /// Opens a connection to `address`, as the test proxy does on its way to a source. The
+    /// address must be on the loopback interface: nothing in the tests connects anywhere else,
+    /// whatever a client asks a proxy for.
+    ///
+    /// # Errors
+    ///
+    /// If the address is not a loopback address, or the connection fails or takes longer than
+    /// ten seconds.
+    pub async fn open(address: SocketAddr) -> io::Result<Self> {
+        if !address.ip().is_loopback() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the test proxy connects to the loopback interface only",
+            ));
+        }
+        let stream = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(address))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the source did not answer"))??;
+        stream.set_nodelay(true)?;
+        Ok(Self {
+            stream: Stream::Plain(stream),
+            peer: address,
+        })
+    }
+
     pub const fn peer(&self) -> SocketAddr {
         self.peer
     }
@@ -192,6 +219,15 @@ impl Connection {
             () = self.peer_gone() => true,
             () = std::future::ready(()) => false,
         }
+    }
+
+    /// Says that nothing more will be sent, and keeps reading: what one side of a relay does
+    /// when the other side has finished. Everything written before is delivered first.
+    pub async fn finish_sending(&mut self) {
+        let _ = match &mut self.stream {
+            Stream::Plain(stream) => stream.shutdown().await,
+            Stream::Tls(stream) => stream.shutdown().await,
+        };
     }
 
     /// Closes the connection in an orderly way: everything written is delivered first.
@@ -321,12 +357,28 @@ impl RawClient {
     pub fn finish_sending(&mut self) {
         let _ = self.stream.shutdown(Shutdown::Write);
     }
+
+    /// Completes a TLS handshake on this connection, with whatever has been said on it so far
+    /// left as it is: what a client does when a proxy has opened a tunnel for it.
+    ///
+    /// # Errors
+    ///
+    /// If the handshake fails, or the certificate that arrives does not lead to one of `trusted`
+    /// for `server_name`.
+    pub fn secure(self, server_name: &str, trusted: &[Vec<u8>]) -> io::Result<RawTlsClient> {
+        RawTlsClient::over(Box::new(self.stream), server_name, trusted)
+    }
 }
+
+/// What a TLS client of the tests runs over: a socket, or the stream of another TLS client.
+trait Transport: Read + Write + Send {}
+
+impl<T: Read + Write + Send> Transport for T {}
 
 /// A blocking TLS client for the tests of the test server itself. It trusts exactly the
 /// certificates it is given and nothing else: not the system's list, and no built-in one.
 pub struct RawTlsClient {
-    stream: rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>,
+    stream: rustls::StreamOwned<rustls::ClientConnection, Box<dyn Transport>>,
 }
 
 impl RawTlsClient {
@@ -337,7 +389,22 @@ impl RawTlsClient {
     /// If the address is not a loopback address, the connection fails, or the server's certificate
     /// does not lead to one of `trusted` for `server_name`.
     pub fn connect(address: SocketAddr, server_name: &str, trusted: &[Vec<u8>]) -> io::Result<Self> {
-        let plain = RawClient::connect(address)?.stream;
+        RawClient::connect(address)?.secure(server_name, trusted)
+    }
+
+    /// Completes a second TLS handshake inside this connection: what a client does when a proxy
+    /// that is itself reached over TLS has opened a tunnel to a source that speaks TLS.
+    ///
+    /// # Errors
+    ///
+    /// If the handshake fails, or the certificate that arrives does not lead to one of `trusted`
+    /// for `server_name`.
+    pub fn secure(self, server_name: &str, trusted: &[Vec<u8>]) -> io::Result<Self> {
+        Self::over(Box::new(self.stream), server_name, trusted)
+    }
+
+    /// The client side of a TLS handshake over `plain`.
+    fn over(plain: Box<dyn Transport>, server_name: &str, trusted: &[Vec<u8>]) -> io::Result<Self> {
         let invalid = |error: String| io::Error::new(io::ErrorKind::InvalidInput, error);
 
         let mut roots = rustls::RootCertStore::empty();
@@ -364,6 +431,18 @@ impl RawTlsClient {
             stream.conn.complete_io(&mut stream.sock)?;
         }
         Ok(Self { stream })
+    }
+
+    /// Reads until the peer closes. A connection that ends without the notice TLS ends with is an
+    /// error, as is a reset.
+    ///
+    /// # Errors
+    ///
+    /// If the connection fails.
+    pub fn read_until_closed(&mut self) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        self.stream.read_to_end(&mut bytes)?;
+        Ok(bytes)
     }
 
     /// The TLS version the two sides agreed on, for example `TLSv1_3`.

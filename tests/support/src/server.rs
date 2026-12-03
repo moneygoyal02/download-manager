@@ -327,7 +327,7 @@ impl Reply {
     }
 }
 
-fn reason_of(status: u16) -> &'static str {
+pub(crate) fn reason_of(status: u16) -> &'static str {
     match status {
         200 => "OK",
         206 => "Partial Content",
@@ -1380,11 +1380,11 @@ async fn discard_body(connection: &mut Connection, pending: &mut Vec<u8>, announ
     }
 }
 
-fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+pub(crate) fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|window| window == needle)
 }
 
-fn parse_head(head: &str, connection: u64) -> Option<Request> {
+pub(crate) fn parse_head(head: &str, connection: u64) -> Option<Request> {
     let mut lines = head.split("\r\n");
     let mut request_line = lines.next()?.split(' ');
     let method = request_line.next()?.to_owned();

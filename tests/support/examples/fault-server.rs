@@ -1,4 +1,4 @@
-//! The test server as a program of its own.
+//! The test server, and the test proxy, as a program of its own.
 //!
 //! The measurements of the engine need the server in another process, so that what it costs is not
 //! counted as the engine's; and the harness is tried against it by hand and by script. It listens
@@ -11,10 +11,24 @@
 //!                     [--rate-per-connection <bytes per second>] [--rate-total <bytes per second>]
 //!                     [--max-connections <n> [--beyond refused|reset|429|503]]
 //!                     [--delay-ms <n>] [--threads <n>] [--port <n>]
+//! fault-server proxy  [--kind http|https|socks5] [--user <name> --password <word>]
+//!                     [--name <host>=<loopback address>]... [--threads <n>] [--port <n>]
 //! fault-server sha256 [--size <bytes>] [--seed <n>]
 //! fault-server check  --file <path> [--size <bytes>] [--seed <n>]
 //! fault-server drain  --address <ip:port> [--path <path>] [--authority-der-hex <hex>]
 //! ```
+//!
+//! `proxy` is the proxy of the tests (`src/proxy.rs`) between a harness and a server that both
+//! run as programs: an HTTP proxy, the same behind TLS, or a SOCKS5 proxy. It listens on the
+//! loopback interface and connects to loopback addresses only, whatever it is asked for; it knows
+//! the host names given with `--name` and no others; and with `--user` and `--password` it lets
+//! nobody through who does not sign in with them. It prints one line of JSON that says where it
+//! listens and of which kind it is, and, with `--kind https`, the certificate of the authority
+//! that issued its own for `127.0.0.1` and `localhost`. The line `account` is answered with what
+//! it has seen in numbers, and the line `log` with everything it was asked for: the source, by
+//! name or by address, in which way, whether a sign-in came with it and as which user, never the
+//! password, where the proxy connected for it and how many bytes went each way. Any other line,
+//! or the end of the input, ends it, with the account as its last line.
 //!
 //! `check` compares a file on the disk with the content a server of that size and seed serves:
 //! it prints the length and the SHA-256 of both, and ends with exit code 1 if they differ. The
@@ -47,14 +61,14 @@
 //! | anything else | The file, with the range support chosen on the command line |
 
 use std::io::{BufRead, Write};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use test_support::sockets::{RawClient, RawTlsClient};
 use test_support::{
-    Beyond, Content, FileResource, Leaf, Limits, Options, Ranges, Reply, Request, TestAuthority, TestServer,
-    Then, TlsVersions, hex, sha256_of_file,
+    Beyond, Content, FileResource, Leaf, Limits, Offered, Options, Outcome, Passage, ProxyOptions, Ranges,
+    Reply, Request, TestAuthority, TestProxy, TestServer, Then, TlsVersions, Way, hex, sha256_of_file,
 };
 
 const DEFAULT_SIZE: u64 = 16 * 1024 * 1024;
@@ -64,6 +78,7 @@ fn main() -> ExitCode {
     let words: Vec<String> = std::env::args().skip(1).collect();
     let outcome = match words.first().map(String::as_str) {
         Some("serve") => serve(&words[1..]),
+        Some("proxy") => proxy(&words[1..]),
         Some("sha256") => sha256(&words[1..]),
         Some("check") => match check(&words[1..]) {
             Ok(true) => Ok(()),
@@ -72,7 +87,7 @@ fn main() -> ExitCode {
         },
         Some("drain") => drain(&words[1..]),
         _ => Err(
-            "usage: fault-server serve|sha256|check|drain [options]; see the top of the source file"
+            "usage: fault-server serve|proxy|sha256|check|drain [options]; see the top of the source file"
                 .to_owned(),
         ),
     };
@@ -89,6 +104,15 @@ fn main() -> ExitCode {
 fn option<'words>(words: &'words [String], name: &str) -> Option<&'words str> {
     let position = words.iter().position(|word| word == name)?;
     words.get(position + 1).map(String::as_str)
+}
+
+/// The value behind each `--name` in `words`, for an option that may be given several times.
+fn every_option<'words>(words: &'words [String], name: &str) -> Vec<&'words str> {
+    words
+        .windows(2)
+        .filter(|pair| pair[0] == name)
+        .map(|pair| pair[1].as_str())
+        .collect()
 }
 
 fn flag(words: &[String], name: &str) -> bool {
@@ -235,25 +259,15 @@ fn serve(words: &[String]) -> Result<(), String> {
 
     // The server runs until a line other than `account`, `log` or `served` arrives or the input
     // closes.
-    let mut input = std::io::stdin().lock();
-    let mut first = true;
-    loop {
-        let mut line = String::new();
-        if input.read_line(&mut line).unwrap_or(0) == 0 {
-            break;
-        }
-        let word = if std::mem::take(&mut first) {
-            without_mark(&line)
-        } else {
-            line.as_str()
-        };
-        match word.trim() {
+    answer_lines(|word| {
+        match word {
             "account" => say(&server.account(content.len()).to_json()),
             "log" => say(&log_of(&server)),
             "served" => say(&format!("{{\"bytes_served\":{}}}", server.bytes_served())),
-            _ => break,
+            _ => return false,
         }
-    }
+        true
+    });
 
     say(&server.account(content.len()).to_json());
     let violations = server.violations();
@@ -272,6 +286,190 @@ fn serve(words: &[String]) -> Result<(), String> {
 /// is asked what it has served.
 fn without_mark(first_line: &str) -> &str {
     first_line.strip_prefix('\u{feff}').unwrap_or(first_line)
+}
+
+/// Reads standard input line by line and hands each line to `answer`, without the spaces and
+/// the line end around it, until `answer` says that the line ends the run or the input closes.
+fn answer_lines(mut answer: impl FnMut(&str) -> bool) {
+    let mut input = std::io::stdin().lock();
+    let mut first = true;
+    loop {
+        let mut line = String::new();
+        if input.read_line(&mut line).unwrap_or(0) == 0 {
+            break;
+        }
+        let word = if std::mem::take(&mut first) {
+            without_mark(&line)
+        } else {
+            line.as_str()
+        };
+        if !answer(word.trim()) {
+            break;
+        }
+    }
+}
+
+fn proxy(words: &[String]) -> Result<(), String> {
+    let threads = usize::try_from(number(words, "--threads", 1)?)
+        .map_err(|_| "`--threads`: the number is too large".to_owned())?;
+    // With `--kind https` the proxy gets a certificate from an authority that exists only in this
+    // process. The authority's certificate, never a key, is printed, so that a measurement build
+    // of the harness can be told to trust it for one run.
+    let mut authority = None;
+    let mut options = match option(words, "--kind") {
+        None | Some("http") => ProxyOptions::http(),
+        Some("socks5") => ProxyOptions::socks5(),
+        Some("https") => {
+            let issuer = TestAuthority::new("Authority of one fault-server process");
+            let identity = issuer.issue(&Leaf::for_names(&["127.0.0.1", "localhost"]));
+            authority = Some(hex(&issuer.certificate_der()));
+            ProxyOptions::https(&identity.tls(TlsVersions::Both))
+        }
+        Some(other) => return Err(format!("`--kind {other}`: http, https or socks5")),
+    }
+    .threads(threads);
+    if let Some(port) = optional_number(words, "--port")? {
+        let port = u16::try_from(port)
+            .ok()
+            .filter(|port| *port != 0)
+            .ok_or("`--port`: a port from 1 to 65535 is expected")?;
+        options = options.port(port);
+    }
+    match (option(words, "--user"), option(words, "--password")) {
+        (Some(user), Some(password)) => options = options.wanting(user, password),
+        (None, None) => {}
+        _ => return Err("`--user` and `--password` are given together or not at all".to_owned()),
+    }
+    for known in every_option(words, "--name") {
+        let (name, address) = known
+            .split_once('=')
+            .filter(|(name, _)| !name.is_empty())
+            .ok_or_else(|| {
+                format!("`--name {known}`: a host and its address are expected, as in files.test=127.0.0.1")
+            })?;
+        let address: IpAddr = address
+            .parse()
+            .map_err(|_| format!("`--name {known}`: {address} is not an address"))?;
+        if !address.is_loopback() {
+            return Err(format!(
+                "`--name {known}`: the proxy connects to the loopback interface only"
+            ));
+        }
+        options = options.knowing(name, address);
+    }
+
+    let proxy = TestProxy::start(options);
+    let authority = authority.map_or_else(|| "null".to_owned(), |der| format!("\"{der}\""));
+    say(&format!(
+        "{{\"address\":\"{}\",\"url\":\"{}\",\"kind\":\"{}\",\"authority_der_hex\":{authority}}}",
+        proxy.address(),
+        proxy.url(),
+        proxy.kind().scheme(),
+    ));
+
+    // The proxy runs until a line other than `account` or `log` arrives or the input closes.
+    answer_lines(|word| {
+        match word {
+            "account" => say(&proxy.account().to_json()),
+            "log" => say(&proxy_log_of(&proxy)),
+            _ => return false,
+        }
+        true
+    });
+
+    say(&proxy.account().to_json());
+    let violations = proxy.violations();
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the proxy was asked for something the engine must never ask: {violations:?}"
+        ))
+    }
+}
+
+/// `text` between quotation marks as JSON writes it. What a client sent a proxy is repeated in
+/// its log, and a client can send anything.
+fn json_text(text: &str) -> String {
+    let mut written = String::from("\"");
+    for character in text.chars() {
+        match character {
+            '"' => written.push_str("\\\""),
+            '\\' => written.push_str("\\\\"),
+            character if u32::from(character) < 0x20 => {
+                written.push_str(&format!("\\u{:04x}", u32::from(character)));
+            }
+            character => written.push(character),
+        }
+    }
+    written.push('"');
+    written
+}
+
+/// Everything the proxy was asked for so far and every connection of a client, as one line of
+/// JSON. Times are in microseconds since the proxy started, and `started_unix_us` says when that
+/// was by the clock of the system. A password that was sent to the proxy is not repeated: the
+/// log says whether a sign-in came, and as which user.
+fn proxy_log_of(proxy: &TestProxy) -> String {
+    let number = |value: Option<u128>| value.map_or_else(|| "null".to_owned(), |value| value.to_string());
+    let connections: Vec<String> = proxy
+        .connection_log()
+        .iter()
+        .map(|seen| {
+            format!(
+                "{{\"id\":{},\"opened_us\":{},\"closed_us\":{}}}",
+                seen.id,
+                seen.opened.as_micros(),
+                number(seen.closed.map(|closed| closed.as_micros())),
+            )
+        })
+        .collect();
+    let passages: Vec<String> = proxy.passages().iter().map(passage_as_json).collect();
+    let started = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .saturating_sub(proxy.age())
+        .as_micros();
+    format!(
+        "{{\"started_unix_us\":{started},\"connections\":[{}],\"passages\":[{}]}}",
+        connections.join(","),
+        passages.join(",")
+    )
+}
+
+/// One thing the proxy was asked for, and what became of it.
+fn passage_as_json(passage: &Passage) -> String {
+    let asked = &passage.asked;
+    let way = match asked.way {
+        Way::Tunnel => "tunnel",
+        Way::Forward => "forward",
+        Way::Socks => "socks",
+    };
+    let (offered, user) = match &asked.offered {
+        Offered::Nothing => ("nothing", "null".to_owned()),
+        Offered::Account { user, .. } => ("account", json_text(user)),
+        Offered::Other(_) => ("other", "null".to_owned()),
+    };
+    let (outcome, reached) = match &passage.outcome {
+        Outcome::Pending => ("pending", None),
+        Outcome::Reached(address) => ("reached", Some(*address)),
+        Outcome::NotSignedIn => ("not_signed_in", None),
+        Outcome::NoSuchHost => ("no_such_host", None),
+        Outcome::SourceUnreachable(_) => ("source_unreachable", None),
+        Outcome::Said(_) => ("said", None),
+        Outcome::NotUnderstood => ("not_understood", None),
+    };
+    let reached = reached.map_or_else(|| "null".to_owned(), |address| format!("\"{address}\""));
+    format!(
+        "{{\"connection\":{},\"at_us\":{},\"way\":\"{way}\",\"host\":{},\"port\":{},\"named\":{},\"offered\":\"{offered}\",\"user\":{user},\"outcome\":\"{outcome}\",\"reached\":{reached},\"to_source\":{},\"to_client\":{}}}",
+        asked.connection,
+        asked.at.as_micros(),
+        json_text(&asked.host),
+        asked.port,
+        asked.named,
+        passage.to_source,
+        passage.to_client,
+    )
 }
 
 /// When the server started by the clock of the system, in microseconds since 1970.

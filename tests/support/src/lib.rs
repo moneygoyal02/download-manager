@@ -5,14 +5,17 @@
 //!
 //! Besides scratch folders it holds what the engine is tested against: content that is generated
 //! from its offset ([`Content`]), a fault-injection HTTP server ([`TestServer`]) that can be held
-//! to [`Limits`] and says how its answers covered a file ([`Coverage`]), certificates made in memory
-//! ([`TestAuthority`]) and a listener that must never hear anything ([`CatchAll`]).
+//! to [`Limits`] and says how its answers covered a file ([`Coverage`]), a proxy of each kind the
+//! engine can be told to use ([`TestProxy`]), which writes down what it was asked for and can be
+//! made to fail, certificates made in memory ([`TestAuthority`]) and a listener that must never
+//! hear anything ([`CatchAll`]).
 
 pub mod catchall;
 pub mod content;
 pub mod coverage;
 pub mod encoding;
 pub mod pacing;
+pub mod proxy;
 pub mod server;
 pub mod sockets;
 pub mod tls;
@@ -22,6 +25,9 @@ use std::path::{Path, PathBuf};
 pub use catchall::{Capture, CatchAll};
 pub use content::{Content, hex, sha256_of, sha256_of_file};
 pub use coverage::Coverage;
+pub use proxy::{
+    Answer, Asked, Does, Offered, Outcome, Passage, ProxyAccount, ProxyKind, ProxyOptions, TestProxy, Way,
+};
 pub use server::{
     Account, Beyond, ConnectionCap, ConnectionSeen, FileResource, Framing, Limits, Options, Payload, Ranges,
     Reply, Request, Served, TestServer, Then,
