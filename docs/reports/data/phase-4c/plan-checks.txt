@@ -1,0 +1,60 @@
+What was checked while the plan of Phase 4C was written (2026-12-03, Windows, commit 82ebcdb)
+==========================================================================================
+
+1. The manifests as the plan changes them, resolved without the network
+-----------------------------------------------------------------------
+
+A throw-away copy of the tracked files, in target\tmp, with two changes to apps/engine/Cargo.toml:
+`storage = { workspace = true }`, and `signal` among the features of tokio. Then
+`cargo metadata --offline` and `cargo tree --offline -p dlm-engine -e normal --target <target>`.
+Nothing was built. The copy was deleted afterwards.
+
+  cargo metadata --offline            exit code 0
+  packages new to the lockfile        none
+  packages gone from the lockfile     none
+  lines of the lockfile that changed  two: `storage` among the dependencies of dlm-engine,
+                                      `signal-hook-registry` among those of tokio
+
+Packages in the graph of dlm-engine (normal dependencies, this repository's crates included):
+
+  x86_64-pc-windows-msvc      111 -> 120
+      bitflags 2.13.2, fallible-iterator 0.3.0, fallible-streaming-iterator 0.1.9, foldhash 0.2.0,
+      hashbrown 0.17.2, hashlink 0.12.2, libsqlite3-sys 0.40.0, rusqlite 0.43.0, storage 0.1.0
+  x86_64-unknown-linux-gnu    107 -> 118
+      the same, and errno 0.3.15, signal-hook-registry 1.4.8
+  aarch64-apple-darwin        111 -> 121
+      as on Linux, without bitflags, which is there already
+
+Licences as the packages declare them:
+
+  rusqlite 0.43.0                      MIT
+  libsqlite3-sys 0.40.0                MIT
+  hashlink 0.12.2                      MIT OR Apache-2.0
+  hashbrown 0.17.2                     MIT OR Apache-2.0
+  foldhash 0.2.0                       Zlib
+  fallible-iterator 0.3.0              MIT/Apache-2.0
+  fallible-streaming-iterator 0.1.9    MIT/Apache-2.0
+  bitflags 2.13.2                      MIT OR Apache-2.0
+  signal-hook-registry 1.4.8           MIT OR Apache-2.0
+  errno 0.3.15                         MIT OR Apache-2.0
+
+2. The lock of a data folder with Rust's standard library
+---------------------------------------------------------
+
+A program of twenty lines, compiled with rustc 1.100.1 and run once: `File::try_lock` on a file is
+granted to the first handle, refused to a second one while the first holds it, and granted to the
+second when the first is gone. No crate and no `unsafe` code is needed for it.
+
+3. What one run of the Rust test set writes to the drive
+--------------------------------------------------------
+
+`cargo test --workspace` (797 passed, 0 failed, 2 ignored; 57.4 s), with the system's counter
+`\LogicalDisk(C:)\Disk Write Bytes/sec` read once a second by typeperf, from 22 s before the run
+to 20 s after it. The PC was in use.
+
+  before the run     21 s      6.3 MiB    median 0.12 MiB/s
+  during the run     59 s    447.4 MiB    largest second 88.5 MiB
+  after the run      19 s     65.6 MiB
+  the run and the 20 s after it: 513 MiB; less the rate before it: 503 MiB
+
+The counter is the drive's, not the program's: it holds whatever else wrote to C: in that time.

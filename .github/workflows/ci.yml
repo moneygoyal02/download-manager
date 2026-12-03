@@ -1,4 +1,5 @@
-# Builds and tests on every push. Not yet run: the repository has no remote (docs/roadmap.md).
+# Builds and tests on every push. The repository has a remote since 2026-12-03; what the first
+# run showed has not been read yet (docs/roadmap.md, section 2.1).
 #
 # A system counts as supported only when its job has passed, including the audit of the built
 # program and, where it exists for that system, the page isolation self-test.
