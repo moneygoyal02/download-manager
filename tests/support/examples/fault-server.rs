@@ -30,7 +30,8 @@
 //! and the server goes on: a measurement lays those times beside the times of its client. The
 //! line `served` is answered with the bytes of the file sent so far and nothing else, for a
 //! caller that asks many times a second. Any other line, or the end of the input, ends the
-//! server. With `--port` it listens on that port instead of one the system chooses, so that a
+//! server. A byte-order mark in front of the first line is not read as a part of it: Windows
+//! PowerShell sends one to a program it starts on a console in UTF-8. With `--port` it listens on that port instead of one the system chooses, so that a
 //! later run of a program finds it at the address an earlier run wrote down; a server started
 //! again with the same size and seed serves the same file. `--validators` says by what the file can
 //! be recognised later: a strong entity tag and a date, a weak tag and a date, the date alone, or
@@ -232,14 +233,21 @@ fn serve(words: &[String]) -> Result<(), String> {
         content.seed(),
     ));
 
-    // The server runs until a line other than `account` or `log` arrives or the input closes.
+    // The server runs until a line other than `account`, `log` or `served` arrives or the input
+    // closes.
     let mut input = std::io::stdin().lock();
+    let mut first = true;
     loop {
         let mut line = String::new();
         if input.read_line(&mut line).unwrap_or(0) == 0 {
             break;
         }
-        match line.trim() {
+        let word = if std::mem::take(&mut first) {
+            without_mark(&line)
+        } else {
+            line.as_str()
+        };
+        match word.trim() {
             "account" => say(&server.account(content.len()).to_json()),
             "log" => say(&log_of(&server)),
             "served" => say(&format!("{{\"bytes_served\":{}}}", server.bytes_served())),
@@ -256,6 +264,14 @@ fn serve(words: &[String]) -> Result<(), String> {
             "something other than a GET or a HEAD without a body was received: {violations:?}"
         ))
     }
+}
+
+/// The first line of standard input without the byte-order mark that may stand in front of it.
+/// A program that Windows PowerShell starts on a console in UTF-8 is sent that mark by .NET
+/// before anything else; a server that took it for a part of its first word would end when it
+/// is asked what it has served.
+fn without_mark(first_line: &str) -> &str {
+    first_line.strip_prefix('\u{feff}').unwrap_or(first_line)
 }
 
 /// When the server started by the clock of the system, in microseconds since 1970.

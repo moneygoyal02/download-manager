@@ -2080,7 +2080,18 @@ impl Coordinator {
             .saturating_sub(writer.written())
             .saturating_add(self.config.space_reserve);
         let asked_folder = folder.clone();
-        let free = blocking(move || platform_services::free_space(&asked_folder)).await?;
+        #[cfg(feature = "testing")]
+        let said_by_a_test = self.environment.hooks.free_space.clone();
+        let free = blocking(move || {
+            #[cfg(feature = "testing")]
+            if let Some(said) = said_by_a_test {
+                return said(&asked_folder);
+            }
+            platform_services::free_space(&asked_folder)
+        })
+        .await?;
+        // Where the system does not say, or cannot, there is nothing to compare with: the
+        // download goes on, and a volume that is full shows itself when a write fails.
         if let Ok(Some(free)) = free
             && free < needed
         {
