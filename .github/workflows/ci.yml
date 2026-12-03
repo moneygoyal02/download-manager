@@ -1,8 +1,8 @@
 # Builds and tests on every push. The repository has a remote since 2026-12-03. The first run
 # failed in all three jobs while their tools were set up, before anything was compiled
 # (docs/roadmap.md, D39): Corepack could not start pnpm 12, and the macOS image the job named had
-# been retired. This is the workflow after that repair. No job has passed yet, and what a job
-# finds once it gets as far as building is not known.
+# been retired. This is the workflow after that repair. No job has passed yet: every run so far
+# got further than the one before it, and D39 says what each of them found.
 #
 # A system counts as supported only when its job has passed, including the audit of the built
 # program and, where it exists for that system, the page isolation self-test.
@@ -82,7 +82,9 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          # Every test program runs, also after one of them has failed: a run then names every
+          # test that fails on this system, and not only those of the first program that has one.
+          cargo test --workspace --no-fail-fast
           cargo test --package dlm-desktop --features tauri/custom-protocol
           # The harness has one optional feature, for measurements. Its code is checked too.
           cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
@@ -111,12 +113,19 @@ jobs:
       - name: Sockets of the running harness
         shell: powershell
         run: scripts\engine-network.ps1 -Profile release
+      # The two scripts that open the program's window wait eight times as long for everything as
+      # they do on a developer's machine: a runner starts the system WebView for the first time in
+      # its life, and showed the window after eight seconds where that machine takes half of one.
+      # If a page cannot be read all the same, they print what the program wrote to its log and
+      # what UI Automation shows of its window.
       - name: Smoke test
         shell: powershell
-        run: scripts\smoke-test.ps1
+        run: scripts\smoke-test.ps1 -Patience 8
+      # Runs whatever the smoke test found: the two say different things about the window.
       - name: Page isolation self-test
+        if: ${{ !cancelled() }}
         shell: powershell
-        run: scripts\isolation-test.ps1 -NetworkLog
+        run: scripts\isolation-test.ps1 -NetworkLog -Patience 8
 
   linux:
     runs-on: ubuntu-24.04
@@ -154,7 +163,8 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          # As in the Windows job: every test program runs, also after one of them has failed.
+          cargo test --workspace --no-fail-fast
           cargo test --package dlm-desktop --features tauri/custom-protocol
           # The harness has one optional feature, for measurements. Its code is checked too.
           cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
@@ -162,20 +172,27 @@ jobs:
       # The same tests of the engine with engines that keep no records (see the Windows job).
       - name: Engine tests without records
         run: DLM_TESTS_WITHOUT_RECORDS=1 cargo test --package download-engine --test engine
-      # The audits fail here until a baseline has been recorded on this system and reviewed.
+      # The audits fail here until a baseline has been recorded on this system and reviewed. Each
+      # of the three runs whatever the one before it found: an audit without a baseline prints
+      # what it would record, and one run of this job then shows all three for the review.
       - name: Project rules
         run: |
           cargo xtask check-types
           cargo xtask check-architecture
           cargo xtask licenses
-          cargo xtask audit-binary engine-tests
-          cargo xtask audit-binary desktop
-          cargo xtask audit-binary engine
+          failed=0
+          for program in engine-tests desktop engine; do
+            cargo xtask audit-binary "$program" || failed=1
+          done
+          exit "$failed"
       # The engine's tests talk to servers on the loopback interface and to nothing else. Here they
       # run once more in a network namespace that has only that interface: no route to the outside
       # exists, so a test that tried to leave the machine would fail instead of passing unnoticed.
-      # Written before the first run of this workflow; not yet tried.
+      # Written before the first run of this workflow; not yet tried. It runs whatever the steps
+      # before it found: the audits fail until their baselines are recorded, and what this step
+      # shows should not have to wait for that.
       - name: Engine tests without a route to the outside
+        if: ${{ !cancelled() }}
         run: |
           packages="--package network-manager --package segment-manager --package resource-manager --package download-engine --package dlm-engine"
           cargo test --locked $packages --no-run
@@ -214,7 +231,8 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
-          cargo test --workspace
+          # As in the Windows job: every test program runs, also after one of them has failed.
+          cargo test --workspace --no-fail-fast
           cargo test --package dlm-desktop --features tauri/custom-protocol
           # The harness has one optional feature, for measurements. Its code is checked too.
           cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
@@ -222,19 +240,25 @@ jobs:
       # The same tests of the engine with engines that keep no records (see the Windows job).
       - name: Engine tests without records
         run: DLM_TESTS_WITHOUT_RECORDS=1 cargo test --package download-engine --test engine
-      # The audits fail here until a baseline has been recorded on this system and reviewed.
+      # The audits fail here until a baseline has been recorded on this system and reviewed. Each
+      # of the three runs whatever the one before it found: an audit without a baseline prints
+      # what it would record, and one run of this job then shows all three for the review.
       - name: Project rules
         run: |
           cargo xtask check-types
           cargo xtask check-architecture
           cargo xtask licenses
-          cargo xtask audit-binary engine-tests
-          cargo xtask audit-binary desktop
-          cargo xtask audit-binary engine
+          failed=0
+          for program in engine-tests desktop engine; do
+            cargo xtask audit-binary "$program" || failed=1
+          done
+          exit "$failed"
       # The same idea as on Linux, with the system's sandbox: the tests may use the loopback
       # interface and local sockets of the system, and no other network. Written before the first
-      # run of this workflow; not yet tried.
+      # run of this workflow; not yet tried. Like its counterpart on Linux, it runs whatever the
+      # steps before it found.
       - name: Engine tests in a sandbox without the network
+        if: ${{ !cancelled() }}
         run: |
           packages="--package network-manager --package segment-manager --package resource-manager --package download-engine --package dlm-engine"
           cargo test --locked $packages --no-run
