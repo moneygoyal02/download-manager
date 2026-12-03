@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Phase | 2 — Architecture (built in Phases 4–6, tuned in Phase 10) |
-| Status | Approved by the project owner on 2026-12-01, on condition that the partial-file strategy is tested across filesystems and keeps a reliable fallback (sections 8.3 and 8.5). Amended on 2026-12-02 with the decisions taken for Phase 4A (`roadmap.md`, D19 and D21): sections 4.1, 12, 15 and 18. Amended again the same day with what building Phase 4A settled: sections 4.1, 6.1, 7, 8.1, 10, 12, 15 and 16, each marked "as built in Phase 4A", and with the owner's decisions D22 and D23 on closing that phase: sections 4.4, 8.1, 15 and 19. The single-connection part exists and was measured on Windows (`reports/phase-4a.md`). Amended on 2026-12-02 with the owner's decisions on the plan of Phase 4B (`roadmap.md`, D24, D25 and D29): sections 2, 8.1, 12 and 16. Of these, the connections the engine owns are built (section 12); the rest is marked as decided and not yet built |
+| Status | Approved by the project owner on 2026-12-01, on condition that the partial-file strategy is tested across filesystems and keeps a reliable fallback (sections 8.3 and 8.5). Amended on 2026-12-02 with the decisions taken for Phase 4A (`roadmap.md`, D19 and D21): sections 4.1, 12, 15 and 18. Amended again the same day with what building Phase 4A settled: sections 4.1, 6.1, 7, 8.1, 10, 12, 15 and 16, each marked "as built in Phase 4A", and with the owner's decisions D22 and D23 on closing that phase: sections 4.4, 8.1, 15 and 19. The single-connection part exists and was measured on Windows (`reports/phase-4a.md`). Amended on 2026-12-02 with the owner's decisions on the plan of Phase 4B (`roadmap.md`, D24, D25 and D29): sections 2, 8.1, 12 and 16. All of that is built since Phase 4B and marked "as built in Phase 4B" where it stands. Amended on 2026-12-03 with the owner's decisions on the plan of Phase 4C (`roadmap.md`, D31 to D36): sections 8.2, 9, 10, 15 and 18, each marked as decided with that plan and not yet built |
 | Crates | `download-engine`, `network-manager`, `segment-manager`, `resource-manager` |
 | Brief sections | §5, §6, §13, §21 |
 
@@ -268,7 +268,7 @@ Positional writes (`pwrite`, or `WriteFile` with an offset) run on a small block
 
 Each segment tracks three cursors: `received` (taken from the network), `written` (handed to the OS) and `durable` (covered by the last successful sync and recorded in SQLite).
 
-As built in Phase 4B, a segment has one cursor: what has been handed to the writer. What the writer has handed to the operating system it keeps itself, as ranges of the file, joined where they touch; a block that would cover a byte a second time is refused and the download ends with an internal error. The `durable` cursor arrives with checkpoints in Phase 4C.
+As built in Phase 4B, a segment has one cursor: what has been handed to the writer. What the writer has handed to the operating system it keeps itself, as ranges of the file, joined where they touch; a block that would cover a byte a second time is refused and the download ends with an internal error. The `durable` cursor arrives with checkpoints in Phase 4C. Decided with the plan of that phase (`roadmap.md`, D36), not yet built: it is no third cursor. What is on the disk for sure is what the writer says at a checkpoint: it puts the file on the disk and returns the parts of the file it has written (section 9).
 
 ### 8.3 One partial file, no merge step
 
@@ -356,6 +356,12 @@ Consequences:
 - Segment splits are persisted only inside checkpoints. A crash in between falls back to the previous map, which still covers the file exactly.
 - Cost: one sync per active download and one small transaction per interval. Individual progress updates are never written to the database.
 
+Decided with the plan of Phase 4C (`phase-4c-plan.md` §4.1 to §4.3; `roadmap.md`, D36), not yet built:
+
+- **One rule, for every write.** The record never says more than the disk holds. What makes the record say more is written to the file first; what makes it say less is written to the record first, with full durability, before the file is touched. So bytes that arrived are synced and then recorded; and the path of a partial file that is about to be created, a fresh start, and the fallback to one connection are recorded and then carried out. A stop between the two leaves a file that is ahead of its record, or a record of a file that does not exist yet and of which nothing is claimed, and never a record that is ahead of its file.
+- **What a checkpoint stores.** The writer is asked: it finishes what is queued, puts the file on the disk, and returns the parts it has written. Each part is stored with the gap behind it as one row of `segments`. A boundary between two parts of which the upper holds nothing yet is not stored, and the next run cuts the file anew as it needs. Step 1 above, "snapshot the `written` cursor of every segment", is replaced by this: since Phase 4B the writer is what knows which bytes are in the file.
+- **One tick for the engine,** while at least one download is active. A download that received nothing since its last checkpoint is not synced and not written. A download that arrives as one stream, from a server without ranges, cannot be continued; it is not checkpointed, and its record claims nothing until the file is complete.
+
 ## 10. Resume and source revalidation
 
 1. **Local check.** The partial file must exist, be a regular file, and have the expected length. After a clean stop its recorded length and modification time must still match. Missing file: `part_missing`.
@@ -367,6 +373,15 @@ Consequences:
    - Server no longer honours ranges: retry a limited number of times, then ask before discarding partial data.
 
 Data is never appended to a file whose source may have changed.
+
+Decided with the plan of Phase 4C (`phase-4c-plan.md` §4.5; `roadmap.md`, D36), not yet built:
+
+- **The length a partial file must have.** After a clean stop: the recorded length and modification time, exactly. After an unclean one: at least the end of the last part on record, and the full length if the parts lie apart. A longer file is no fault: it holds bytes that arrived after the last checkpoint, and they are fetched again. A file that is gone while its record claims bytes is `part_missing`; one that is shorter than its record, or that was changed after a clean stop, is `part_corrupt`. The file is opened without following a link.
+- **The first request of a resumed download** starts at the original address, so the redirects are walked anew, and asks for bytes that are missing; with a strong entity tag it carries `If-Range`.
+- **The overlap of step 3** is taken at the end of the lowest and of the highest part that hold data, up to 64 KiB each, and also with a strong tag on a volume that could not sync (section 8.5). It is compared in memory; nothing of the file is sent anywhere.
+- **A changed source** starts over in the same partial file, emptied, as Phase 4A built it, and not in a fresh one: the record of the new generation is written before the file is emptied.
+- **A resumed download begins on one connection,** like every download, and the controller decides again. What a host has shown is kept in memory only (section 12).
+- **Credentials that were written into the address** are not stored (`security.md` §3). A download continues with them while the program runs; after it has ended, a server that asks for them leaves the download waiting, with its partial file kept.
 
 ## 11. Integrity levels
 
@@ -564,7 +579,9 @@ Settled while building Phase 4B:
 
 The referrer is not sent until a server refuses the first request without it. From the retry on it stays with the download: with every span, with a new walk from the original address when the address has expired, and with the first request after a fresh start (`roadmap.md`, D23, decided 2026-12-02). Its value is cut down the way browsers cut it by default, and it follows a redirect to another origin in that cut-down form. Section 4.4 has the rule in full.
 
-Known gap: an expired address that answers `200` with a web page instead of a refusal looks like a changed file. The download starts over and saves the page. Telling the two apart by the change of media type is proposed for Phase 4C, where expiry is handled across restarts.
+Known gap: an expired address that answers `200` with a web page instead of a refusal looks like a changed file. The download starts over and saves the page. Decided with the plan of Phase 4C (`roadmap.md`, D36), not yet built: a `200` whose media type is a web page, for a file that was none, is an expired address and not a changed file. The redirects are walked again once, then the download waits for the user (`url_expired`), and the partial file is kept. After a restart an expired address is the common case, and the gap would throw a partial file away to save a page.
+
+Decided with the same plan: a partial file that is gone (`part_missing`) waits for the user under the kind `source_changed`, as `range_invalid` does since Phase 4A, because both ask whether to start over; a kind of its own comes with the vocabulary of 5A.
 
 ## 16. Resource modes
 
@@ -615,6 +632,12 @@ The scheduler sleeps in slices because monotonic clocks may not advance during s
 6. Mark `completed`, emit the event, and delete stored secrets for the download.
 
 On start-up, a download found in `verifying` is reconciled by checking which of the two files exists: a final file of the right size with no partial file means the rename happened, and the download is marked `completed`.
+
+Decided with the plan of Phase 4C (`phase-4c-plan.md` §4.7; `roadmap.md`, D36), not yet built:
+
+- **The final name never holds half a file.** Where the partial file lives on another volume, the content is copied into a file of its own beside the destination, put on the disk, and given the final name only then. As built in Phase 4A the final name was claimed first and the content copied into it, which a stop in the middle of the copy would leave as half a file under the final name.
+- **A download found in `verifying`** is sorted by what is on the disk. The partial file alone: the checks are run again and the file is moved. A file of the right size under the final name and no partial file: the mark of origin is applied again and the record says `completed`. Both, with the same content: the file had both names when the run stopped; the partial name is removed. Both, with different content: the name was taken by something else, and the conflict policy decides as at any move. The comparison reads both files once, with a bounded buffer, and only in this case.
+- **One limit stays.** On a filesystem without hard links the final name is claimed with an empty file a moment before the partial file is renamed onto it. A stop in that moment leaves the empty file, and the download then finds the name taken and treats it by the conflict policy.
 
 Downloaded files are never opened or executed automatically.
 

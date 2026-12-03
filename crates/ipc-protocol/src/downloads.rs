@@ -2,7 +2,7 @@
 //!
 //! The names are the ones `docs/download-engine.md` and `docs/database.md` use, and they are what
 //! is stored and sent. Phase 4A defines the types because the engine needs them; the methods and
-//! events that carry them arrive with Phase 4C.
+//! events that carry them arrive with Phase 5A (docs/roadmap.md, D31).
 
 use serde::{Deserialize, Serialize};
 

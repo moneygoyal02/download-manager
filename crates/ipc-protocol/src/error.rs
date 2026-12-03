@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// The first group belongs to the protocol itself. The others are the input and transfer codes of
 /// `docs/download-engine.md` section 15: they describe why a download stopped. Phase 4A defines
-/// them; no method carries them on the wire before Phase 4C.
+/// them; no method carries them on the wire before Phase 5A.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]

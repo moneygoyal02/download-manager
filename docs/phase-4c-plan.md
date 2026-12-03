@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | **Awaiting the owner's approval.** Nothing of Phase 4C is built |
-| Revision | 1 (2026-12-03): the plan as presented |
+| Status | **Approved by the owner on 2026-12-03**, including section 2.6, with the answers recorded in section 14 (decisions D31 to D36 of `roadmap.md`). In progress |
+| Revision | 2 (2026-12-03): the owner's answers recorded in section 14; sections 1 to 13 are the plan as it was presented and approved, unchanged. Revision 1 (2026-12-03): the plan as presented |
 | Builds on | `roadmap.md` §3 and §4 (row 4C), `download-engine.md` §3, §7, §8.2, §8.5, §9, §10, §15 and §18, `database.md` §3, §5 and §8, `architecture.md` §3.5, §3.6, §4, §13 and §18.3, `phase-4a-plan.md` §1.2, `reports/phase-4b.md` |
 
 ## 1. Scope, conditions and order
@@ -534,4 +534,14 @@ Nothing below is changed before the owner has answered.
 
 ## 14. The owner's answers
 
-None yet.
+Given on 2026-12-03, in the owner's words: "go ahead with your recommendations". The recommendation of each section is therefore the decision.
+
+| Decision | Answer | Recorded as | What follows |
+|---|---|---|---|
+| A (section 2.1) | **Option 1**: the engine, its records and the harness; the join to the database is made in the harness | D31 | The `downloads.*` methods, the download events and the engine inside `service-host` move to 5A. The desktop program is not touched in 4C, and the four extra steps mentioned under section 5 do not exist |
+| B (section 2.2) | **In 5A** | D32 | No crate for MD5, CRC-32C or SHA-1 in 4C. The SHA-256 the user gave is stored with the record. The two extra steps do not exist |
+| C1 (section 2.3) | **(a)**: I push `main` when a phase is delivered and its checks pass, and otherwise when asked | D33 | The commits of 4C stay on this machine until the phase is delivered. No forced push, no change to the repository's settings |
+| C2 (section 2.3) | **(a)**: the owner tells me what the three jobs of the workflow show | D33 | With the owner. When the answer came, the owner had not yet said what the jobs show; I asked again with the first message of the phase. The first look is made when they are known, and the steps of section 5 began meanwhile, since none of them waits for it |
+| D (section 2.4) | **Yes** | D34 | `D:\dlm-test-scratch`, at most 1 GiB at a time, created and removed by the tests, for kill and resume on a second volume and for the move across volumes. No stick has been offered: exFAT and FAT32 stay untested on a real volume |
+| E (section 2.5) | **Yes** | D35 | One run by hand against the address of D20, with a pause and a kill, after the tests pass. The restart of Windows in mid-download is the owner's to make; I hand over the two commands when the harness can be resumed |
+| The plan, with the differences of section 2.6 | **Approved** | D36 | Sections 1 to 13 stand as presented |

@@ -23,7 +23,7 @@ One thing on screen is not the application's own code. The window is drawn by th
 
 ## Status
 
-**Phase 4B, more than one connection per download, was delivered and closed on 2026-12-03 ([docs/reports/phase-4b.md](docs/reports/phase-4b.md)); it is built, tested and measured on Windows only. The plan of Phase 4C, pause, resume and crash recovery, is written and awaits the owner's approval ([docs/phase-4c-plan.md](docs/phase-4c-plan.md)); nothing of it is built. Phase 4A, the first part of the download engine, is complete on Windows; the owner closed it on 2026-12-02 ([docs/reports/phase-4a.md](docs/reports/phase-4a.md)).** Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phases 1 and 2 were approved on 2026-12-01.
+**Phase 4B, more than one connection per download, was delivered and closed on 2026-12-03 ([docs/reports/phase-4b.md](docs/reports/phase-4b.md)); it is built, tested and measured on Windows only. Phase 4C, pause, resume and crash recovery, was approved on 2026-12-03 and is being built ([docs/phase-4c-plan.md](docs/phase-4c-plan.md)). Phase 4A, the first part of the download engine, is complete on Windows; the owner closed it on 2026-12-02 ([docs/reports/phase-4a.md](docs/reports/phase-4a.md)).** Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phases 1 and 2 were approved on 2026-12-01.
 
 What exists:
 
@@ -32,7 +32,7 @@ What exists:
 
 What does not exist yet:
 
-- **The desktop program cannot download anything.** The engine is not connected to it. In which phase that begins is one of the decisions of the plan of Phase 4C; the interface for it is Phase 5B. The program was rebuilt and still contains no networking code.
+- **The desktop program cannot download anything.** The engine is not connected to it. It moves into the desktop program in Phase 5A, behind the protocol, and gets its interface in Phase 5B. The program was rebuilt and still contains no networking code.
 - Pause, resume after the program has ended, and stored download state (Phase 4C).
 - Proxies (Phase 4D). Every connection is direct, and proxy settings are ignored.
 - Queues, scheduling, browser integration and media handling (Phases 6 to 9).
@@ -96,7 +96,7 @@ On Windows, seven scripts work on the built programs. None needs elevation. The 
 | Document | Contents |
 |---|---|
 | [docs/roadmap.md](docs/roadmap.md) | Environment inspection, decision record, implementation order, phases with exit criteria, Definition of Done tracker |
-| [docs/phase-4c-plan.md](docs/phase-4c-plan.md) | Phase 4C as planned, awaiting approval: pause, resume and crash recovery; the five decisions for the owner; how the record and the file are kept in step; work breakdown, tests, the kill loop, privacy checks, measurements, exit criteria, stop conditions |
+| [docs/phase-4c-plan.md](docs/phase-4c-plan.md) | Phase 4C as approved: pause, resume and crash recovery; the five decisions and the owner's answers to them; how the record and the file are kept in step; work breakdown, tests, the kill loop, privacy checks, measurements, exit criteria, stop conditions |
 | [docs/reports/phase-4b.md](docs/reports/phase-4b.md) | The Phase 4B report: what the engine does with several connections, where the build differs from the plan, tests and results, what repeating the tests and measuring found, privacy checks, measurements, the one choice for the owner |
 | [docs/phase-4b-plan.md](docs/phase-4b-plan.md) | Phase 4B as approved: several connections per download, the five decisions and the owner's answers to them, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
 | [docs/reports/phase-4a.md](docs/reports/phase-4a.md) | The Phase 4A report: what the engine does, where the build differs from the plan, tests and results, privacy checks, measurements, the two questions for the owner |
