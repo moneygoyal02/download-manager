@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | **For the owner's approval.** Nothing of this phase is built. Five decisions are asked for in section 2 |
-| Revision | 1 (2026-12-03): the plan as presented |
+| Status | **Approved by the owner on 2026-12-03**, including the seven differences of section 2.6, with the answers recorded in section 14 (decisions D41 to D46 of `roadmap.md`). Not yet begun |
+| Revision | 2 (2026-12-03): the owner's answers recorded in section 14; sections 1 to 13 are the plan as it was presented and approved, unchanged. Revision 1 (2026-12-03): the plan as presented |
 | Builds on | `roadmap.md` §4 (row 4D) and D25, `download-engine.md` §12 and §15, `security.md` §3, §4 and §8, `architecture.md` §18.1 (PR-2), §18.2 and §18.3, `phase-4b-plan.md` §2.2, `reports/phase-4c.md` |
 
 ## 1. Scope, conditions and order
@@ -244,3 +244,16 @@ No unapproved change will be made. Specifically:
 | `architecture.md` | §18.2: the row of the proxy, made exact. §18.3: the checks of section 8 |
 | `README.md` | Status; the options of the harness |
 | `xtask/baselines/` | The reviewed import list of `dlm-engine.exe`, if Decision A adds a function to it |
+
+## 14. The owner's answers (2026-12-03)
+
+The plan is approved, with the seven differences of section 2.6.
+
+| Decision | The owner's answer | Recorded as | What follows |
+|---|---|---|---|
+| A (section 2.1) | **Option 1:** `RegGetValueW` is the sixth call to Windows in `crates/platform-services/src/windows.rs` | D41 | `cargo xtask check-architecture` allows six calls there, by name, and no seventh. No registry crate |
+| B (section 2.2) | **Option 1:** when the system is set to a proxy script or to automatic detection, a download waits and says why. It never falls back to a direct connection | D42 | The state is `needs_attention`; the message names what can be done: name a proxy, or choose a direct connection |
+| C (section 2.3) | **Option 1:** HTTP, SOCKS5 and HTTPS proxies, the HTTPS proxy as the final step | D43 | Step 6 of section 5 is built |
+| D (section 2.4) | **About 30 GiB expected; I stop and ask at 45 GiB** | D44 | Counted while the work goes on |
+| E (section 2.5) | **No:** there is no real proxy to supply. The tests use local proxies only | D45 | The report says so. No address outside this machine is contacted in this phase |
+| The plan, with section 2.6 | **Approved** | D46 | The documents of section 13 are brought into line with what was decided, each marked as decided and not yet built |

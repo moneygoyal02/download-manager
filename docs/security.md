@@ -60,7 +60,7 @@ Private, loopback and link-local destinations are legitimate for a download mana
 | Redirect from a public host | Blocked; the user may override for that download | Blocked |
 
 - Literal IP addresses in URLs are checked when the URL is parsed and at each redirect; host names are checked in the resolver used for the connection.
-- With a proxy configured, name resolution happens at the proxy and host-name filtering cannot be enforced locally. The Connections settings page states this.
+- With a proxy configured, name resolution happens at the proxy and host-name filtering cannot be enforced locally. The Connections settings page states this. Decided with the plan of Phase 4D (`roadmap.md`, D46), not yet built: the engine does not look such a name up itself, since a lookup of its own would tell the local network which hosts are downloaded from; a source given as a literal address is still judged when it is parsed; the report of a download says when the rules for names could not be applied; and the proxy's own address, which the user or the system named, is not judged by the rules for a source.
 
 ## 5. File names and paths
 

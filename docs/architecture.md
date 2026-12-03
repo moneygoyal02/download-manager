@@ -512,7 +512,7 @@ Section 18.3 describes how these are enforced and tested.
 |---|---|---|---|
 | The download's source hosts and their redirects | A download or preflight the user started | The request for that file: its URL and headers, plus that site's cookies or credentials only if the user provided them. `download-engine.md` §4.4 lists every header | Per download |
 | The DNS server of the user's own connection | Before the first connection to a host that is given by name | The host name, asked by the operating system on the engine's behalf. Which server is asked, and how, is the operating system's and the network's setting | Inherent in connecting to a named host |
-| A proxy | Only when the user configured one | The same requests, through the proxy | Settings |
+| A proxy | Only when the user configured one, or the system's setting names one and the engine was told to follow the system (decided with the plan of Phase 4D, not yet built) | The same requests, through the proxy; for an `https` source the proxy sees the name and the port and not the content. The proxy's credentials, to the proxy only | Settings |
 | A media site, through yt-dlp | A media URL the user submitted | The tool's requests to that site | Per item |
 | Tool release hosts | The user chose to install or update yt-dlp, FFmpeg or the JavaScript runtime | A request for the release file | Per action |
 | An update server | Only if update checks are enabled. They are off until the owner decides (`roadmap.md` §2.1) | Application version and platform | Setting |
