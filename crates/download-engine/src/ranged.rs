@@ -743,14 +743,25 @@ pub(crate) enum WorkerEnd {
     Untrusted(Failure),
 }
 
+/// Who turned a connection away, if somebody did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TurnedAway {
+    Nobody,
+    /// The server: it refused the connection, or answered it with `429` or `503`.
+    TheHost,
+    /// The proxy on the way to the server: it refused the connection, or answered the request
+    /// for a tunnel with `429` or `503`. The server was not reached and has shown nothing.
+    TheProxy,
+}
+
 /// Why a worker cannot simply go on.
 enum Trouble {
-    /// Try again after a wait. `turned_away` says that the server refused the connection or
-    /// answered it with `429` or `503`.
+    /// Try again after a wait. `turned_away` says whether the server or a proxy turned the
+    /// connection away: whoever did is held to the connections it has accepted for a while.
     Retry {
         failure: Failure,
         wait: Option<Duration>,
-        turned_away: bool,
+        turned_away: TurnedAway,
     },
     End(WorkerEnd),
 }
@@ -769,7 +780,11 @@ impl From<Failure> for Trouble {
 
 impl From<NetworkError> for Trouble {
     fn from(error: NetworkError) -> Self {
-        let turned_away = error.turned_away;
+        let turned_away = match (error.turned_away, error.proxy_turned_away) {
+            (true, _) => TurnedAway::TheHost,
+            (false, true) => TurnedAway::TheProxy,
+            (false, false) => TurnedAway::Nobody,
+        };
         match Stop::from(error) {
             Stop::Retry { failure, wait } => Self::Retry {
                 failure,
@@ -788,7 +803,7 @@ impl From<Stop> for Trouble {
             Stop::Retry { failure, wait } => Self::Retry {
                 failure,
                 wait,
-                turned_away: false,
+                turned_away: TurnedAway::Nobody,
             },
             Stop::Restart { reason } => Self::End(WorkerEnd::Restart { reason, plain: false }),
         }
@@ -1152,7 +1167,7 @@ impl Worker {
                                 "the body ended before the range was complete",
                             ),
                             wait: None,
-                            turned_away: false,
+                            turned_away: TurnedAway::Nobody,
                         });
                     }
                     count => filled += count,
@@ -1572,7 +1587,7 @@ impl Worker {
             return Trouble::Retry {
                 failure,
                 wait: None,
-                turned_away: false,
+                turned_away: TurnedAway::Nobody,
             };
         }
         if self.transfer.live() > 1 {
@@ -1725,7 +1740,7 @@ impl Worker {
                     "the body ended before the range was complete",
                 ),
                 wait: None,
-                turned_away: false,
+                turned_away: TurnedAway::Nobody,
             }),
         }
     }
@@ -1744,7 +1759,7 @@ impl Worker {
         &mut self,
         failure: Failure,
         asked: Option<Duration>,
-        turned_away: bool,
+        turned_away: TurnedAway,
     ) -> Result<(), WorkerEnd> {
         let transfer = Arc::clone(&self.transfer);
         // Only bytes that will not have to be fetched again are progress.
@@ -1753,7 +1768,7 @@ impl Worker {
         }
         self.progressed = false;
 
-        if turned_away {
+        if turned_away != TurnedAway::Nobody {
             transfer.turned_away.fetch_add(1, Ordering::AcqRel);
             let others = transfer.live().saturating_sub(1);
             if others > 0 {
@@ -1764,10 +1779,16 @@ impl Worker {
             let slot = transfer.net.session.slot();
             let now = Instant::now();
             let lasts = Duration::from_millis(transfer.cool_down.load(Ordering::Acquire));
-            slot.manager().turned_away(&origin, now, lasts);
+            if turned_away == TurnedAway::TheProxy {
+                // What the proxy accepts is remembered for the proxy, for every download that
+                // goes through it. The host was not reached, and nothing is held against it.
+                let _ = slot.turned_away_by_the_proxy(&origin, now, lasts);
+            } else {
+                slot.manager().turned_away(&origin, now, lasts);
+            }
             if others >= slot.entitlement(&origin, now) {
-                // The download has as many connections as the host accepts: this one is not
-                // asked for again while that lasts.
+                // The download has as many connections as the host accepts, or as the proxy
+                // on the way to it does: this one is not asked for again while that lasts.
                 transfer.turned_away_and_gone.fetch_add(1, Ordering::AcqRel);
                 return Err(WorkerEnd::Retired);
             }

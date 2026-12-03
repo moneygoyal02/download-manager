@@ -16,6 +16,7 @@
 mod common;
 mod pausing;
 mod privacy;
+mod proxied;
 mod records;
 mod recovering;
 mod resuming;

@@ -146,9 +146,10 @@ fn judge(proxy: &Proxy, destination: &str, head: &[u8]) -> Result<(), NetworkErr
             // What a proxy says when it could not reach the source, or cannot serve anybody
             // at the moment, may be different the next time. Anything else is its decision.
             let failure = match status {
-                408 | 425 | 429 | 500 | 502 | 503 | 504 => {
-                    NetworkError::transient(ErrorCode::HttpError, words)
-                }
+                // It asks to slow down, or has no room: the proxy turns the connection away,
+                // as a source does with these two.
+                429 | 503 => NetworkError::transient(ErrorCode::HttpError, words).turned_away_by_the_proxy(),
+                408 | 425 | 500 | 502 | 504 => NetworkError::transient(ErrorCode::HttpError, words),
                 _ => NetworkError::permanent(ErrorCode::HttpError, words),
             };
             Err(at_the_proxy(proxy, failure))
@@ -348,8 +349,10 @@ mod tests {
             assert_eq!(error.code, ErrorCode::HttpError, "{status}");
             assert_eq!(error.transient, transient, "{status}");
             assert_eq!(error.attention, None, "{status}");
-            // Never held against the source: the source was not reached.
+            // Never held against the source: the source was not reached. A proxy that asks to
+            // slow down or has no room is remembered as a proxy that turned a connection away.
             assert!(!error.turned_away, "{status}");
+            assert_eq!(error.proxy_turned_away, matches!(status, 429 | 503), "{status}");
             assert_eq!(
                 error.detail,
                 format!(

@@ -17,6 +17,12 @@
 //! away, how long it takes to answer, and whether it can be trusted with ranges. All of it lives in
 //! memory for the life of the engine and is never stored.
 //!
+//! A connection that goes through a proxy needs the same permit, counted against the same three
+//! ceilings: it is the source's patience that they respect, whichever way a connection takes
+//! (docs/phase-4d-plan.md, section 4.3). What a proxy has shown is remembered for the proxy and
+//! not for the sources behind it: a proxy that turns a connection away is held, for a while, to
+//! the connections it has accepted, over all downloads and all sources that go through it.
+//!
 //! This file is arithmetic and bookkeeping. It opens nothing.
 
 use std::collections::HashMap;
@@ -29,6 +35,9 @@ use crate::checked_url::Origin;
 
 /// How many hosts without a connection the manager remembers at most.
 const HOSTS_REMEMBERED: usize = 256;
+/// How many proxies without a connection the manager remembers at most. A setting names one or
+/// two; more than a few are only ever known to an engine whose setting was changed many times.
+const PROXIES_REMEMBERED: usize = 16;
 
 /// The three ceilings on connections.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +71,9 @@ pub enum Limit {
     Download,
     /// The download has its share of the connections to this host.
     HostShare,
+    /// The proxy on the way to this host has as many connections as it had accepted when it
+    /// last turned one away.
+    Proxy,
 }
 
 /// Why a permit was not given.
@@ -152,6 +164,16 @@ impl Host {
     }
 }
 
+/// What a proxy has shown: how many connections go through it, over all downloads, and the
+/// ceiling it taught by turning one away.
+#[derive(Debug, Default)]
+struct Proxied {
+    open: usize,
+    learned: Option<Learned>,
+    /// As for a host: the proxy that was noted longest ago is the first to be forgotten.
+    noted: u64,
+}
+
 /// What one download has to do with one host.
 #[derive(Debug, Default, Clone, Copy)]
 struct Interest {
@@ -167,6 +189,9 @@ struct Download {
     limit: Option<usize>,
     count: ConnectionCount,
     interests: HashMap<Origin, Interest>,
+    /// The hosts this download reaches through a proxy, each with that proxy as its setting
+    /// writes it. A host that is not here is reached directly.
+    routes: HashMap<Origin, Arc<str>>,
     /// False once the download has ended. Its connections count until they are closed; its weight
     /// does not.
     registered: bool,
@@ -177,6 +202,8 @@ struct State {
     ceilings: Ceilings,
     open: usize,
     hosts: HashMap<Origin, Host>,
+    /// What the proxies have shown, each by its address as a setting writes it.
+    proxies: HashMap<Arc<str>, Proxied>,
     downloads: HashMap<u64, Download>,
     next_download: u64,
     notes: u64,
@@ -220,6 +247,36 @@ impl State {
         }
     }
 
+    /// The ceiling a proxy taught, with the moment it expires, while it is in force.
+    fn proxy_ceiling(&self, proxy: &str, now: Instant) -> Option<(usize, Instant)> {
+        self.proxies
+            .get(proxy)
+            .and_then(|proxied| proxied.learned)
+            .filter(|learned| learned.until > now)
+            .map(|learned| (learned.ceiling, learned.until))
+    }
+
+    /// How many connections to `origin` the download may have as far as the proxy on the way
+    /// there is concerned: any number, unless the proxy taught a ceiling that is in force. Then it
+    /// is what the proxy accepted, less what other downloads have through it, and never fewer
+    /// than one.
+    fn room_through_the_proxy(&self, download: &Download, origin: &Origin, now: Instant) -> usize {
+        let Some(proxy) = download.routes.get(origin) else {
+            return usize::MAX;
+        };
+        let Some((ceiling, _)) = self.proxy_ceiling(proxy, now) else {
+            return usize::MAX;
+        };
+        let through_it = self.proxies.get(proxy).map_or(0, |proxied| proxied.open);
+        let own: usize = download
+            .interests
+            .iter()
+            .filter(|(host, _)| download.routes.get(*host) == Some(proxy))
+            .map(|(_, interest)| interest.open)
+            .sum();
+        ceiling.saturating_sub(through_it.saturating_sub(own)).max(1)
+    }
+
     /// How many connections the download may have in all.
     fn download_ceiling(&self, download: &Download) -> usize {
         let by_share = share(self.ceilings.engine, download.weight, self.all_weights());
@@ -253,6 +310,15 @@ impl State {
                 until,
             });
         }
+        if let Some(proxy) = download.routes.get(origin)
+            && let Some((ceiling, until)) = self.proxy_ceiling(proxy, now)
+            && self.proxies.get(proxy).map_or(0, |proxied| proxied.open) >= ceiling
+        {
+            return Some(Blocked {
+                by: Limit::Proxy,
+                until: Some(until),
+            });
+        }
         if download.count.open >= self.download_ceiling(download) {
             return Some(Blocked {
                 by: Limit::Download,
@@ -269,26 +335,41 @@ impl State {
         None
     }
 
-    /// Counts a new connection of download `id` to `origin`.
-    fn count_in(&mut self, id: u64, origin: &Origin) {
+    /// Counts a new connection of download `id` to `origin`, and returns the proxy it goes
+    /// through, if it goes through one: the connection counts there as well.
+    fn count_in(&mut self, id: u64, origin: &Origin) -> Option<Arc<str>> {
         self.open += 1;
         self.notes += 1;
         let host = self.hosts.entry(origin.clone()).or_default();
         host.open += 1;
         host.noted = self.notes;
+        let mut via = None;
         if let Some(download) = self.downloads.get_mut(&id) {
             download.count.open += 1;
             download.count.opened += 1;
             download.count.most_at_once = download.count.most_at_once.max(download.count.open);
             download.interests.entry(origin.clone()).or_default().open += 1;
+            via = download.routes.get(origin).cloned();
         }
+        if let Some(proxy) = &via {
+            let proxied = self.proxies.entry(Arc::clone(proxy)).or_default();
+            proxied.open += 1;
+            proxied.noted = self.notes;
+        }
+        via
     }
 
-    /// Takes a closed connection out of the count.
-    fn count_out(&mut self, id: u64, origin: &Origin) {
+    /// Takes a closed connection out of the count: at its host, and at the proxy it went through.
+    fn count_out(&mut self, id: u64, origin: &Origin, via: Option<&Arc<str>>) {
         self.open = self.open.saturating_sub(1);
         if let Some(host) = self.hosts.get_mut(origin) {
             host.open = host.open.saturating_sub(1);
+        }
+        if let Some(proxy) = via {
+            if let Some(proxied) = self.proxies.get_mut(proxy) {
+                proxied.open = proxied.open.saturating_sub(1);
+            }
+            self.forget_proxies_not_worth_keeping(proxy);
         }
         let gone = self.downloads.get_mut(&id).is_some_and(|download| {
             download.count.open = download.count.open.saturating_sub(1);
@@ -322,6 +403,31 @@ impl State {
             match oldest {
                 Some(origin) => self.hosts.remove(&origin),
                 // Every remembered host has a connection: none can be forgotten.
+                None => break,
+            };
+        }
+    }
+
+    /// Drops the entry of a proxy about which nothing is known, and the oldest entries when
+    /// there are more than the manager remembers.
+    fn forget_proxies_not_worth_keeping(&mut self, proxy: &Arc<str>) {
+        if self
+            .proxies
+            .get(proxy)
+            .is_some_and(|proxied| proxied.open == 0 && proxied.learned.is_none())
+        {
+            self.proxies.remove(proxy);
+        }
+        while self.proxies.len() > PROXIES_REMEMBERED {
+            let oldest = self
+                .proxies
+                .iter()
+                .filter(|(_, proxied)| proxied.open == 0)
+                .min_by_key(|(_, proxied)| proxied.noted)
+                .map(|(proxy, _)| Arc::clone(proxy));
+            match oldest {
+                Some(proxy) => self.proxies.remove(&proxy),
+                // Every remembered proxy has a connection: none can be forgotten.
                 None => break,
             };
         }
@@ -363,6 +469,7 @@ impl ConnectionManager {
                     ceilings,
                     open: 0,
                     hosts: HashMap::new(),
+                    proxies: HashMap::new(),
                     downloads: HashMap::new(),
                     next_download: 0,
                     notes: 0,
@@ -398,6 +505,7 @@ impl ConnectionManager {
                     limit: None,
                     count: ConnectionCount::default(),
                     interests: HashMap::new(),
+                    routes: HashMap::new(),
                     registered: true,
                 },
             );
@@ -467,6 +575,50 @@ impl ConnectionManager {
         // Whoever waits for this host now has a moment at which to look again.
         self.inner.changed.notify_waiters();
         ceiling
+    }
+
+    /// A proxy turned a connection away: it refused it, or answered the request for a tunnel
+    /// with `429` or `503`. `proxy` is its address as a setting writes it, without a user and a
+    /// password. To be called when that connection has been closed. The connections that go
+    /// through the proxy now are what it accepts, and for `lasts` no more than that many are
+    /// asked of it, over all downloads and all sources, and never fewer than one. Returns the
+    /// ceiling.
+    ///
+    /// Nothing is remembered about the source that was to be reached: it has shown nothing.
+    pub fn proxy_turned_away(&self, proxy: &str, now: Instant, lasts: Duration) -> usize {
+        let ceiling = {
+            let mut state = self.inner.state();
+            state.notes += 1;
+            let noted = state.notes;
+            let proxied = state.proxies.entry(Arc::from(proxy)).or_default();
+            proxied.noted = noted;
+            let standing = proxied.open.max(1);
+            // A ceiling that is still in force is not raised by a refusal.
+            let ceiling = match proxied.learned {
+                Some(learned) if learned.until > now => learned.ceiling.min(standing),
+                _ => standing,
+            };
+            proxied.learned = Some(Learned {
+                ceiling,
+                until: now + lasts,
+            });
+            ceiling
+        };
+        // Whoever waits for a connection through this proxy has a moment at which to look again.
+        self.inner.changed.notify_waiters();
+        ceiling
+    }
+
+    /// What a proxy has shown so far: how many connections go through it, over all downloads,
+    /// and the ceiling it taught by turning one away, while that lasts. `proxy` is its address
+    /// as a setting writes it. The other facts are kept for hosts only.
+    pub fn proxy(&self, proxy: &str, now: Instant) -> HostFacts {
+        let state = self.inner.state();
+        HostFacts {
+            open: state.proxies.get(proxy).map_or(0, |proxied| proxied.open),
+            learned_ceiling: state.proxy_ceiling(proxy, now).map(|(ceiling, _)| ceiling),
+            ..HostFacts::default()
+        }
     }
 
     /// The host answered a request after this long. Kept as a smoothed value.
@@ -573,7 +725,8 @@ impl DownloadSlot {
 
     /// How many connections to `origin` this download may have in all, as things stand: the least
     /// of the mode's ceilings, its own limit, its share of the engine's connections, and its share
-    /// of the host's, which is lower while a ceiling the host taught is in force.
+    /// of the host's, which is lower while a ceiling the host taught is in force. If the download
+    /// reaches the host through a proxy that taught a ceiling, no more than the proxy has room for.
     pub fn entitlement(&self, origin: &Origin, now: Instant) -> usize {
         let state = self.inner().state();
         let Some(download) = state.downloads.get(&self.id()) else {
@@ -582,6 +735,41 @@ impl DownloadSlot {
         state
             .download_ceiling(download)
             .min(state.host_share(self.id(), download, origin, now))
+            .min(state.room_through_the_proxy(download, origin, now))
+    }
+
+    /// Says which way this download reaches `origin` from now on: through `proxy`, given by its
+    /// address as a setting writes it, or directly. A permit for the host then counts as a
+    /// connection through that proxy as well, and is not given while the proxy has as many as it
+    /// accepted when it last turned one away. Whoever opens the connections of the download
+    /// says this before it asks for the first permit for the host.
+    pub fn goes_through(&self, origin: &Origin, proxy: Option<&str>) {
+        let mut state = self.inner().state();
+        let Some(download) = state.downloads.get_mut(&self.id()) else {
+            return;
+        };
+        match proxy {
+            Some(proxy) if download.routes.get(origin).is_some_and(|known| &**known == proxy) => {}
+            Some(proxy) => {
+                download.routes.insert(origin.clone(), Arc::from(proxy));
+            }
+            None => {
+                download.routes.remove(origin);
+            }
+        }
+    }
+
+    /// The proxy through which this download reaches `origin` turned a connection away. See
+    /// [`ConnectionManager::proxy_turned_away`]. Returns the ceiling the proxy is held to, or
+    /// `None` if the download reaches the host directly: then no proxy can have done so.
+    pub fn turned_away_by_the_proxy(&self, origin: &Origin, now: Instant, lasts: Duration) -> Option<usize> {
+        let proxy = self
+            .inner()
+            .state()
+            .downloads
+            .get(&self.id())
+            .and_then(|download| download.routes.get(origin).cloned())?;
+        Some(self.manager().proxy_turned_away(&proxy, now, lasts))
     }
 
     /// Whether this download holds more connections than it may have. It then gives one up when
@@ -606,11 +794,12 @@ impl DownloadSlot {
         if let Some(blocked) = state.blocked(self.id(), origin, now) {
             return Err(blocked);
         }
-        state.count_in(self.id(), origin);
+        let via = state.count_in(self.id(), origin);
         Ok(Permit {
             inner: Arc::clone(self.inner()),
             download: self.id(),
             origin: origin.clone(),
+            via,
         })
     }
 
@@ -627,7 +816,7 @@ impl DownloadSlot {
             match self.try_acquire(origin, Instant::now()) {
                 Ok(permit) => return permit,
                 Err(Blocked { until: Some(at), .. }) => {
-                    // A ceiling the host taught expires by itself; nobody signals that.
+                    // A ceiling a host or a proxy taught expires by itself; nobody signals that.
                     let expiry = tokio::time::Instant::from_std(at);
                     let _ = tokio::time::timeout_at(expiry, &mut changed).await;
                 }
@@ -686,6 +875,8 @@ pub struct Permit {
     inner: Arc<Inner>,
     download: u64,
     origin: Origin,
+    /// The proxy the connection goes through, where it was counted as well.
+    via: Option<Arc<str>>,
 }
 
 impl Permit {
@@ -697,7 +888,9 @@ impl Permit {
 
 impl Drop for Permit {
     fn drop(&mut self) {
-        self.inner.state().count_out(self.download, &self.origin);
+        self.inner
+            .state()
+            .count_out(self.download, &self.origin, self.via.as_ref());
         self.inner.changed.notify_waiters();
     }
 }
@@ -964,6 +1157,179 @@ mod tests {
         let _one = slot.try_acquire(&files, later).unwrap();
         assert_eq!(slot.try_acquire(&files, later).unwrap_err().by, Limit::Host);
         assert_eq!(manager.turned_away(&files, later, Duration::from_secs(60)), 1);
+    }
+
+    const PROXY: &str = "http://proxy.test:3128";
+
+    #[test]
+    fn a_connection_through_a_proxy_counts_at_its_host_as_before_and_at_the_proxy_as_well() {
+        let now = Instant::now();
+        let manager = ConnectionManager::new(ceilings(16, 4, 8));
+        let slot = manager.register(1);
+        let (files, mirror, intranet) = (
+            origin("files.test"),
+            origin("mirror.test"),
+            origin("intranet.test"),
+        );
+        slot.goes_through(&files, Some(PROXY));
+        slot.goes_through(&mirror, Some(PROXY));
+
+        // The host's ceiling holds through a proxy as it does without one: it is the source's
+        // patience that the ceilings respect.
+        let (at_files, blocked) = take_all(&slot, &files, now);
+        assert_eq!((at_files.len(), blocked.by), (4, Limit::Host));
+        let at_mirror = slot.try_acquire(&mirror, now).unwrap();
+        let direct = slot.try_acquire(&intranet, now).unwrap();
+        assert_eq!(manager.open(), 6);
+        assert_eq!(manager.host(&files, now).open, 4);
+        // Five of the six go through the proxy, to two hosts; the sixth goes to its source.
+        assert_eq!(manager.proxy(PROXY, now).open, 5);
+        assert_eq!(
+            manager.proxy("socks5://other.test:1080", now),
+            HostFacts::default()
+        );
+
+        // A proxy that has taught nothing limits nothing.
+        assert_eq!(manager.proxy(PROXY, now).learned_ceiling, None);
+        assert_eq!(slot.entitlement(&mirror, now), 4);
+
+        // Each permit that comes back is counted out where it was counted in.
+        drop(at_files);
+        assert_eq!(manager.proxy(PROXY, now).open, 1);
+        drop(direct);
+        assert_eq!(manager.proxy(PROXY, now).open, 1);
+        drop(at_mirror);
+        assert_eq!(manager.proxy(PROXY, now), HostFacts::default());
+        assert_eq!(manager.open(), 0);
+        // A proxy about which nothing was learned leaves no entry behind.
+        assert!(manager.inner.state().proxies.is_empty());
+
+        // The way to a host can be said anew: a connection that is opened afterwards goes the
+        // new way, and one that exists stays counted where it went.
+        let through = slot.try_acquire(&files, now).unwrap();
+        slot.goes_through(&files, None);
+        let straight = slot.try_acquire(&files, now).unwrap();
+        assert_eq!(manager.proxy(PROXY, now).open, 1);
+        drop(through);
+        assert_eq!(manager.proxy(PROXY, now).open, 0);
+        drop(straight);
+        assert_eq!(manager.host(&files, now).open, 0);
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_turned_a_connection_away_is_asked_for_no_more_until_that_expires() {
+        let (files, mirror, intranet) = (
+            origin("files.test"),
+            origin("mirror.test"),
+            origin("intranet.test"),
+        );
+        let manager = ConnectionManager::new(Ceilings::BALANCED);
+        let slot = manager.register(1);
+        let other = manager.register(1);
+        let now = Instant::now();
+        slot.goes_through(&files, Some(PROXY));
+        other.goes_through(&mirror, Some(PROXY));
+
+        // Three connections go through the proxy, of two downloads to two hosts; the fourth was
+        // turned away by the proxy and has been closed.
+        let held: Vec<Permit> = (0..2).map(|_| slot.try_acquire(&files, now).unwrap()).collect();
+        let of_the_other = other.try_acquire(&mirror, now).unwrap();
+        drop(slot.try_acquire(&files, now).unwrap());
+        assert_eq!(
+            slot.turned_away_by_the_proxy(&files, now, Duration::from_millis(150)),
+            Some(3)
+        );
+        assert_eq!(manager.proxy(PROXY, now).learned_ceiling, Some(3));
+        // Nothing was learned about the host: it was the proxy that turned the connection away.
+        assert_eq!(manager.host(&files, now).learned_ceiling, None);
+
+        // No fourth through the proxy while the ceiling lasts, for either download and to
+        // either host, and the refusal says when to look again.
+        for (asking, host) in [(&slot, &files), (&other, &mirror)] {
+            let blocked = asking.try_acquire(host, now).unwrap_err();
+            assert_eq!(blocked.by, Limit::Proxy);
+            assert_eq!(blocked.until, Some(now + Duration::from_millis(150)));
+        }
+        // Each download may have what it has, and what the other does not use of the three.
+        assert_eq!(slot.entitlement(&files, now), 2);
+        assert_eq!(other.entitlement(&mirror, now), 1);
+        // A host that is reached without the proxy is not affected, and neither is the same
+        // host for a download that reaches it directly.
+        assert!(slot.try_acquire(&intranet, now).is_ok());
+        let direct = manager.register(1);
+        assert!(direct.try_acquire(&files, now).is_ok());
+        // A download that reaches a host directly has no proxy that could have turned it away.
+        assert_eq!(
+            direct.turned_away_by_the_proxy(&files, now, Duration::from_secs(60)),
+            None
+        );
+
+        // A connection that goes makes room for another through the proxy.
+        drop(of_the_other);
+        assert_eq!(slot.entitlement(&files, now), 3);
+        let third = slot.try_acquire(&files, now).unwrap();
+        assert_eq!(slot.try_acquire(&files, now).unwrap_err().by, Limit::Proxy);
+
+        // Waiting for a permit ends by itself when the ceiling expires.
+        let started = Instant::now();
+        let fourth = slot.acquire(&files).await;
+        let waited = started.elapsed();
+        assert!(waited >= Duration::from_millis(100), "{waited:?}");
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+        assert_eq!(manager.proxy(PROXY, Instant::now()).learned_ceiling, None);
+        assert_eq!(manager.proxy(PROXY, Instant::now()).open, 4);
+        drop((held, third, fourth));
+
+        // Turned away with nothing standing, as a proxy that is not there turns everything
+        // away: one connection is still asked for.
+        assert_eq!(
+            manager.proxy_turned_away(PROXY, Instant::now(), Duration::from_secs(60)),
+            1
+        );
+        // And a ceiling that is in force is not raised by a second refusal.
+        let later = Instant::now();
+        let _one = slot.try_acquire(&files, later).unwrap();
+        assert_eq!(slot.try_acquire(&files, later).unwrap_err().by, Limit::Proxy);
+        assert_eq!(
+            manager.proxy_turned_away(PROXY, later, Duration::from_secs(60)),
+            1
+        );
+        // The room a download has through a proxy is never less than one.
+        assert_eq!(other.entitlement(&mirror, later), 1);
+    }
+
+    #[test]
+    fn only_so_many_proxies_are_remembered_and_none_that_has_a_connection_is_forgotten() {
+        let manager = ConnectionManager::new(ceilings(1_000, 8, 1_000));
+        let slot = manager.register(1);
+        let now = Instant::now();
+        let busy = origin("busy.test");
+        slot.goes_through(&busy, Some("http://busy-proxy.test:1"));
+        let held = slot.try_acquire(&busy, now).unwrap();
+
+        for index in 0..PROXIES_REMEMBERED + 10 {
+            let proxy = format!("http://proxy-{index}.test:3128");
+            let host = origin(&format!("host-{index}.test"));
+            slot.goes_through(&host, Some(&proxy));
+            manager.proxy_turned_away(&proxy, now, Duration::from_secs(600));
+            // Taking and returning a permit is what lets the manager tidy up.
+            drop(slot.try_acquire(&host, now).unwrap());
+        }
+        let remembered = manager.inner.state().proxies.len();
+        assert!(remembered <= PROXIES_REMEMBERED, "{remembered}");
+        // The first were forgotten, the last is known, and the one in use never left.
+        assert_eq!(
+            manager.proxy("http://proxy-0.test:3128", now).learned_ceiling,
+            None
+        );
+        assert_eq!(
+            manager
+                .proxy(&format!("http://proxy-{}.test:3128", PROXIES_REMEMBERED + 9), now)
+                .learned_ceiling,
+            Some(1)
+        );
+        assert_eq!(manager.proxy("http://busy-proxy.test:1", now).open, 1);
+        drop(held);
     }
 
     #[test]

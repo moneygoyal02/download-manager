@@ -305,10 +305,16 @@ impl Line {
             // the server, so it is no part of the time the server is given to answer.
             let permit = match &resting_now {
                 Some(_) => None,
-                None => match self.rest.take_permit_for(&origin) {
-                    Some(permit) => Some(permit),
-                    None => Some(shared.slot.acquire(&origin).await),
-                },
+                None => {
+                    // Which way the new connection goes is said first: a permit for it then
+                    // counts at the proxy as well, and waits if the proxy has turned one away.
+                    let way = proxy.map(ToString::to_string);
+                    shared.slot.goes_through(&origin, way.as_deref());
+                    match self.rest.take_permit_for(&origin) {
+                        Some(permit) => Some(permit),
+                        None => Some(shared.slot.acquire(&origin).await),
+                    }
+                }
             };
             let started = Instant::now();
             let attempt = async {

@@ -11,17 +11,21 @@
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use download_engine::records::Record;
 use download_engine::testing::{Hooks, MemoryRecords, RecordingClock, Witness};
 use download_engine::{
-    AttentionKind, Completed, ConnectionRecord, DownloadRequest, Engine, EngineConfig, Environment,
-    ErrorCode, Event, Failure, Finished, Outcome, Report, SpanLimits, TransferMode,
+    AttentionKind, BypassList, Completed, ConnectionRecord, DownloadRequest, Engine, EngineConfig,
+    Environment, ErrorCode, Event, Failure, Finished, Outcome, Proxy, ProxySetting, Report, SpanLimits,
+    TransferMode,
 };
 use network_manager::testing::StaticResolver;
-use test_support::{Content, FileResource, TempDir, TestServer, hex, scratch_dir, sha256_of_file};
+use network_manager::{Resolver, Resolving};
+use test_support::{
+    Content, FileResource, ProxyOptions, TempDir, TestProxy, TestServer, hex, scratch_dir, sha256_of_file,
+};
 
 pub const KIB: u64 = 1024;
 pub const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -580,6 +584,129 @@ pub fn assert_headers_are_the_documented_ones(server: &TestServer) {
             matches!(request.method.as_str(), "GET" | "HEAD"),
             "{}",
             request.method
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Downloads through a proxy (Phase 4D)
+// ---------------------------------------------------------------------------------------------
+
+/// The resolver of a lab, with a record of every name it was asked for. It knows the sources of
+/// the tests by name, so a lookup of one would be answered and would stand in the record: a
+/// test of a download through a proxy requires that none does.
+#[derive(Clone)]
+pub struct Watched {
+    names: StaticResolver,
+    asked: Arc<Mutex<Vec<String>>>,
+}
+
+impl Watched {
+    fn new() -> Self {
+        Self {
+            names: names().with("proxy.test", &[LOOPBACK]),
+            asked: Arc::default(),
+        }
+    }
+
+    /// Every name that was asked for so far, in order.
+    pub fn asked(&self) -> Vec<String> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Resolver for Watched {
+    fn resolve<'resolver>(&'resolver self, host: &'resolver str) -> Resolving<'resolver> {
+        self.asked.lock().unwrap().push(host.to_owned());
+        self.names.resolve(host)
+    }
+}
+
+/// A place for a download whose engine is told to use `setting` for every source that `bypass`
+/// does not cover, with the resolver that watches.
+pub fn lab_with(setting: Proxy, bypass: &str) -> (Lab, Watched) {
+    let watched = Watched::new();
+    let mut lab = Lab::new();
+    lab.config.proxy = ProxySetting::Named {
+        proxy: setting,
+        bypass: BypassList::parse(bypass).unwrap(),
+    };
+    lab.environment.resolver = Arc::new(watched.clone());
+    (lab, watched)
+}
+
+/// A proxy that knows the names the tests give their sources.
+pub fn proxy_knowing_the_sources(options: ProxyOptions) -> TestProxy {
+    TestProxy::start(
+        options
+            .knowing("files.test", LOOPBACK)
+            .knowing("mirror.test", LOOPBACK)
+            .knowing("cdn.test", LOOPBACK),
+    )
+}
+
+/// The privacy checks of downloads whose every request went through `proxy`
+/// (docs/phase-4d-plan.md, section 8, checks 1 to 3). `reports` are all the runs that used the
+/// proxy and the servers.
+///
+/// - By the engine's own record, every destination was asked for through the proxy, every
+///   socket went to the proxy, and nothing was looked up here: the proxy is named by its address.
+/// - By the proxy's record, it connected to these servers and to nothing else, and was asked
+///   for nothing but downloads.
+/// - The servers received nothing but GET and HEAD requests without a body, with the headers of
+///   the table in docs/download-engine.md, section 4.4, and no others: nothing of the proxy's.
+/// - Neither the proxy nor a server counted a connection the downloads do not account for.
+#[track_caller]
+pub fn assert_private_through(reports: &[&Report], proxy: &TestProxy, servers: &[&TestServer]) {
+    let setting = proxy.url();
+    for report in reports {
+        let record = &report.connections;
+        for destination in &record.requested {
+            assert_eq!(
+                record.proxy_of(destination),
+                Some(setting.as_str()),
+                "{destination} did not go through the proxy: {record:?}"
+            );
+        }
+        for socket in record.opened.iter().chain(&record.connected) {
+            assert_eq!(
+                *socket,
+                proxy.address(),
+                "a socket of the download went elsewhere than to the proxy: {record:?}"
+            );
+        }
+        assert!(
+            record.resolved.is_empty(),
+            "something was looked up here: {record:?}"
+        );
+    }
+
+    let allowed: BTreeSet<SocketAddr> = servers.iter().map(|server| server.address()).collect();
+    for reached in proxy.reached() {
+        assert!(
+            allowed.contains(&reached),
+            "the proxy was sent to {reached}, which is not expected ({allowed:?})"
+        );
+    }
+    proxy.assert_downloads_only();
+    for server in servers {
+        server.assert_downloads_only();
+        assert_headers_are_the_documented_ones(server);
+    }
+
+    let opened: u64 = reports.iter().map(|report| report.connections_opened).sum();
+    assert!(
+        proxy.connections() <= opened,
+        "the proxy counted {} connections, and the engine says it opened {opened}",
+        proxy.connections()
+    );
+    let most: usize = reports.iter().map(|report| report.most_connections).sum();
+    let peaks = std::iter::once(proxy.peak_connections())
+        .chain(servers.iter().map(|server| server.peak_connections()));
+    for peak in peaks {
+        assert!(
+            peak <= most,
+            "{peak} connections at once, and the engine says it had {most} at most"
         );
     }
 }

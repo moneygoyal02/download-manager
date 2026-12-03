@@ -6,66 +6,23 @@
 //! proxy, the proxy went to the test servers and nowhere else, the sources received the requests
 //! they receive without a proxy, and nobody here was asked for the name of a source.
 
-use std::collections::BTreeSet;
-use std::net::SocketAddr;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use download_engine::{
-    AttentionKind, BypassList, Credentials, DownloadState, ErrorCode, IntegrityLevel, Outcome, Proxy,
-    ProxySetting, Report, Sha256Digest, TransferMode,
+    AttentionKind, Credentials, DownloadState, ErrorCode, Finished, IntegrityLevel, Outcome, Proxy,
+    ProxySetting, Sha256Digest, TransferMode,
 };
-use network_manager::testing::StaticResolver;
-use network_manager::{Resolver, Resolving};
 use test_support::{
-    Content, FileResource, Leaf, Limits, Offered, Options, ProxyKind, ProxyOptions, Reply, TestAuthority,
-    TestProxy, TestServer, TlsVersions, Way,
+    Answer, Content, FileResource, Leaf, Limits, Offered, Options, ProxyKind, ProxyOptions, Reply,
+    TestAuthority, TestProxy, TestServer, Then, TlsVersions, Way, unused_port,
 };
 
 use crate::common::{
-    KIB, LOOPBACK, Lab, SPAN, assert_file_is, assert_headers_are_the_documented_ones, assert_private,
-    eventually, names,
+    KIB, LOOPBACK, Lab, SPAN, Watched, assert_file_is, assert_headers_are_the_documented_ones,
+    assert_private, assert_private_through, eventually, lab_with, proxy_knowing_the_sources,
 };
-
-/// The resolver of the lab, with a record of every name it was asked for.
-#[derive(Clone)]
-struct Watched {
-    names: StaticResolver,
-    asked: Arc<Mutex<Vec<String>>>,
-}
-
-impl Watched {
-    fn new() -> Self {
-        Self {
-            names: names().with("proxy.test", &[LOOPBACK]),
-            asked: Arc::default(),
-        }
-    }
-
-    fn asked(&self) -> Vec<String> {
-        self.asked.lock().unwrap().clone()
-    }
-}
-
-impl Resolver for Watched {
-    fn resolve<'resolver>(&'resolver self, host: &'resolver str) -> Resolving<'resolver> {
-        self.asked.lock().unwrap().push(host.to_owned());
-        self.names.resolve(host)
-    }
-}
-
-/// A place for a download whose engine is told to use `setting` for every source, with the
-/// resolver that watches.
-fn lab_with(setting: Proxy, bypass: &str) -> (Lab, Watched) {
-    let watched = Watched::new();
-    let mut lab = Lab::new();
-    lab.config.proxy = ProxySetting::Named {
-        proxy: setting,
-        bypass: BypassList::parse(bypass).unwrap(),
-    };
-    lab.environment.resolver = Arc::new(watched.clone());
-    (lab, watched)
-}
 
 /// The same, through the test proxy by its address and without a list of exceptions.
 fn lab_through(proxy: &TestProxy) -> (Lab, Watched) {
@@ -81,16 +38,6 @@ fn with_connections(mut lab: Lab, connections: usize) -> Lab {
     lab
 }
 
-/// A proxy that knows the names the tests give their sources.
-fn proxy_knowing_the_sources(options: ProxyOptions) -> TestProxy {
-    TestProxy::start(
-        options
-            .knowing("files.test", LOOPBACK)
-            .knowing("mirror.test", LOOPBACK)
-            .knowing("cdn.test", LOOPBACK),
-    )
-}
-
 /// A server for `content`, over TLS with a certificate for `files.test` if `authority` is given,
 /// that sends at `bytes_per_second` on each connection if a rate is given.
 fn source(content: Content, authority: Option<&TestAuthority>, bytes_per_second: Option<u64>) -> TestServer {
@@ -104,70 +51,6 @@ fn source(content: Content, authority: Option<&TestAuthority>, bytes_per_second:
     }
     let file = FileResource::new(content);
     TestServer::start_with(options, move |request| file.respond(request))
-}
-
-/// The privacy checks of a download whose every request went through `proxy`
-/// (docs/phase-4d-plan.md, section 8, checks 1 to 3):
-///
-/// - by the engine's own record, every destination was asked for through the proxy, every
-///   socket went to the proxy, and nothing was looked up here: the proxy is named by its address;
-/// - by the proxy's record, it connected to these servers and to nothing else, and was asked
-///   for nothing but downloads;
-/// - the servers received nothing but GET and HEAD requests without a body, with the headers of
-///   the table in docs/download-engine.md, section 4.4, and no others: nothing of the proxy's;
-/// - neither the proxy nor a server counted a connection the download does not account for.
-#[track_caller]
-fn assert_private_through(report: &Report, proxy: &TestProxy, servers: &[&TestServer]) {
-    let record = &report.connections;
-    let setting = proxy.url();
-    assert!(!record.requested.is_empty(), "{record:?}");
-    for destination in &record.requested {
-        assert_eq!(
-            record.proxy_of(destination),
-            Some(setting.as_str()),
-            "{destination} did not go through the proxy: {record:?}"
-        );
-    }
-    for socket in record.opened.iter().chain(&record.connected) {
-        assert_eq!(
-            *socket,
-            proxy.address(),
-            "a socket of the download went elsewhere than to the proxy: {record:?}"
-        );
-    }
-    assert!(
-        record.resolved.is_empty(),
-        "something was looked up here: {record:?}"
-    );
-
-    let allowed: BTreeSet<SocketAddr> = servers.iter().map(|server| server.address()).collect();
-    for reached in proxy.reached() {
-        assert!(
-            allowed.contains(&reached),
-            "the proxy was sent to {reached}, which is not expected ({allowed:?})"
-        );
-    }
-    proxy.assert_downloads_only();
-    for server in servers {
-        server.assert_downloads_only();
-        assert_headers_are_the_documented_ones(server);
-    }
-
-    assert!(
-        proxy.connections() <= report.connections_opened,
-        "the proxy counted {} connections, and the engine says it opened {}",
-        proxy.connections(),
-        report.connections_opened
-    );
-    for peak in std::iter::once(proxy.peak_connections())
-        .chain(servers.iter().map(|server| server.peak_connections()))
-    {
-        assert!(
-            peak <= report.most_connections,
-            "{peak} connections at once, and the engine says it had {} at most",
-            report.most_connections
-        );
-    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -262,7 +145,7 @@ async fn a_file_goes_through_a_proxy_on_one_connection_over_http_and_over_https(
                 "{way:?}"
             );
             assert_eq!(run.report.connections.connected, [proxy.address()], "{way:?}");
-            assert_private_through(&run.report, &proxy, &[&server]);
+            assert_private_through(&[&run.report], &proxy, &[&server]);
         }
     }
 }
@@ -311,7 +194,7 @@ async fn a_file_goes_through_a_proxy_on_several_connections_over_http_and_over_h
                     assert_eq!(proxy.passages().len(), connections, "{what}");
                 }
                 assert_eq!(watched.asked(), Vec::<String>::new(), "{what}");
-                assert_private_through(&run.report, &proxy, &[&server]);
+                assert_private_through(&[&run.report], &proxy, &[&server]);
             }
         }
     }
@@ -390,7 +273,7 @@ async fn the_sign_in_of_a_proxy_reaches_the_proxy_with_every_connection_and_neve
                     assert!(!on_record.contains(secret), "{secret} on record: {on_record}");
                 }
             }
-            assert_private_through(&run.report, &proxy, &[&server]);
+            assert_private_through(&[&run.report], &proxy, &[&server]);
         }
     }
 }
@@ -557,6 +440,211 @@ async fn a_proxy_whose_certificate_does_not_check_ends_the_download_and_is_told_
         assert_eq!(lab.files(), Vec::<String>::new());
         proxy.assert_downloads_only();
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A proxy that fails (docs/phase-4d-plan.md, section 5, step 7)
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_proxy_that_is_not_there_is_tried_again_and_then_ends_the_download_in_its_own_words() {
+    let server = source(Content::new(790, 50_000), None, None);
+    // Nothing listens where the proxy is said to be.
+    let nobody = format!("http://127.0.0.1:{}", unused_port().unwrap());
+    let (mut lab, watched) = lab_with(Proxy::parse(&nobody).unwrap(), "");
+    lab.config.max_attempts = Some(1);
+
+    let run = lab.fetch(&server.url_for_host("files.test", "/file.bin")).await;
+
+    let failure = run.failure();
+    assert_eq!(failure.code, ErrorCode::NetReset);
+    assert_eq!(
+        failure.detail,
+        format!("the proxy {nobody}: the connection was refused")
+    );
+    // Tried again as often as a download tries, as a source that cannot be reached is.
+    assert_eq!(
+        run.retries()
+            .iter()
+            .map(|(code, attempt, _)| (*code, *attempt))
+            .collect::<Vec<_>>(),
+        [(ErrorCode::NetReset, 1)]
+    );
+    // The way was asked for both times, and no socket came about.
+    let record = &run.report.connections;
+    assert_eq!(record.requested, [format!("files.test:{}", server.port())]);
+    assert_eq!(record.via.len(), 1);
+    assert!(
+        record.opened.is_empty() && record.connected.is_empty(),
+        "{record:?}"
+    );
+    // The engine did not go around the proxy: the source was not looked up, and heard nothing.
+    assert_eq!(watched.asked(), Vec::<String>::new());
+    assert_eq!(server.connections(), 0);
+    assert_eq!(lab.files(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_proxy_that_cannot_open_the_way_at_first_is_asked_again_and_one_that_will_not_is_not() {
+    let authority = TestAuthority::new("Trusted Test Authority");
+    for options in kinds(&authority) {
+        let content = Content::new(800, 300_000);
+        let server = source(content, Some(&authority), None);
+        let url = server.url_for_host("files.test", "/after-all.bin");
+
+        // Twice the proxy says that it could not reach the source; the third time it can.
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counting = Arc::clone(&asked);
+        let reluctant =
+            TestProxy::start_with(
+                options.clone().knowing("files.test", LOOPBACK),
+                move |_| match counting.fetch_add(1, Ordering::SeqCst) {
+                    0 | 1 => Answer::status(502),
+                    _ => Answer::through(),
+                },
+            );
+        let kind = reluctant.kind();
+        let (lab, watched) = lab_through(&reluctant);
+        let lab = lab.trusting(&authority);
+        let run = lab.fetch(&url).await;
+
+        assert_file_is(&run.completed().path, content);
+        assert_eq!(run.retries().len(), 2, "{kind:?}: {:?}", run.retries());
+        // Each failure was the proxy's, in its words, and none of them was a new start.
+        for event in &run.events {
+            if let download_engine::Event::Retrying { failure, .. } = event {
+                assert!(
+                    failure
+                        .detail
+                        .starts_with(&format!("the proxy {}: ", reluctant.url())),
+                    "{kind:?}: {failure}"
+                );
+            }
+        }
+        assert_eq!(run.report.generation, 0, "{kind:?}");
+        assert_eq!(asked.load(Ordering::SeqCst), 3, "{kind:?}");
+        assert_eq!(server.connections(), 1, "{kind:?}");
+        assert_eq!(watched.asked(), Vec::<String>::new(), "{kind:?}");
+        assert_private_through(&[&run.report], &reluctant, &[&server]);
+
+        // A proxy whose rules forbid the source says so once, and is not asked again.
+        let forbidding =
+            TestProxy::start_with(options.knowing("files.test", LOOPBACK), |_| Answer::status(403));
+        let (lab, watched) = lab_through(&forbidding);
+        let lab = lab.trusting(&authority);
+        let run = lab.fetch(&url).await;
+
+        let failure = run.failure();
+        assert!(
+            failure
+                .detail
+                .starts_with(&format!("the proxy {}: ", forbidding.url())),
+            "{kind:?}: {failure}"
+        );
+        assert!(run.retries().is_empty(), "{kind:?}: {:?}", run.retries());
+        assert_eq!(forbidding.passages().len(), 1, "{kind:?}");
+        assert_eq!(server.connections(), 1, "{kind:?}");
+        assert_eq!(watched.asked(), Vec::<String>::new(), "{kind:?}");
+        forbidding.assert_downloads_only();
+    }
+}
+
+#[tokio::test]
+async fn a_proxy_that_closes_in_the_middle_of_a_file_costs_a_connection_and_not_the_file() {
+    let authority = TestAuthority::new("Trusted Test Authority");
+    for options in kinds(&authority) {
+        for secure in [false, true] {
+            for then in [Then::Close, Then::Reset] {
+                let content = Content::new(810 + u64::from(secure), 400_000);
+                let server = source(content, secure.then_some(&authority), None);
+                // The first thing the proxy is asked for stops after thirty thousand bytes
+                // towards the engine; everything after it goes through.
+                let asked = Arc::new(AtomicUsize::new(0));
+                let counting = Arc::clone(&asked);
+                let proxy =
+                    TestProxy::start_with(options.clone().knowing("files.test", LOOPBACK), move |_| {
+                        match counting.fetch_add(1, Ordering::SeqCst) {
+                            0 => Answer::through().cut_after(30_000, then),
+                            _ => Answer::through(),
+                        }
+                    });
+                let way = way_of(proxy.kind(), secure);
+                let (lab, watched) = lab_through(&proxy);
+                let lab = lab.trusting(&authority);
+
+                let run = lab
+                    .fetch(&server.url_for_host("files.test", "/broken-once.bin"))
+                    .await;
+
+                let what = format!("{way:?}, {then:?}");
+                assert_file_is(&run.completed().path, content);
+                // The connection broke once and the download went on from what it had: the
+                // file did not start over.
+                assert!(run.report.retries >= 1, "{what}: {:?}", run.events);
+                assert_eq!(run.report.generation, 0, "{what}");
+                assert!(run.fresh_starts().is_empty(), "{what}");
+                assert!(proxy.connections() >= 2, "{what}");
+                assert_eq!(watched.asked(), Vec::<String>::new(), "{what}");
+                assert_private_through(&[&run.report], &proxy, &[&server]);
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_proxy_that_turns_further_connections_away_is_held_to_what_it_accepted_and_the_source_is_not() {
+    let authority = TestAuthority::new("Trusted Test Authority");
+    let content = Content::new(820, 1_500_000);
+    let server = source(content, Some(&authority), Some(1024 * KIB));
+    // A proxy that opens two tunnels and answers every further request for one with "no room".
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counting = Arc::clone(&asked);
+    let proxy =
+        TestProxy::start_with(
+            ProxyOptions::http().knowing("files.test", LOOPBACK),
+            move |_| match counting.fetch_add(1, Ordering::SeqCst) {
+                0 | 1 => Answer::through(),
+                _ => Answer::status(503),
+            },
+        );
+    let (lab, watched) = lab_through(&proxy);
+    let lab = with_connections(lab.trusting(&authority), 4);
+
+    // The engine is kept, so that what it remembers can be asked afterwards.
+    let engine = lab.engine();
+    let mut download = engine.start(lab.request(&server.url_for_host("files.test", "/held.bin")));
+    let mut events = Vec::new();
+    while let Some(event) = download.next_event().await {
+        events.push(event);
+    }
+    let Finished { outcome, report } = download.finished().await;
+
+    let Outcome::Completed(completed) = &outcome else {
+        panic!("{outcome:?}\n{events:#?}");
+    };
+    assert_file_is(&completed.path, content);
+    // Two connections did the work. The two that were turned away were each asked for once,
+    // and not again while the proxy is held to what it accepted.
+    assert_eq!(server.connections(), 2);
+    assert_eq!(server.peak_connections(), 2);
+    assert_eq!(asked.load(Ordering::SeqCst), 4, "{:?}", proxy.passages());
+    assert_eq!(report.connections_opened, 4);
+
+    // What the proxy showed is remembered for the proxy: two is what it accepts for now. The
+    // source was not reached by the connections that were turned away, and nothing is held
+    // against it.
+    let now = Instant::now();
+    let remembered = engine.connections().proxy(&proxy.url(), now);
+    assert_eq!(remembered.learned_ceiling, Some(2));
+    assert_eq!(remembered.open, 0);
+    let origin = network_manager::parse_url(&server.url_for_host("files.test", "/"))
+        .unwrap()
+        .url
+        .origin();
+    assert_eq!(engine.connections().host(&origin, now).learned_ceiling, None);
+
+    assert_eq!(watched.asked(), Vec::<String>::new());
+    assert_private_through(&[&report], &proxy, &[&server]);
 }
 
 #[tokio::test]

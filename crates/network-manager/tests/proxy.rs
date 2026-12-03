@@ -1023,6 +1023,8 @@ async fn a_proxy_that_refuses_a_tunnel_or_answers_it_with_nonsense_is_a_failure_
         );
         assert!(error.detail.contains(words), "{answer:?}: {error}");
         assert!(!error.turned_away, "{answer:?}");
+        // "No room at the moment" is a proxy turning a connection away, and is remembered so.
+        assert_eq!(error.proxy_turned_away, words == "with 503", "{answer:?}");
         if matches!(code, ErrorCode::HttpError) && words.starts_with("with") {
             assert!(error.detail.contains(&destination), "{error}");
         }
@@ -1675,6 +1677,72 @@ async fn what_an_https_proxy_is_asked_and_told_is_what_an_http_proxy_is_under_tl
     proxy.assert_downloads_only();
 }
 
+#[tokio::test]
+async fn what_a_proxy_has_shown_holds_for_every_connection_through_it_and_not_for_the_source() {
+    let server = file_server(Content::new(51, 100_000));
+    let proxy = TestProxy::start(
+        ProxyOptions::socks5()
+            .knowing("files.test", LOOPBACK)
+            .knowing("mirror.test", LOOPBACK),
+    );
+    let resolver = Watched::new();
+    let session = session(&resolver, through(&proxy.url()));
+    let files = url(&server.url_for_host("files.test", "/file"));
+    let mirror = url(&server.url_for_host("mirror.test", "/file"));
+    let manager = session.slot().manager();
+
+    // One connection through the proxy, at rest on its line. It counts at its host as it does
+    // without a proxy, and at the proxy as well.
+    let first = session.line();
+    drop(
+        first
+            .send(&Request::head(files.clone()), Hop::First)
+            .await
+            .unwrap(),
+    );
+    assert!(first.has_connection());
+    let now = Instant::now();
+    assert_eq!(manager.proxy(&proxy.url(), now).open, 1);
+    assert_eq!(manager.host(&files.origin(), now).open, 1);
+
+    // The proxy has just turned a further connection away, as whoever runs the connections
+    // says when it did. One connection is what the proxy accepts for now. Nothing is learned
+    // about the source: it was not reached.
+    assert_eq!(
+        session
+            .slot()
+            .turned_away_by_the_proxy(&files.origin(), now, Duration::from_secs(60)),
+        Some(1)
+    );
+    assert_eq!(manager.proxy(&proxy.url(), now).learned_ceiling, Some(1));
+    assert_eq!(manager.host(&files.origin(), now).learned_ceiling, None);
+
+    // A further line, to another source through the same proxy, waits for room at the proxy
+    // and opens nothing meanwhile.
+    let second = session.line();
+    let request = Request::head(mirror.clone());
+    let waiting = second.send(&request, Hop::First);
+    tokio::pin!(waiting);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(200), &mut waiting)
+            .await
+            .is_err()
+    );
+    assert_eq!(proxy.connections(), 1);
+    assert_eq!(session.connection_count().open, 1);
+
+    // When the first connection is closed there is room, and the request goes through.
+    first.close();
+    let response = tokio::time::timeout(Duration::from_secs(5), &mut waiting)
+        .await
+        .expect("the request waits no longer than the proxy has no room")
+        .unwrap();
+    assert_eq!(response.head().status, 200);
+    assert_eq!(proxy.connections(), 2);
+    assert_eq!(resolver.asked(), Vec::<String>::new());
+    proxy.assert_downloads_only();
+}
+
 // ---------------------------------------------------------------------------------------------
 // A proxy that is not there
 // ---------------------------------------------------------------------------------------------
@@ -1699,7 +1767,9 @@ async fn a_proxy_that_cannot_be_reached_is_a_failure_of_the_proxy_and_not_of_the
         "{error}"
     );
     // It was not the source that turned a connection away: nothing is held against the source.
+    // It was the proxy, and that is what is remembered.
     assert!(!error.turned_away, "{error}");
+    assert!(error.proxy_turned_away, "{error}");
     let record = session_one.connections();
     assert_eq!(record.requested, [format!("files.test:{}", server.port())]);
     assert_eq!(record.via.len(), 1);
@@ -1719,6 +1789,7 @@ async fn a_proxy_that_cannot_be_reached_is_a_failure_of_the_proxy_and_not_of_the
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::NetDns, "{missing}: {error}");
         assert!(error.transient, "{missing}");
+        assert!(!error.turned_away && !error.proxy_turned_away, "{missing}");
         assert!(
             error.detail.starts_with(&format!("the proxy {setting}: ")),
             "{error}"
