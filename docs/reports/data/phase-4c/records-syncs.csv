@@ -1,0 +1,53 @@
+"scenario","run","what","download","at_ms","took_ms","written_mib","writes","writing_ms","downloads"
+"large","1","sync","","38139.033","5149.568","8192","8194","34649.163",""
+"large","1","sync","","43288.935","3.6","0","0","0",""
+"large-records","1","sync of a checkpoint","1","26907.181","5805.714","2126","2126","25405.765",""
+"large-records","1","sync of a checkpoint","1","32720.736","708.118","16","16","7.777",""
+"large-records","1","sync of a checkpoint","1","50231.382","1483.853","1211","1211","16428.33",""
+"large-records","1","sync of a checkpoint","1","52716.281","3814.938","909","909","479.54",""
+"large-records","1","sync of a checkpoint","1","62728.834","1950.473","2191","2191","5591.008",""
+"large-records","1","sync","1","69854.361","1820.607","1739","1740","4629.325",""
+"large-records","1","sync","1","71680.319","2.509","0","0","0",""
+"large-records","1","transaction of a checkpoint","","32713.132","0.302","","","","1"
+"large-records","1","transaction of a checkpoint","","33428.912","0.324","","","","1"
+"large-records","1","transaction of a checkpoint","","51716.008","0.431","","","","1"
+"large-records","1","transaction of a checkpoint","","56531.3","0.241","","","","1"
+"large-records","1","transaction of a checkpoint","","64679.379","0.401","","","","1"
+"line","1","sync","","32028.025","363.558","1024","1048","583.83",""
+"line","1","sync","","32391.683","0.276","0","0","0",""
+"line-records","1","sync of a checkpoint","1","10046.67","147.001","318.79","328","152.072",""
+"line-records","1","sync of a checkpoint","1","20046.746","150.298","320.36","327","168.671",""
+"line-records","1","sync of a checkpoint","1","30053.867","160.778","320.6","327","166.002",""
+"line-records","1","sync","1","32041.573","34.704","64.25","66","37.756",""
+"line-records","1","sync","1","32077.846","0.208","0","0","0",""
+"line-records","1","transaction of a checkpoint","","10193.734","0.417","","","","1"
+"line-records","1","transaction of a checkpoint","","20197.385","0.321","","","","1"
+"line-records","1","transaction of a checkpoint","","30217.065","0.282","","","","1"
+"series","1","sync",,"1784.013","538.079","2048","2048","1360.207",
+"series","1","sync",,"2322.291","0.222","0","0","0",
+"series-records","1","sync of a checkpoint","1","1047.467","1782.255","1298","1298","692.4",
+"series-records","1","sync of a checkpoint","1","2955.043","92.538","166","166","108.161",
+"series-records","1","sync","1","3524.794","395.441","584","584","399.556",
+"series-records","1","sync","1","3925.036","10.479","0","0","0",
+"series-records","1","transaction of a checkpoint",,"2830.201","0.484",,,,"1"
+"series-records","1","transaction of a checkpoint",,"3047.864","0.522",,,,"1"
+"series-records","2","sync of a checkpoint","1","1046.282","718.155","1257","1257","727.089",
+"series-records","2","sync of a checkpoint","1","2048.514","2048.594","392","392","229.996",
+"series-records","2","sync of a checkpoint","1","4105.804","741.605","16","16","8.649",
+"series-records","2","sync of a checkpoint","1","5098.158","11363.297","239","239","190.943",
+"series-records","2","sync","1","16598.184","7415.106","144","144","125.611",
+"series-records","2","sync","1","24015.785","0.308","0","0","0",
+"series-records","2","transaction of a checkpoint",,"1764.807","0.435",,,,"1"
+"series-records","2","transaction of a checkpoint",,"4097.217","0.369",,,,"1"
+"series-records","2","transaction of a checkpoint",,"4847.572","0.575",,,,"1"
+"series-records","2","transaction of a checkpoint",,"16461.782","0.293",,,,"1"
+"series","2","sync",,"18847.179","535.235","2048","2048","17900.189",
+"series","2","sync",,"19382.533","0.343","0","0","0",
+"series","3","sync",,"18695.67","2294.094","2048","2048","18011.77",
+"series","3","sync",,"20990.36","2.025","0","0","0",
+"series-records","3","sync of a checkpoint","1","1226.327","1662.61","1074","1074","850.482",
+"series-records","3","sync of a checkpoint","1","2905.554","47.328","30","30","16.355",
+"series-records","3","sync","1","3629.767","2217.956","944","944","511.276",
+"series-records","3","sync","1","5850.668","1.232","0","0","0",
+"series-records","3","transaction of a checkpoint",,"2889.45","0.499",,,,"1"
+"series-records","3","transaction of a checkpoint",,"2952.94","0.294",,,,"1"

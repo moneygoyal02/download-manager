@@ -18,6 +18,10 @@
                     8 GiB at full speed with the defaults of the Balanced mode, without records
                     and with them, at the product's checkpoint interval of ten seconds. What a
                     checkpoint costs a download is the time its writer stands still for the sync
+      line, line-records
+                    1 GiB from a server that sends 32 MiB a second in all, without records and with
+                    them at the product's interval: a checkpoint while the network is the slow
+                    side, as it is on most lines, and the disk has little to catch up with
       series, series-records
                     2 GiB at full speed, without records and with a checkpoint every second
       pause-1, pause-8
@@ -43,14 +47,16 @@
                     engine, threads, and how many transactions the checkpoints of three downloads
                     are
 
-    Scenarios that are compared run in turns: run 1 of each, then run 2 of each.
+    Scenarios that are compared run in turns, and the turn changes direction with every round:
+    run 1 of each in the order above, run 2 of each in the opposite order, and so on. A drive that
+    is slower after a large file than before it then meets both sides of a comparison.
 
     Every file is written below `target\tmp`, compared with the SHA-256 the server generated, and
     deleted before the next run. The results go to `docs\reports\data\phase-4c`. Other programs
     keep running while this measures; the system's processor load during each run is recorded.
 
     Nothing is installed and no elevation is needed. With the defaults the script writes about
-    39 GiB in all and never has more than 8 GiB on the disk at once.
+    41 GiB in all and never has more than 8 GiB on the disk at once.
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\engine-measure-records.ps1
@@ -86,6 +92,8 @@ $gibibyte = 1024 * $mebibyte
 $catalogue = [ordered]@{
     "large"           = @{ Kind = "whole"; Mebibytes = 8192; Runs = 1; ServerThreads = 8 }
     "large-records"   = @{ Kind = "whole"; Mebibytes = 8192; Runs = 1; ServerThreads = 8; Records = $true }
+    "line"            = @{ Kind = "whole"; Mebibytes = 1024; Runs = 1; RateTotal = 32 * $mebibyte }
+    "line-records"    = @{ Kind = "whole"; Mebibytes = 1024; Runs = 1; RateTotal = 32 * $mebibyte; Records = $true }
     "series"          = @{ Kind = "whole"; Mebibytes = 2048; Runs = 3; ServerThreads = 8 }
     "series-records"  = @{ Kind = "whole"; Mebibytes = 2048; Runs = 3; ServerThreads = 8; Records = $true; IntervalMilliseconds = 1000 }
     "pause-1"         = @{ Kind = "pause"; Mebibytes = 512; Runs = 3; MaxConnections = 1 }
@@ -367,6 +375,31 @@ function Get-Event {
 $runRows = New-Object System.Collections.Generic.List[object]
 $syncRows = New-Object System.Collections.Generic.List[object]
 $pauseRows = New-Object System.Collections.Generic.List[object]
+$progressRows = New-Object System.Collections.Generic.List[object]
+
+# Writes down the numbers a run printed second by second: where its downloads stood, and how fast
+# they were.
+function Add-ProgressRows {
+    param([Parameter(Mandatory)][string]$Scenario, [Parameter(Mandatory)][int]$Run, [Parameter(Mandatory)]$Measured)
+    foreach ($object in $Measured.Objects) {
+        if ($object.event -ne "progress") {
+            continue
+        }
+        $download = $null
+        if ($null -ne $object.PSObject.Properties["id"]) {
+            $download = $object.id
+        }
+        $progressRows.Add([pscustomobject]@{
+                scenario         = $Scenario
+                run              = $Run
+                download         = $download
+                at_ms            = $object.at_ms
+                connections      = $object.connections
+                bytes            = $object.bytes
+                bytes_per_second = $object.bytes_per_second
+            })
+    }
+}
 
 # The sum of one column of some rows.
 function Get-Sum {
@@ -592,6 +625,7 @@ function Invoke-WholeRun {
             $databaseBytes = (Get-Item -LiteralPath (Join-Path $data "dlm.sqlite3")).Length
         }
         $sums = Add-SyncRows -Scenario $Scenario -Run $Run -Timings $measured.Timings
+        Add-ProgressRows -Scenario $Scenario -Run $Run -Measured $measured
         Add-RunRow -Scenario $Scenario -Run $Run -Settings $settings -Measured $measured -Bytes $bytes -Fetched $bytes `
             -Summary $summary -HashOk $hashOk -Sums $sums -DatabaseBytes $databaseBytes
     } finally {
@@ -773,6 +807,7 @@ function Invoke-ThreeRun {
         }
         $databaseBytes = (Get-Item -LiteralPath (Join-Path $data "dlm.sqlite3")).Length
         $sums = Add-SyncRows -Scenario $Scenario -Run $Run -Timings $measured.Timings
+        Add-ProgressRows -Scenario $Scenario -Run $Run -Measured $measured
         Add-RunRow -Scenario $Scenario -Run $Run -Settings $settings -Measured $measured -Bytes (3 * $bytes) -Fetched (3 * $bytes - $heldBefore) `
             -Summary $summary -HashOk $hashOk -Sums $sums -DatabaseBytes $databaseBytes
     } finally {
@@ -789,9 +824,14 @@ foreach ($scenario in $Scenarios) {
     $mostRuns = [Math]::Max($mostRuns, (Get-ScenarioRuns $catalogue[$scenario].Runs))
 }
 try {
-    # In turns: run 1 of every scenario, then run 2 of every scenario that has one.
+    # In turns: run 1 of every scenario, then run 2 of every scenario that has one, in the
+    # opposite order.
     foreach ($run in 1..$mostRuns) {
-        foreach ($scenario in $catalogue.Keys) {
+        $order = @($catalogue.Keys)
+        if ($run % 2 -eq 0) {
+            [array]::Reverse($order)
+        }
+        foreach ($scenario in $order) {
             if ($Scenarios -notcontains $scenario -or $run -gt (Get-ScenarioRuns $catalogue[$scenario].Runs)) {
                 continue
             }
@@ -838,6 +878,7 @@ $conditions = [pscustomobject]@{
 $runsFile = Join-Path $OutputFolder "records-runs.csv"
 $syncsFile = Join-Path $OutputFolder "records-syncs.csv"
 $pausesFile = Join-Path $OutputFolder "records-pauses.csv"
+$progressFile = Join-Path $OutputFolder "records-progress.csv"
 $summaryFile = Join-Path $OutputFolder "records-summary.json"
 
 # A scenario that was measured again replaces its earlier rows. The rows of the others stay, so
@@ -858,6 +899,7 @@ function Merge-Rows {
 
 $allRuns = @(Merge-Rows -Path $runsFile -New $runRows.ToArray())
 $null = Merge-Rows -Path $syncsFile -New $syncRows.ToArray()
+$null = Merge-Rows -Path $progressFile -New $progressRows.ToArray()
 $allPauses = @(Merge-Rows -Path $pausesFile -New $pauseRows.ToArray())
 
 $earlier = @()
@@ -953,9 +995,9 @@ if ($wrong.Count -gt 0) {
 
 # The rule that was set before the runs (docs/phase-4c-plan.md, section 9): at the product's
 # interval the writer may stand still for its checkpoints for 5 % of a run at most.
-$atTheProductsInterval = @($runRows | Where-Object { $_.scenario -eq "large-records" })
+$atTheProductsInterval = @($runRows | Where-Object { @("large-records", "line-records") -contains $_.scenario })
 foreach ($row in $atTheProductsInterval) {
-    $what = "at the product's interval the writer stood still for its checkpoints for $($row.standstill_percent) % of run $($row.run) ($($row.checkpoints) checkpoints, $($row.checkpoint_sync_ms) ms of $($row.seconds) s)"
+    $what = "at the product's interval the writer stood still for its checkpoints for $($row.standstill_percent) % of run $($row.run) of $($row.scenario) ($($row.checkpoints) checkpoints, $($row.checkpoint_sync_ms) ms of $($row.seconds) s)"
     if ($row.standstill_percent -le 5) {
         Write-Host "ok    $what"
     } else {
