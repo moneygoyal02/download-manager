@@ -22,11 +22,14 @@ mod waits;
 mod writer;
 
 pub use hash::Sha256Digest;
-pub use map::{MapError, SMALLEST_SEGMENT, Segment, SegmentId, SegmentMap, WorkerId};
+pub use map::{
+    MapError, SMALLEST_SEGMENT, Segment, SegmentId, SegmentMap, StoredPart, WorkerId, held_ranges,
+    stored_parts,
+};
 pub use pool::{Block, BufferPool, GUARANTEED_BLOCKS, PoolShare, PoolStatistics};
 #[cfg(feature = "testing")]
 pub use sink::testing;
 pub use sink::{FileSink, PartialFile};
 pub use spans::{Span, SpanLimits, next_span};
 pub use waits::{Wait, WaitLedger};
-pub use writer::{Allocation, WriteFailure, Writer};
+pub use writer::{Allocation, Durable, WriteFailure, Writer};

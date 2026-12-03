@@ -77,6 +77,49 @@ impl PartialFile {
             file: PositionalFile::create_new(path)?,
         })
     }
+
+    /// Opens the partial file of a download that is taken up again. A link under its name is
+    /// not followed, and a file opened this way can also be read.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` if the file is gone; `InvalidInput` if its name is a link or not a plain
+    /// file; otherwise what the operating system reports.
+    pub fn reopen(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            file: PositionalFile::open_existing(path)?,
+        })
+    }
+
+    /// How long the file is.
+    ///
+    /// # Errors
+    ///
+    /// What the operating system reports.
+    pub fn len(&self) -> io::Result<u64> {
+        self.file.len()
+    }
+
+    /// Whether the file holds nothing.
+    ///
+    /// # Errors
+    ///
+    /// What the operating system reports.
+    pub fn is_empty(&self) -> io::Result<bool> {
+        self.file.is_empty()
+    }
+
+    /// Fills `buffer` with the bytes of the file that start at `offset`: for comparing what a
+    /// server sends again with what is on the disk (docs/download-engine.md, section 10). Only
+    /// a file that was opened with [`PartialFile::reopen`] can be read.
+    ///
+    /// # Errors
+    ///
+    /// `UnexpectedEof` if the file ends before the buffer is full; otherwise what the operating
+    /// system reports.
+    pub fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        self.file.read_exact_at(offset, buffer)
+    }
 }
 
 impl FileSink for PartialFile {

@@ -109,6 +109,89 @@ pub enum MapError {
     CannotSplit { segment: SegmentId, at: u64 },
     #[error("generation {given} does not come after generation {current}")]
     NotALaterGeneration { current: u64, given: u64 },
+    #[error("the stored parts do not make up a file of {total} bytes: {problem}")]
+    PartsDoNotMakeTheFile { total: u64, problem: String },
+}
+
+/// A part of a file as it is kept between two runs of a download: what is on the disk for sure,
+/// with the gap behind it (docs/download-engine.md, section 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredPart {
+    /// Where the part begins.
+    pub first: u64,
+    /// The last byte of the gap behind the part; of the part itself where there is no gap.
+    pub last: u64,
+    /// How many bytes from `first` on are held.
+    pub held: u64,
+}
+
+impl StoredPart {
+    pub const fn length(&self) -> u64 {
+        self.last - self.first + 1
+    }
+
+    pub const fn is_complete(&self) -> bool {
+        self.held == self.length()
+    }
+}
+
+/// What to store of a file of `total` bytes of which the ranges `durable` are on the disk for
+/// sure: each range with the gap behind it as one part. The ranges are first byte and the byte
+/// after the last, in order and not touching, as the writer gives them at a checkpoint. A file
+/// that begins with a gap has a first part that holds nothing; a file without bytes has no parts.
+pub fn stored_parts(durable: &[(u64, u64)], total: u64) -> Vec<StoredPart> {
+    let mut parts: Vec<StoredPart> = Vec::with_capacity(durable.len() + 1);
+    let mut covered = 0_u64;
+    for &(first, end) in durable {
+        let first = first.min(total);
+        let end = end.min(total);
+        if first >= end {
+            continue;
+        }
+        match parts.last_mut() {
+            // The gap before this range belongs to the part before it.
+            Some(previous) => previous.last = first - 1,
+            // The file begins with a gap.
+            None if first > 0 => parts.push(StoredPart {
+                first: 0,
+                last: first - 1,
+                held: 0,
+            }),
+            None => {}
+        }
+        parts.push(StoredPart {
+            first,
+            last: end - 1,
+            held: end - first,
+        });
+        covered = end;
+    }
+    if total > 0 {
+        match parts.last_mut() {
+            Some(last) => last.last = total - 1,
+            None => parts.push(StoredPart {
+                first: 0,
+                last: total - 1,
+                held: 0,
+            }),
+        }
+    }
+    debug_assert!(covered <= total);
+    parts
+}
+
+/// The ranges of a file that stored parts say are held: first byte and the byte after the last,
+/// in order, joined where they touch.
+pub fn held_ranges(parts: &[StoredPart]) -> Vec<(u64, u64)> {
+    let mut ranges: Vec<(u64, u64)> = Vec::with_capacity(parts.len());
+    for part in parts.iter().filter(|part| part.held > 0) {
+        let end = part.first + part.held;
+        match ranges.last_mut() {
+            Some(previous) if previous.1 == part.first => previous.1 = end,
+            _ => ranges.push((part.first, end)),
+        }
+    }
+    ranges
 }
 
 /// The segments of one file in one generation of its download.
@@ -142,6 +225,81 @@ impl SegmentMap {
         map.begin(0);
         map.changed();
         map
+    }
+
+    /// The map of a file that is taken up again: one segment for each stored part, fetched as
+    /// far as the part is held, and owned by nobody. Parts that are held to their end and lie
+    /// next to each other become one segment.
+    ///
+    /// # Errors
+    ///
+    /// If the parts are not the file: they must follow each other from its first byte to its
+    /// last without a gap between them, and none may hold more than its length. Nothing can be
+    /// continued from a record that says otherwise.
+    pub fn restore(total: u64, generation: u64, parts: &[StoredPart]) -> Result<Self, MapError> {
+        let refuse = |problem: String| Err(MapError::PartsDoNotMakeTheFile { total, problem });
+        let mut map = Self {
+            total,
+            generation,
+            segments: Vec::with_capacity(parts.len()),
+            next_id: 0,
+            received: 0,
+            #[cfg(debug_assertions)]
+            seen: Vec::new(),
+        };
+        let mut next_first = 0_u64;
+        for part in parts {
+            if part.first != next_first {
+                return refuse(format!(
+                    "a part begins at byte {}, and the part before it ended at {next_first}",
+                    part.first
+                ));
+            }
+            if part.last < part.first || part.last >= total {
+                return refuse(format!(
+                    "a part runs from byte {} to byte {}",
+                    part.first, part.last
+                ));
+            }
+            if part.held > part.length() {
+                return refuse(format!(
+                    "the part from byte {} to byte {} is said to hold {} bytes",
+                    part.first, part.last, part.held
+                ));
+            }
+            let id = map.fresh_id();
+            let cursor = part.first + part.held;
+            map.segments.push(Segment {
+                id,
+                first: part.first,
+                last: part.last,
+                cursor,
+                requested: cursor,
+                owner: None,
+            });
+            map.received += part.held;
+            next_first = part.last + 1;
+        }
+        if next_first != total {
+            return refuse(format!("the parts end at byte {next_first}"));
+        }
+        map.changed();
+        map.coalesce();
+        Ok(map)
+    }
+
+    /// What the segments hold, as parts to store: every segment as far as it has been handed to
+    /// the writer. This is what was *received*, which a checkpoint may not claim; what is on
+    /// the disk for sure is the writer's to say ([`stored_parts`]).
+    pub fn parts(&self) -> Vec<StoredPart> {
+        self.segments
+            .iter()
+            .map(|segment| StoredPart {
+                first: segment.first,
+                last: segment.last,
+                held: segment.received(),
+            })
+            .collect()
     }
 
     /// Replaces all segments by one that nobody owns, fetched up to `cursor`.
@@ -1532,5 +1690,163 @@ mod tests {
 
     fn total_of(map: &SegmentMap) -> u64 {
         map.total()
+    }
+
+    fn part(first: u64, last: u64, held: u64) -> StoredPart {
+        StoredPart { first, last, held }
+    }
+
+    #[test]
+    fn what_is_on_the_disk_is_stored_as_parts_with_the_gaps_behind_them() {
+        // Nothing yet: one part that holds nothing.
+        assert_eq!(stored_parts(&[], 1_000), [part(0, 999, 0)]);
+        // From the start, with a gap behind.
+        assert_eq!(stored_parts(&[(0, 300)], 1_000), [part(0, 999, 300)]);
+        // Two parts that lie apart, each with its gap.
+        assert_eq!(
+            stored_parts(&[(0, 300), (600, 700)], 1_000),
+            [part(0, 599, 300), part(600, 999, 100)]
+        );
+        // A file that begins with a gap has a first part that holds nothing.
+        assert_eq!(
+            stored_parts(&[(400, 1_000)], 1_000),
+            [part(0, 399, 0), part(400, 999, 600)]
+        );
+        // The whole file is one part without a gap.
+        assert_eq!(stored_parts(&[(0, 1_000)], 1_000), [part(0, 999, 1_000)]);
+        assert!(stored_parts(&[(0, 1_000)], 1_000)[0].is_complete());
+        // A file without bytes has no parts, and a range that is none counts for nothing.
+        assert_eq!(stored_parts(&[], 0), []);
+        assert_eq!(stored_parts(&[(5, 5)], 10), [part(0, 9, 0)]);
+
+        // And back: what parts say is held.
+        assert_eq!(
+            held_ranges(&[part(0, 599, 300), part(600, 999, 100)]),
+            [(0, 300), (600, 700)]
+        );
+        assert_eq!(
+            held_ranges(&[part(0, 399, 0), part(400, 999, 600)]),
+            [(400, 1_000)]
+        );
+        // Parts that are held to their end and touch are one range.
+        assert_eq!(held_ranges(&[part(0, 499, 500), part(500, 999, 200)]), [(0, 700)]);
+        assert_eq!(held_ranges(&[]), []);
+    }
+
+    #[test]
+    fn a_file_that_is_taken_up_again_gets_a_segment_for_each_part() {
+        let parts = [part(0, 599, 300), part(600, 999, 100)];
+        let map = SegmentMap::restore(1_000, 4, &parts).unwrap();
+        assert_eq!(map.generation(), 4);
+        assert_eq!(total_of(&map), 1_000);
+        assert_eq!(layout(&map), [(0, 599, 300, None), (600, 999, 700, None)]);
+        assert_eq!(map.received(), 400);
+        assert_eq!(map.remaining(), 600);
+        assert_eq!(map.contiguous(), 300);
+        assert!(!map.is_complete());
+        assert_eq!(map.parts(), parts);
+
+        // Nobody has asked for anything, so everything that is not held can be given out.
+        assert_eq!(map.unrequested(), 600);
+        assert!(map.has_work_for_another(1));
+
+        // Parts that are held to their end and lie next to each other become one segment.
+        let map = SegmentMap::restore(
+            1_000,
+            0,
+            &[part(0, 399, 400), part(400, 699, 300), part(700, 999, 10)],
+        )
+        .unwrap();
+        assert_eq!(layout(&map), [(0, 699, 700, None), (700, 999, 710, None)]);
+
+        // A complete file, and one without bytes.
+        let map = SegmentMap::restore(1_000, 0, &[part(0, 999, 1_000)]).unwrap();
+        assert!(map.is_complete());
+        let map = SegmentMap::restore(0, 0, &[]).unwrap();
+        assert!(map.is_complete() && map.segments().is_empty());
+    }
+
+    #[test]
+    fn parts_that_are_not_the_file_are_refused() {
+        let refused = |total: u64, parts: &[StoredPart]| match SegmentMap::restore(total, 0, parts) {
+            Err(MapError::PartsDoNotMakeTheFile { problem, .. }) => problem,
+            other => panic!("{other:?}"),
+        };
+        assert!(refused(1_000, &[]).contains("end at byte 0"));
+        assert!(refused(1_000, &[part(0, 499, 100)]).contains("end at byte 500"));
+        assert!(refused(1_000, &[part(0, 499, 100), part(600, 999, 0)]).contains("begins at byte 600"));
+        assert!(refused(1_000, &[part(0, 499, 100), part(400, 999, 0)]).contains("begins at byte 400"));
+        assert!(refused(1_000, &[part(10, 999, 0)]).contains("begins at byte 10"));
+        assert!(refused(1_000, &[part(0, 1_000, 0)]).contains("to byte 1000"));
+        assert!(refused(1_000, &[part(0, 999, 1_001)]).contains("hold 1001 bytes"));
+        assert!(refused(0, &[part(0, 0, 0)]).contains("to byte 0"));
+    }
+
+    /// Ranges of a file of `total` bytes that do not touch: what a writer could report.
+    fn ranges_within(total: u64) -> impl Strategy<Value = Vec<(u64, u64)>> {
+        proptest::collection::vec(0..=total, 0..12).prop_map(|mut cuts| {
+            cuts.sort_unstable();
+            cuts.dedup();
+            // Every second stretch between two cuts is held. The cuts differ, so no two of
+            // the stretches touch.
+            cuts.as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&[first, end]| (first, end))
+                .collect()
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn what_is_stored_of_a_file_comes_back_as_it_was(
+            (total, durable) in (1_u64..5_000).prop_flat_map(|total| (Just(total), ranges_within(total)))
+        ) {
+            let parts = stored_parts(&durable, total);
+            // The parts are the file, from its first byte to its last.
+            let map = SegmentMap::restore(total, 0, &parts).unwrap();
+            prop_assert_eq!(map.check(), Ok(()));
+            prop_assert_eq!(map.received(), durable.iter().map(|(first, end)| end - first).sum::<u64>());
+            // What they say is held is what was on the disk, and stored again it is the same.
+            prop_assert_eq!(held_ranges(&parts), durable.clone());
+            prop_assert_eq!(held_ranges(&map.parts()), durable.clone());
+            prop_assert_eq!(stored_parts(&held_ranges(&map.parts()), total), stored_parts(&durable, total));
+        }
+
+        #[test]
+        fn a_file_that_is_taken_up_again_is_asked_for_what_is_missing_and_for_nothing_else(
+            (total, durable) in (1_u64..5_000).prop_flat_map(|total| (Just(total), ranges_within(total))),
+            workers in 1_u32..5,
+            span in 1_u64..700,
+            smallest in 1_u64..300,
+        ) {
+            let mut map = SegmentMap::restore(total, 0, &stored_parts(&durable, total)).unwrap();
+            // How often each byte is asked of a server.
+            let mut asked = vec![0_u8; usize::try_from(total).unwrap()];
+            let mut rounds = 0;
+            while !map.is_complete() {
+                rounds += 1;
+                prop_assert!(rounds < 100_000, "the download does not end");
+                for worker in (0..workers).map(WorkerId) {
+                    let id = match map.segment_of(worker) {
+                        Some(segment) => segment.id,
+                        None => match map.next_work(worker, smallest).unwrap() {
+                            Some(id) => id,
+                            None => continue,
+                        },
+                    };
+                    let given = map.request(id, worker, span).unwrap();
+                    for byte in given.first..=given.last {
+                        asked[usize::try_from(byte).unwrap()] += 1;
+                    }
+                    map.advance(id, worker, given.length()).unwrap();
+                }
+            }
+            for (byte, count) in asked.iter().enumerate() {
+                let held = durable.iter().any(|&(first, end)| (first..end).contains(&(byte as u64)));
+                prop_assert_eq!(*count, u8::from(!held), "byte {}", byte);
+            }
+            prop_assert_eq!(map.check(), Ok(()));
+        }
     }
 }

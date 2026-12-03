@@ -67,6 +67,31 @@ pub enum Allocation {
     Refused(String),
 }
 
+/// What of a file is on the disk for sure, as the writer says it at a checkpoint
+/// (docs/download-engine.md, section 9).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Durable {
+    /// The generation these parts belong to.
+    pub generation: u64,
+    /// The parts of the file that were written before the sync: ranges of first byte and the
+    /// byte after the last, in order and joined where they touch.
+    pub parts: Vec<(u64, u64)>,
+    /// How many bytes that is.
+    pub bytes: u64,
+    /// Whether the volume put them on the disk when it was asked. A volume that says it cannot
+    /// leaves the download going, with the mark that what is recorded of it may not be there
+    /// after a power cut (section 8.5).
+    pub synced: bool,
+}
+
+/// Whether a failed sync says that the volume cannot sync at all, and not that it failed to.
+fn cannot_sync(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+    )
+}
+
 enum Command {
     Write {
         generation: u64,
@@ -75,6 +100,9 @@ enum Command {
     },
     /// Write everything queued before this, sync, and report how many bytes the file holds.
     Sync(oneshot::Sender<Result<u64, WriteFailure>>),
+    /// Write everything queued before this, sync, and report which parts of the file that makes
+    /// safe.
+    Checkpoint(oneshot::Sender<Result<Durable, WriteFailure>>),
     /// Start over: empty the destination and accept only writes of this generation from now on.
     Restart {
         generation: u64,
@@ -106,6 +134,8 @@ struct Shared {
     failure: Mutex<Option<WriteFailure>>,
     /// A write beyond the end of the data took far longer than a write should.
     slow_beyond_the_end: AtomicBool,
+    /// The volume said that it cannot put a file on the disk on request.
+    cannot_sync: AtomicBool,
 }
 
 impl Shared {
@@ -138,11 +168,37 @@ impl Writer {
     ///
     /// If `queue_length` is zero.
     pub fn start(sink: Box<dyn FileSink>, queue_length: usize) -> Self {
+        Self::resume(sink, queue_length, 0, Vec::new())
+    }
+
+    /// Starts a writer for a file that is taken up again: `held` are the parts of it that are
+    /// in `sink` already, as ranges of first byte and the byte after the last, in order and not
+    /// touching. Only writes of `generation` are accepted, and none that would cover a byte of
+    /// a part that is held.
+    ///
+    /// Must be called inside a tokio runtime, as [`Writer::start`].
+    ///
+    /// # Panics
+    ///
+    /// If `queue_length` is zero.
+    pub fn resume(
+        sink: Box<dyn FileSink>,
+        queue_length: usize,
+        generation: u64,
+        held: Vec<(u64, u64)>,
+    ) -> Self {
         let (commands, queue) = mpsc::channel(queue_length);
         let shared = Arc::new(Shared::default());
+        let mut written = Written::default();
+        for (first, end) in held {
+            if first < end && !written.overlaps(first, end) {
+                written.add(first, end);
+            }
+        }
+        shared.written.store(written.bytes(), Ordering::Release);
         let thread = tokio::task::spawn_blocking({
             let shared = Arc::clone(&shared);
-            move || run(sink, queue, &shared)
+            move || run(sink, queue, &shared, generation, written)
         });
         Self {
             commands,
@@ -188,6 +244,28 @@ impl Writer {
             .await
             .map_err(|_| WriteFailure::stopped())?;
         answer.await.map_err(|_| WriteFailure::stopped())?
+    }
+
+    /// A checkpoint: waits until everything handed over so far is written and on the disk, and
+    /// returns the parts of the file that are safe from then on. A block that is handed over
+    /// while this waits is not among them.
+    ///
+    /// # Errors
+    ///
+    /// As [`Writer::sync`].
+    pub async fn checkpoint(&self) -> Result<Durable, WriteFailure> {
+        let (reply, answer) = oneshot::channel();
+        self.commands
+            .send(Command::Checkpoint(reply))
+            .await
+            .map_err(|_| WriteFailure::stopped())?;
+        answer.await.map_err(|_| WriteFailure::stopped())?
+    }
+
+    /// Whether the volume has put the file on the disk whenever it was asked. `false` once it
+    /// said that it cannot (docs/download-engine.md, section 8.5).
+    pub fn volume_syncs(&self) -> bool {
+        !self.shared.cannot_sync.load(Ordering::Acquire)
     }
 
     /// Starts the download over: the destination is emptied, and from now on only writes of
@@ -352,6 +430,11 @@ impl Written {
         }
     }
 
+    /// How many bytes the ranges hold.
+    fn bytes(&self) -> u64 {
+        self.ranges.iter().map(|(first, end)| end - first).sum()
+    }
+
     /// Keeps what lies before `length`.
     fn cut_to(&mut self, length: u64) {
         self.ranges.retain(|(first, _)| *first < length);
@@ -361,11 +444,33 @@ impl Written {
     }
 }
 
-fn run(mut sink: Box<dyn FileSink>, mut queue: mpsc::Receiver<Command>, shared: &Shared) {
-    let mut current_generation = 0_u64;
+/// Puts the file on the disk. A volume that says it cannot is noted, and the download goes on;
+/// a volume that fails to is a failure.
+fn sync(sink: &mut dyn FileSink, shared: &Shared) -> Result<(), WriteFailure> {
+    match sink.sync() {
+        Ok(()) => Ok(()),
+        Err(error) if cannot_sync(&error) => {
+            shared.cannot_sync.store(true, Ordering::Release);
+            Ok(())
+        }
+        Err(error) => {
+            let failure = WriteFailure::from_io("syncing", &error);
+            shared.set_failure(Some(failure.clone()));
+            Err(failure)
+        }
+    }
+}
+
+fn run(
+    mut sink: Box<dyn FileSink>,
+    mut queue: mpsc::Receiver<Command>,
+    shared: &Shared,
+    generation: u64,
+    mut written: Written,
+) {
+    let mut current_generation = generation;
     // The first failure. Nothing is written after it until the download starts over.
     let mut failed = false;
-    let mut written = Written::default();
     // Once the file has been given its full length: how long a write beyond the end of the data
     // may take before it is the mark of a volume that fills in zeros.
     let mut slow_after: Option<Duration> = None;
@@ -413,16 +518,24 @@ fn run(mut sink: Box<dyn FileSink>, mut queue: mpsc::Receiver<Command>, shared: 
             Command::Sync(reply) => {
                 let outcome = match shared.failure() {
                     Some(failure) => Err(failure),
-                    None => match sink.sync() {
-                        Ok(()) => Ok(shared.written.load(Ordering::Acquire)),
-                        Err(error) => {
-                            let failure = WriteFailure::from_io("syncing", &error);
-                            failed = true;
-                            shared.set_failure(Some(failure.clone()));
-                            Err(failure)
-                        }
-                    },
+                    None => sync(sink.as_mut(), shared).map(|()| shared.written.load(Ordering::Acquire)),
                 };
+                failed |= outcome.is_err();
+                let _ = reply.send(outcome);
+            }
+            Command::Checkpoint(reply) => {
+                let outcome = match shared.failure() {
+                    Some(failure) => Err(failure),
+                    // Every block that was queued before this command has been written by now,
+                    // so the parts are what the sync covers and nothing else.
+                    None => sync(sink.as_mut(), shared).map(|()| Durable {
+                        generation: current_generation,
+                        parts: written.ranges.clone(),
+                        bytes: written.bytes(),
+                        synced: !shared.cannot_sync.load(Ordering::Acquire),
+                    }),
+                };
+                failed |= outcome.is_err();
                 let _ = reply.send(outcome);
             }
             Command::Restart { generation, done } => {
@@ -453,8 +566,7 @@ fn run(mut sink: Box<dyn FileSink>, mut queue: mpsc::Receiver<Command>, shared: 
                 if outcome.is_ok() {
                     current_generation = generation;
                     written.cut_to(length);
-                    let kept: u64 = written.ranges.iter().map(|(first, end)| end - first).sum();
-                    shared.written.store(kept, Ordering::Release);
+                    shared.written.store(written.bytes(), Ordering::Release);
                     slow_after = None;
                     shared.slow_beyond_the_end.store(false, Ordering::Release);
                 } else {
@@ -895,5 +1007,252 @@ mod tests {
         );
         writer.finish().await.unwrap();
         assert_eq!(std::fs::metadata(&path).unwrap().len(), 1 << 20);
+    }
+
+    #[tokio::test]
+    async fn a_checkpoint_says_which_parts_of_the_file_are_safe() {
+        let pool = BufferPool::new(8, 4).register();
+        let sink = MemorySink::new();
+        let writer = Writer::start(Box::new(sink.clone()), 4);
+
+        // Nothing yet.
+        assert_eq!(
+            writer.checkpoint().await.unwrap(),
+            Durable {
+                generation: 0,
+                parts: vec![],
+                bytes: 0,
+                synced: true,
+            }
+        );
+
+        writer
+            .write(0, 0, block_of(&pool, b"12345678").await)
+            .await
+            .unwrap();
+        writer
+            .write(0, 16, block_of(&pool, b"abcdefgh").await)
+            .await
+            .unwrap();
+        let durable = writer.checkpoint().await.unwrap();
+        assert_eq!(durable.parts, [(0, 8), (16, 24)]);
+        assert_eq!(durable.bytes, 16);
+        assert!(durable.synced && writer.volume_syncs());
+        // The sync came after the two writes, and it was a sync.
+        assert_eq!(sink.writes(), [(0, 8), (16, 8)]);
+        assert_eq!(sink.syncs(), 2);
+
+        // The gap is filled: one part.
+        writer
+            .write(0, 8, block_of(&pool, b"ABCDEFGH").await)
+            .await
+            .unwrap();
+        assert_eq!(writer.checkpoint().await.unwrap().parts, [(0, 24)]);
+
+        // A fresh start is a new generation with nothing in it.
+        writer.restart(1).await.unwrap();
+        let durable = writer.checkpoint().await.unwrap();
+        assert_eq!((durable.generation, durable.bytes), (1, 0));
+        assert!(durable.parts.is_empty());
+        writer.finish().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_writer_that_begins_with_parts_writes_on_and_never_over_them() {
+        let pool = BufferPool::new(8, 4).register();
+        let sink = MemorySink::new();
+        // The file as an earlier run left it: sixteen bytes from the start, eight further in.
+        let mut left = sink.clone();
+        left.write_at(0, b"0123456789abcdef").unwrap();
+        left.write_at(32, b"ABCDEFGH").unwrap();
+
+        let writer = Writer::resume(Box::new(sink.clone()), 4, 3, vec![(0, 16), (32, 40)]);
+        assert_eq!(writer.written(), 24);
+        assert_eq!(writer.covered().await.unwrap(), [(0, 16), (32, 40)]);
+
+        // A write of another generation is discarded, as always.
+        writer
+            .write(0, 16, block_of(&pool, b"xxxxxxxx").await)
+            .await
+            .unwrap();
+        // One of this generation lands where it belongs.
+        writer
+            .write(3, 16, block_of(&pool, b"ghijklmn").await)
+            .await
+            .unwrap();
+        let durable = writer.checkpoint().await.unwrap();
+        assert_eq!(durable.generation, 3);
+        assert_eq!(durable.parts, [(0, 24), (32, 40)]);
+        assert_eq!(durable.bytes, 32);
+        assert_eq!(&sink.content()[..24], b"0123456789abcdefghijklmn");
+
+        // A byte that is held is never written a second time.
+        writer.write(3, 36, block_of(&pool, b"????").await).await.unwrap();
+        let failure = writer.sync().await.unwrap_err();
+        assert_eq!(failure.code, ErrorCode::Internal);
+        assert!(failure.detail.contains("a second time"), "{failure:?}");
+        assert_eq!(&sink.content()[32..40], b"ABCDEFGH");
+    }
+
+    #[tokio::test]
+    async fn a_volume_that_cannot_sync_is_noted_and_the_download_goes_on() {
+        for kind in [io::ErrorKind::Unsupported, io::ErrorKind::InvalidInput] {
+            let pool = BufferPool::new(8, 4).register();
+            let sink = MemorySink::new().failing_to_sync(kind);
+            let writer = Writer::start(Box::new(sink.clone()), 4);
+            assert!(writer.volume_syncs());
+
+            writer
+                .write(0, 0, block_of(&pool, b"12345678").await)
+                .await
+                .unwrap();
+            // The parts are reported, with the mark that nothing vouches for them.
+            let durable = writer.checkpoint().await.unwrap();
+            assert_eq!(durable.parts, [(0, 8)]);
+            assert!(!durable.synced, "{kind:?}");
+            assert!(!writer.volume_syncs());
+
+            // And the download can be finished.
+            writer
+                .write(0, 8, block_of(&pool, b"abcdefgh").await)
+                .await
+                .unwrap();
+            assert_eq!(writer.sync().await.unwrap(), 16);
+            assert_eq!(writer.finish().await.unwrap(), 16);
+            assert_eq!(sink.content(), b"12345678abcdefgh");
+        }
+
+        // A volume that fails to sync is another matter: the checkpoint fails, and the download
+        // with it.
+        let sink = MemorySink::new().failing_to_sync(io::ErrorKind::Other);
+        let writer = Writer::start(Box::new(sink), 4);
+        assert!(writer.checkpoint().await.is_err());
+        assert!(writer.volume_syncs());
+    }
+
+    /// The bytes a test writes at `offset`: they say where they belong.
+    fn bytes_at(offset: u64, count: usize) -> Vec<u8> {
+        (0..count)
+            .map(|index| ((offset + index as u64) % 199) as u8)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn after_a_power_cut_the_parts_of_the_last_checkpoint_are_in_the_file() {
+        use crate::sink::testing::{Loss, Power};
+
+        const BLOCK: usize = 512;
+        const BLOCKS: u64 = 64;
+        // Each round writes the blocks of a file in an order of its own, takes a checkpoint
+        // now and then, and loses the power at a moment of its own.
+        for round in 0..150_u64 {
+            let mut generator = round.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+            let mut next = move || {
+                generator ^= generator << 13;
+                generator ^= generator >> 7;
+                generator ^= generator << 17;
+                generator
+            };
+            let mut order: Vec<u64> = (0..BLOCKS).collect();
+            for index in (1..order.len()).rev() {
+                order.swap(index, (next() % (index as u64 + 1)) as usize);
+            }
+            let cut_at = (next() % BLOCKS) as usize;
+            let loss = match round % 3 {
+                0 => Loss::Everything,
+                1 => Loss::Nothing,
+                _ => Loss::Some(next()),
+            };
+
+            let pool = BufferPool::new(BLOCK, 4).register();
+            let memory = MemorySink::new();
+            let power = Power::new();
+            let writer = Writer::start(power.under(Box::new(memory.clone())), 4);
+            // Half of the rounds give the file its length first, as several connections do.
+            if round % 2 == 0 {
+                writer
+                    .allocate(BLOCKS * BLOCK as u64, Duration::from_secs(5))
+                    .await
+                    .unwrap();
+            }
+
+            let mut reported: Vec<(u64, u64)> = Vec::new();
+            for (step, block) in order.iter().enumerate() {
+                if step == cut_at {
+                    power.cut(loss);
+                }
+                let offset = block * BLOCK as u64;
+                let _ = writer
+                    .write(0, offset, block_of(&pool, &bytes_at(offset, BLOCK)).await)
+                    .await;
+                if next() % 4 == 0
+                    && let Ok(durable) = writer.checkpoint().await
+                {
+                    reported = durable.parts;
+                }
+            }
+            // After the cut nothing is reported any more, and the writer ends with a failure.
+            assert!(writer.checkpoint().await.is_err(), "round {round}");
+            let _ = writer.finish().await;
+
+            let aftermath = power.aftermath().expect("the sink was let go of after the cut");
+            assert!(!aftermath.failed, "round {round}");
+            let content = memory.content();
+            for &(first, end) in &reported {
+                assert!(
+                    power.holds(first, end),
+                    "round {round}: {first}..{end} was reported and not synced"
+                );
+                let (from, to) = (first as usize, end as usize);
+                assert!(
+                    to <= content.len(),
+                    "round {round}: {first}..{end} is beyond the file"
+                );
+                assert!(
+                    content[from..to] == bytes_at(first, to - from)[..],
+                    "round {round}: {first}..{end} was reported and is not in the file"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_partial_file_is_opened_again_read_and_written_on() {
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("file.bin.1a2b3c4d.dlmpart");
+        let pool = BufferPool::new(8, 4).register();
+
+        let writer = Writer::start(Box::new(crate::PartialFile::create(&path).unwrap()), 4);
+        writer
+            .write(0, 0, block_of(&pool, b"12345678").await)
+            .await
+            .unwrap();
+        let durable = writer.checkpoint().await.unwrap();
+        assert_eq!(durable.parts, [(0, 8)]);
+        writer.finish().await.unwrap();
+
+        // The next run opens the file that is there, compares what it is told to, and goes on.
+        let file = crate::PartialFile::reopen(&path).unwrap();
+        assert_eq!(file.len().unwrap(), 8);
+        assert!(!file.is_empty().unwrap());
+        let mut tail = [0_u8; 4];
+        file.read_exact_at(4, &mut tail).unwrap();
+        assert_eq!(&tail, b"5678");
+
+        let writer = Writer::resume(Box::new(file), 4, 0, durable.parts);
+        writer
+            .write(0, 8, block_of(&pool, b"abcdefgh").await)
+            .await
+            .unwrap();
+        assert_eq!(writer.checkpoint().await.unwrap().parts, [(0, 16)]);
+        assert_eq!(writer.finish().await.unwrap(), 16);
+        assert_eq!(std::fs::read(&path).unwrap(), b"12345678abcdefgh");
+
+        // A file that is gone cannot be opened again.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            crate::PartialFile::reopen(&path).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 }
