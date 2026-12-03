@@ -824,6 +824,18 @@ fn resolved_graph(
     let mut graph = Graph::new();
     for line in listing.lines() {
         if let Some((name, features)) = parse_tree_line(line) {
+            // A line that was read into something no crate and no feature is called is not
+            // judged: it is a line this tool does not understand.
+            if let Some(odd) = std::iter::once(name)
+                .chain(features.iter().copied())
+                .find(|word| !is_a_cargo_word(word))
+            {
+                return Err(format!(
+                    "cargo tree printed `{}` where the name of a crate or of a feature was expected, in the line `{}`",
+                    odd.escape_debug(),
+                    line.escape_debug()
+                ));
+            }
             graph
                 .entry(name.to_owned())
                 .or_default()
@@ -834,6 +846,15 @@ fn resolved_graph(
         return Err(format!("cargo tree printed no dependency graph for {crate_name}"));
     }
     Ok(graph)
+}
+
+/// Whether a word can be the name of a crate or of a feature: letters, digits, and the few signs
+/// cargo allows in them.
+fn is_a_cargo_word(word: &str) -> bool {
+    !word.is_empty()
+        && word
+            .chars()
+            .all(|sign| sign.is_ascii_alphanumeric() || matches!(sign, '_' | '-' | '+' | '.'))
 }
 
 /// Reads one line of `cargo tree --prefix none --format "{p}|{f}"`.
@@ -964,6 +985,38 @@ mod tests {
         );
         assert_eq!(parse_tree_line("itoa v1.0.19| (*)"), Some(("itoa", vec![])));
         assert_eq!(parse_tree_line(""), None);
+    }
+
+    /// The first run of the workflow on GitHub that got this far failed here: the workflow asks
+    /// cargo for colour, cargo coloured the mark of a repeated subtree, and the marks of the
+    /// terminal were read as part of a feature's name. The tool now asks for no colour, and a
+    /// line that is read into anything but names is refused instead of judged.
+    #[test]
+    fn what_is_not_a_name_is_not_taken_for_one() {
+        for word in [
+            "serde",
+            "clone-impls",
+            "windows-sys",
+            "std",
+            "c++",
+            "v1.2",
+            "tls12",
+            "serde_derive",
+        ] {
+            assert!(is_a_cargo_word(word), "{word}");
+        }
+        for word in ["", "http1 (*)", "default\u{1b}[0m", "a b", "name|feature"] {
+            assert!(!is_a_cargo_word(word), "{word}");
+        }
+        let coloured = "hyper v1.9.0|client,http1 \u{1b}[33m\u{1b}[2m(*)\u{1b}[39m\u{1b}[22m";
+        let (name, features) = parse_tree_line(coloured).unwrap();
+        assert_eq!(name, "hyper");
+        assert!(is_a_cargo_word(features[0]));
+        assert!(
+            !is_a_cargo_word(features[1]),
+            "the marks of a terminal must not pass for a part of a name: {:?}",
+            features[1]
+        );
     }
 
     fn graph_of(crates: &[(&str, &[&str])]) -> BTreeMap<String, BTreeSet<String>> {
