@@ -1,17 +1,23 @@
-//! The two commands of the harness: download a file, and ask a server about one.
+//! The commands of the harness: download a file, take downloads up again, list what is on record,
+//! and ask a server about a file.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use download_engine::{
-    DownloadRequest, DownloadState, Engine, EngineConfig, Environment, ErrorCode, Outcome, RequestOrigin,
+    Download, DownloadId, DownloadRequest, DownloadState, Engine, EngineConfig, Environment, ErrorCode,
+    Event, Finished, Mode, Outcome, Progress, RequestOrigin, Resume, ResumeError,
 };
-use platform_services::{AppIdentity, AppPaths};
+use platform_services::{AppIdentity, AppPaths, FolderLock};
+use storage::Database;
+use tokio::sync::{mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
-use crate::arguments::{Command, DownloadArguments, EventFormat};
+use crate::arguments::{Command, DownloadArguments, EventFormat, ResumeArguments, Which};
 use crate::output::{Asked, Printer};
+use crate::records::SqliteRecords;
 
 /// The download completed, or was skipped by the policy the user chose.
 pub const EXIT_COMPLETED: u8 = 0;
@@ -22,6 +28,9 @@ pub const EXIT_USAGE: u8 = 2;
 pub const EXIT_DECISION: u8 = 3;
 /// The file arrived whole and its SHA-256 is not the one that was asked for.
 pub const EXIT_CHECKSUM: u8 = 4;
+/// The download was paused, stopped, or ended in order before its file was complete. With a
+/// data folder, `resume` continues it.
+pub const EXIT_INTERRUPTED: u8 = 5;
 
 /// How often the numbers of a running download are printed.
 const PROGRESS_EVERY: Duration = Duration::from_secs(1);
@@ -30,10 +39,68 @@ const PROGRESS_EVERY: Duration = Duration::from_secs(1);
 /// is written, so the harness reads the identifier from there instead of repeating it.
 const SHELL_CONFIGURATION: &str = include_str!("../../desktop/src-tauri/tauri.conf.json");
 
-/// Runs a command and returns the exit code of the program.
+/// What a run is told while it lasts, by a word on standard input or by Ctrl+C.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Word {
+    /// Every download of the run is paused.
+    Pause,
+    /// Every download of the run is stopped.
+    Stop,
+    /// The engine ends in order: every download is queued for the next start.
+    Quit,
+}
+
+impl Word {
+    /// The word a line of standard input says, if it says one.
+    pub fn read(line: &str) -> Option<Self> {
+        match line.trim().to_ascii_lowercase().as_str() {
+            "pause" => Some(Self::Pause),
+            "stop" => Some(Self::Stop),
+            "quit" => Some(Self::Quit),
+            _ => None,
+        }
+    }
+}
+
+/// Where a run hears what it is told while it lasts.
+pub enum Keyboard {
+    /// Nowhere: a test that tells its run nothing.
+    #[cfg(test)]
+    Silent,
+    /// A test, which plays the person at the keyboard.
+    #[cfg(test)]
+    Played(mpsc::UnboundedReceiver<Word>),
+    /// The real one: Ctrl+C, and the words on standard input if the run was started with
+    /// `--control stdin`.
+    Real,
+}
+
+impl Keyboard {
+    /// The words of a run, and whether it listens for Ctrl+C. `control` says that the run was
+    /// started with `--control stdin`.
+    fn listen(self, control: bool) -> (Option<mpsc::UnboundedReceiver<Word>>, bool) {
+        match self {
+            #[cfg(test)]
+            Self::Silent => (None, false),
+            #[cfg(test)]
+            Self::Played(words) => (Some(words), false),
+            Self::Real => (control.then(words_from_standard_input), true),
+        }
+    }
+}
+
+/// Runs a command as the program does, with nobody to tell the run anything while it lasts.
+#[cfg(test)]
 pub async fn run(command: Command, out: impl Write) -> u8 {
+    run_told(command, out, Keyboard::Silent).await
+}
+
+/// Runs a command that hears what it is told from `keyboard`.
+pub async fn run_told(command: Command, out: impl Write, keyboard: Keyboard) -> u8 {
     match command {
-        Command::Download(arguments) => download(*arguments, out).await,
+        Command::Download(arguments) => download(*arguments, out, keyboard).await,
+        Command::Resume(arguments) => resume(*arguments, out, keyboard).await,
+        Command::List { data_dir, events } => list(&data_dir, events, out).await,
         Command::Inspect { url, events } => inspect(&url, events, out).await,
         Command::Help | Command::Version => EXIT_COMPLETED,
     }
@@ -44,9 +111,8 @@ pub fn exit_code(outcome: &Outcome) -> u8 {
     match outcome {
         Outcome::Completed(_) | Outcome::Skipped { .. } => EXIT_COMPLETED,
         Outcome::Failed(failure) if failure.code == ErrorCode::HashMismatch => EXIT_CHECKSUM,
-        // A download that was paused or ended in order cannot be told so by this harness yet:
-        // the commands for it, and an exit code of their own, arrive with its data folder.
-        Outcome::Failed(_) | Outcome::Stopped | Outcome::Paused | Outcome::Requeued => EXIT_FAILED,
+        Outcome::Failed(_) => EXIT_FAILED,
+        Outcome::Stopped | Outcome::Paused | Outcome::Requeued => EXIT_INTERRUPTED,
         Outcome::NeedsAttention { .. } => EXIT_DECISION,
     }
 }
@@ -59,45 +125,415 @@ fn application_partials_folder() -> Option<PathBuf> {
     Some(AppPaths::resolve(&identity).ok()?.partials_dir())
 }
 
-/// The real surroundings: the system's resolver and clock, and the synchronised folders it reports.
-fn environment(arguments: &DownloadArguments) -> Environment {
-    let partials = arguments
-        .partials_dir
-        .clone()
-        .or_else(application_partials_folder);
-    let environment = Environment::system(partials);
-    #[cfg(feature = "measurement")]
-    let environment = {
-        let mut environment = environment;
-        environment.hooks.roots.clone_from(&arguments.trust_roots);
-        environment.hooks.sink = if arguments.keep_nothing {
-            Some(download_engine::testing::keeping_nothing())
-        } else {
-            arguments.hold_writes.map(download_engine::testing::held_back_by)
-        };
-        // A measurement that reads the events wants every decision about connections, also
-        // those that changed nothing.
-        environment.hooks.narrate_decisions = arguments.events == EventFormat::Json;
-        environment
+/// What a build for measurements adds to the surroundings of an engine: the certificate
+/// authorities of `--trust-root`, the slow or absent disk of `--hold-writes` and `--writes none`,
+/// and every decision about connections as a note, for a run that prints its events as JSON.
+#[cfg(feature = "measurement")]
+fn for_measurement(
+    mut environment: Environment,
+    events: EventFormat,
+    trust_roots: &[Vec<u8>],
+    hold_writes: Option<Duration>,
+    keep_nothing: bool,
+) -> Environment {
+    environment.hooks.roots = trust_roots.to_vec();
+    environment.hooks.sink = if keep_nothing {
+        Some(download_engine::testing::keeping_nothing())
+    } else {
+        hold_writes.map(download_engine::testing::held_back_by)
     };
+    // A measurement that reads the events wants every decision about connections, also
+    // those that changed nothing.
+    environment.hooks.narrate_decisions = events == EventFormat::Json;
     environment
 }
 
-async fn download(arguments: DownloadArguments, out: impl Write) -> u8 {
-    let mut config = EngineConfig::for_mode(arguments.mode);
-    if let Some(limit) = arguments.max_attempts {
+/// A plain build has no option that could ask for any of it.
+#[cfg(not(feature = "measurement"))]
+fn for_measurement(
+    environment: Environment,
+    _: EventFormat,
+    _: &[Vec<u8>],
+    _: Option<Duration>,
+    _: bool,
+) -> Environment {
+    environment
+}
+
+/// The settings of the engine of a run.
+fn config(
+    mode: Mode,
+    max_attempts: Option<u32>,
+    connections: Option<usize>,
+    checkpoint_interval: Option<Duration>,
+) -> EngineConfig {
+    let mut config = EngineConfig::for_mode(mode);
+    if let Some(limit) = max_attempts {
         config.max_attempts = Some(limit);
     }
-    // Only a build for measurements can have read a fixed number of connections. Without one the
+    // Only a build for measurements can have read a fixed number of connections. Without one a
     // download begins on one connection and the engine's controller decides about the others.
-    config.fixed_connections = arguments.connections;
+    config.fixed_connections = connections;
+    if let Some(interval) = checkpoint_interval {
+        config.checkpoint_interval = interval;
+    }
+    config
+}
+
+/// The data folder of a run: its records, and the lock that keeps a second engine out of it.
+struct Store {
+    records: Arc<SqliteRecords>,
+    /// Where partial files go that may not sit beside their destination.
+    partials: PathBuf,
+    /// Held to the end of the run. The system lets go of it when the program ends, in whatever
+    /// way it ends.
+    lock: FolderLock,
+}
+
+impl Store {
+    /// Takes the lock of the data folder and opens its database. A folder that is not there is
+    /// made. A database that the run before did not close is checked first, and one that fails
+    /// the check is moved aside (docs/database.md, section 8): the run says which of the two.
+    ///
+    /// # Errors
+    ///
+    /// In words, if another engine holds the folder, or the folder or its database cannot be
+    /// used. Nothing was changed then.
+    fn open(folder: &Path, printer: &mut Printer<impl Write>) -> Result<Self, String> {
+        std::fs::create_dir_all(folder)
+            .map_err(|error| format!("the data folder {} cannot be made: {error}", folder.display()))?;
+        let lock = FolderLock::acquire(folder).map_err(|error| error.to_string())?;
+        // The names of the files in a data folder are the application's own.
+        let paths = AppPaths {
+            data_dir: folder.to_path_buf(),
+            logs_dir: folder.join("logs"),
+            cache_dir: folder.join("cache"),
+        };
+        let database = Database::open(&paths.database_file())
+            .map_err(|error| format!("the database of the data folder cannot be opened: {error}"))?;
+        let opened = database.opened().clone();
+        if let Some(aside) = &opened.moved_aside {
+            printer.note(&format!(
+                "the database failed its check after a run that did not close it. It was moved aside as {}, and \
+                 a new one was made: what was on record of downloads is not in the new one, and their partial \
+                 files are where they were",
+                aside.display()
+            ));
+        } else if opened.after_unclean_end {
+            printer.note("the run before did not close the database: it was checked, and it is in order");
+        }
+        Ok(Self {
+            records: Arc::new(SqliteRecords::new(database)),
+            partials: paths.partials_dir(),
+            lock,
+        })
+    }
+
+    /// An engine that keeps its records here. What the run before left is sorted first
+    /// (docs/phase-4c-plan.md, section 4.6), and the run says what it found.
+    ///
+    /// # Errors
+    ///
+    /// In words, if the records cannot be sorted.
+    async fn engine(
+        &self,
+        config: EngineConfig,
+        environment: Environment,
+        printer: &mut Printer<impl Write>,
+    ) -> Result<Engine, String> {
+        let engine = Engine::with_records(config, environment, Arc::clone(&self.records) as _);
+        let recovered = engine.recover().await.map_err(|error| error.to_string())?;
+        if !recovered.interrupted.is_empty() {
+            printer.note(&format!(
+                "at work when the run before ended without warning, and queued again: {}",
+                numbers(&recovered.interrupted)
+            ));
+        }
+        if !recovered.verifying.is_empty() {
+            printer.note(&format!(
+                "being finished when the run before ended: {}",
+                numbers(&recovered.verifying)
+            ));
+        }
+        Ok(engine)
+    }
+
+    /// Closes the database, so that its write-ahead log is folded back into it, and lets go of
+    /// the lock. `engine` has come to rest by now; it is the last thing that held the records.
+    async fn close(self, engine: Engine) {
+        let Self { records, lock, .. } = self;
+        // The timer of the engine's checkpoints ends by itself a moment after its last file.
+        for _ in 0..200 {
+            if engine.activity().is_at_rest() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        drop(engine);
+        let mut records = records;
+        for _ in 0..200 {
+            match Arc::try_unwrap(records) {
+                Ok(only) => {
+                    drop(only);
+                    break;
+                }
+                Err(shared) => {
+                    records = shared;
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        }
+        drop(lock);
+    }
+}
+
+/// The numbers of downloads, as a person reads a list.
+fn numbers(ids: &[DownloadId]) -> String {
+    let noun = if ids.len() == 1 { "download" } else { "downloads" };
+    let list: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    format!("{noun} {}", list.join(", "))
+}
+
+/// What a download says while a run follows it.
+enum Said {
+    /// It is on record under this number.
+    OnRecord(DownloadId),
+    Event(Event),
+    Ended(Box<Finished>),
+}
+
+/// What one download of a run is told.
+#[derive(Clone, Copy)]
+enum Told {
+    Pause,
+    Stop,
+}
+
+/// One download of a run, as the loop that follows the run sees it.
+struct Followed {
+    id: Option<DownloadId>,
+    progress: watch::Receiver<Progress>,
+    tell: mpsc::UnboundedSender<Told>,
+    ended: Option<Finished>,
+}
+
+/// Follows one download: passes on what it says, and tells it what it is told.
+async fn follow_one(
+    index: usize,
+    mut download: Download,
+    said: mpsc::UnboundedSender<(usize, Said)>,
+    mut told: mpsc::UnboundedReceiver<Told>,
+) {
+    let mut on_record = false;
+    loop {
+        tokio::select! {
+            event = download.next_event() => {
+                // A download is on record before it says anything.
+                if !on_record && let Some(id) = download.id() {
+                    on_record = true;
+                    let _ = said.send((index, Said::OnRecord(id)));
+                }
+                match event {
+                    Some(event) => {
+                        let _ = said.send((index, Said::Event(event)));
+                    }
+                    None => break,
+                }
+            }
+            Some(word) = told.recv() => match word {
+                Told::Pause => download.pause(),
+                Told::Stop => download.stop(),
+            },
+        }
+    }
+    let ended = download.finished().await;
+    let _ = said.send((index, Said::Ended(Box::new(ended))));
+}
+
+/// Reads standard input on a thread of its own, line by line, for as long as there is something
+/// to read: each line that is a word of [`Word`] is passed on.
+fn words_from_standard_input() -> mpsc::UnboundedReceiver<Word> {
+    let (sender, words) = mpsc::unbounded_channel();
+    let reading = std::thread::Builder::new()
+        .name("dlm-stdin".to_owned())
+        .spawn(move || {
+            for line in std::io::stdin().lines() {
+                let Ok(line) = line else {
+                    break;
+                };
+                match Word::read(&line) {
+                    Some(word) => {
+                        if sender.send(word).is_err() {
+                            break;
+                        }
+                    }
+                    None if line.trim().is_empty() => {}
+                    None => eprintln!("dlm-engine: the words a run understands are pause, stop and quit"),
+                }
+            }
+        });
+    if let Err(error) = reading {
+        eprintln!("dlm-engine: standard input cannot be read: {error}");
+    }
+    words
+}
+
+/// Follows the downloads of a run to their ends: prints what they say, tells them what the
+/// person at the keyboard says, and ends the engine in order at Ctrl+C. Returns how each ended,
+/// in the order they were given.
+async fn follow<W: Write>(
+    engine: &Engine,
+    downloads: Vec<Download>,
+    printer: &mut Printer<W>,
+    asked: &Asked,
+    (words, listens_for_ctrl_c): (Option<mpsc::UnboundedReceiver<Word>>, bool),
+) -> Vec<Finished> {
+    let (said_sender, mut said) = mpsc::unbounded_channel();
+    let mut followed: Vec<Followed> = Vec::with_capacity(downloads.len());
+    for (index, download) in downloads.into_iter().enumerate() {
+        let (tell, told) = mpsc::unbounded_channel();
+        followed.push(Followed {
+            id: download.id(),
+            progress: download.watch_progress(),
+            tell,
+            ended: None,
+        });
+        tokio::spawn(follow_one(index, download, said_sender.clone(), told));
+    }
+    drop(said_sender);
+
+    // A run without words has a channel nobody writes to, and one whose words have run out
+    // is not asked again.
+    let (_never, silence) = mpsc::unbounded_channel::<Word>();
+    let mut words = words.unwrap_or(silence);
+    let mut words_left = true;
+    let mut interrupted = false;
+    let mut ticker = tokio::time::interval(PROGRESS_EVERY);
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // The first tick of an interval is due at once; the numbers of a download are not.
+    ticker.tick().await;
+    let quiet = printer.is_quiet();
+
+    loop {
+        tokio::select! {
+            message = said.recv() => {
+                let Some((index, message)) = message else {
+                    break;
+                };
+                let one = &mut followed[index];
+                match message {
+                    Said::OnRecord(id) => {
+                        one.id = Some(id);
+                        printer.about(Some(id));
+                        printer.recorded(id);
+                    }
+                    Said::Event(event) => {
+                        printer.about(one.id);
+                        printer.event(&event);
+                    }
+                    Said::Ended(ended) => {
+                        printer.about(one.id);
+                        printer.finished(&ended, asked, exit_code(&ended.outcome));
+                        one.ended = Some(*ended);
+                    }
+                }
+            }
+            // Nothing is printed on the way by a quiet run, so nothing wakes it for numbers.
+            _ = ticker.tick(), if !quiet => {
+                for one in followed.iter().filter(|one| one.ended.is_none()) {
+                    let progress = *one.progress.borrow();
+                    if progress.state == DownloadState::Downloading {
+                        printer.about(one.id);
+                        printer.progress(progress);
+                    }
+                }
+            }
+            word = words.recv(), if words_left => match word {
+                Some(Word::Pause) => {
+                    for one in &followed {
+                        let _ = one.tell.send(Told::Pause);
+                    }
+                }
+                Some(Word::Stop) => {
+                    for one in &followed {
+                        let _ = one.tell.send(Told::Stop);
+                    }
+                }
+                Some(Word::Quit) => end_in_order(engine),
+                None => words_left = false,
+            },
+            signal = tokio::signal::ctrl_c(), if listens_for_ctrl_c => {
+                if signal.is_err() || interrupted {
+                    // Told twice, or not able to listen: the run ends at once, as a program
+                    // that is ended by force does. Its records are made for that.
+                    std::process::exit(i32::from(EXIT_INTERRUPTED));
+                }
+                interrupted = true;
+                printer.about(None);
+                printer.note("ending in order; Ctrl+C once more ends the run at once");
+                end_in_order(engine);
+            }
+        }
+    }
+    followed.into_iter().filter_map(|one| one.ended).collect()
+}
+
+/// Tells the engine to end in order, without waiting for it here: what its downloads say on
+/// their way to rest is still printed.
+fn end_in_order(engine: &Engine) {
+    let engine = engine.clone();
+    tokio::spawn(async move { engine.end_in_order().await });
+}
+
+async fn download(arguments: DownloadArguments, out: impl Write, keyboard: Keyboard) -> u8 {
+    let config = config(
+        arguments.mode,
+        arguments.max_attempts,
+        arguments.connections,
+        arguments.checkpoint_interval,
+    );
     let asked = Asked {
         mode: arguments.mode,
         max_connections: arguments.max_connections,
         fixed_connections: arguments.connections,
         threads: arguments.threads.unwrap_or(crate::ASYNC_THREADS),
     };
-    let engine = Engine::new(config, environment(&arguments));
+    // The printer's clock is the clock of the download: what it prints says when it happened.
+    let mut printer = Printer::new(out, arguments.events);
+    let store = match &arguments.data_dir {
+        Some(folder) => match Store::open(folder, &mut printer) {
+            Ok(store) => Some(store),
+            Err(why) => {
+                printer.refused(&why);
+                return EXIT_FAILED;
+            }
+        },
+        None => None,
+    };
+    // Partial files that may not sit beside their destination: where the user says, else in
+    // the data folder, else in the application's own folder.
+    let partials = arguments
+        .partials_dir
+        .clone()
+        .or_else(|| store.as_ref().map(|store| store.partials.clone()))
+        .or_else(application_partials_folder);
+    let environment = for_measurement(
+        Environment::system(partials),
+        arguments.events,
+        &arguments.trust_roots,
+        arguments.hold_writes,
+        arguments.keep_nothing,
+    );
+    let engine = match &store {
+        Some(store) => match store.engine(config, environment, &mut printer).await {
+            Ok(engine) => engine,
+            Err(why) => {
+                printer.refused(&why);
+                return EXIT_FAILED;
+            }
+        },
+        None => Engine::new(config, environment),
+    };
 
     let mut request = DownloadRequest::new(arguments.url, arguments.folder);
     request.file_name = arguments.name;
@@ -109,35 +545,171 @@ async fn download(arguments: DownloadArguments, out: impl Write) -> u8 {
     // An address on the command line was typed by the person who runs the harness.
     request.origin = RequestOrigin::Typed;
 
-    // The printer's clock is the clock of the download: what it prints says when it happened.
+    let started = vec![engine.start(request)];
+    let told = keyboard.listen(arguments.control);
+    let ended = follow(&engine, started, &mut printer, &asked, told).await;
+    let code = ended
+        .first()
+        .map_or(EXIT_FAILED, |finished| exit_code(&finished.outcome));
+    if let Some(store) = store {
+        store.close(engine).await;
+    }
+    code
+}
+
+async fn resume(arguments: ResumeArguments, out: impl Write, keyboard: Keyboard) -> u8 {
+    let config = config(
+        arguments.mode,
+        arguments.max_attempts,
+        arguments.connections,
+        arguments.checkpoint_interval,
+    );
+    let asked = Asked {
+        mode: arguments.mode,
+        // What a download was asked about its connections is on its record.
+        max_connections: None,
+        fixed_connections: arguments.connections,
+        threads: arguments.threads.unwrap_or(crate::ASYNC_THREADS),
+    };
     let mut printer = Printer::new(out, arguments.events);
-    let mut download = engine.start(request);
-    if arguments.events == EventFormat::None {
-        // Nothing is printed on the way, so nothing needs to wake this task until the end.
-        while download.next_event().await.is_some() {}
-    } else {
-        let mut ticker = tokio::time::interval(PROGRESS_EVERY);
-        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-        // The first tick of an interval is due at once; the numbers of a download are not.
-        ticker.tick().await;
-        loop {
-            tokio::select! {
-                event = download.next_event() => match event {
-                    Some(event) => printer.event(&event),
-                    None => break,
-                },
-                _ = ticker.tick() => {
-                    let progress = download.progress();
-                    if progress.state == DownloadState::Downloading {
-                        printer.progress(progress);
-                    }
-                }
+    let store = match Store::open(&arguments.data_dir, &mut printer) {
+        Ok(store) => store,
+        Err(why) => {
+            printer.refused(&why);
+            return EXIT_FAILED;
+        }
+    };
+    let environment = for_measurement(
+        Environment::system(Some(store.partials.clone())),
+        arguments.events,
+        &arguments.trust_roots,
+        arguments.hold_writes,
+        arguments.keep_nothing,
+    );
+    let engine = match store.engine(config, environment, &mut printer).await {
+        Ok(engine) => engine,
+        Err(why) => {
+            printer.refused(&why);
+            return EXIT_FAILED;
+        }
+    };
+
+    // Which downloads, and how each is taken up.
+    let wanted: Vec<(DownloadId, Resume)> = match arguments.which {
+        Which::One(id) => vec![(
+            DownloadId::new(id),
+            Resume {
+                start_over: arguments.start_over,
+                conflict: arguments.on_conflict,
+                by_itself: false,
+            },
+        )],
+        Which::All => match store.records.database().downloads().await {
+            Ok(rows) => rows
+                .iter()
+                .filter_map(|row| {
+                    let by_itself = match row.status {
+                        // Queued by an engine, at its end or at its next start: whoever runs
+                        // the engine starts it, and a wait a server asked for is waited out.
+                        DownloadState::Queued | DownloadState::Verifying => true,
+                        // Paused by the user, who asks for it now.
+                        DownloadState::Paused => false,
+                        _ => return None,
+                    };
+                    Some((
+                        DownloadId::new(row.id),
+                        Resume {
+                            by_itself,
+                            ..Resume::default()
+                        },
+                    ))
+                })
+                .collect(),
+            Err(error) => {
+                printer.refused(&format!("the records cannot be read: {error}"));
+                store.close(engine).await;
+                return EXIT_FAILED;
+            }
+        },
+    };
+
+    // The code of each download that could not be taken up, and then of each that ran.
+    let mut codes: Vec<(DownloadId, u8)> = Vec::new();
+    let mut started = Vec::new();
+    let mut taken_up = Vec::new();
+    for (id, how) in wanted {
+        match engine.resume(id, how).await {
+            Ok(download) => {
+                started.push(download);
+                taken_up.push(id);
+            }
+            // Nothing is left to do for it.
+            Err(ResumeError::Completed(_)) => {
+                printer.about(Some(id));
+                printer.note("this download is complete");
+                codes.push((id, EXIT_COMPLETED));
+            }
+            Err(error) => {
+                printer.about(Some(id));
+                printer.refused(&error.to_string());
+                codes.push((id, EXIT_FAILED));
             }
         }
     }
-    let finished = download.finished().await;
-    let code = exit_code(&finished.outcome);
-    printer.finished(&finished, &asked, code);
+    if started.is_empty() && codes.is_empty() {
+        printer.about(None);
+        printer.note("no download is queued or paused: there is nothing to take up");
+    }
+    if started.len() > 1 {
+        printer.several();
+    }
+    let told = keyboard.listen(arguments.control);
+    let ended = follow(&engine, started, &mut printer, &asked, told).await;
+    codes.extend(
+        taken_up
+            .iter()
+            .zip(&ended)
+            .map(|(id, finished)| (*id, exit_code(&finished.outcome))),
+    );
+    store.close(engine).await;
+
+    // Complete, all of them; otherwise the code of the one with the lowest number that is not.
+    codes.sort_by_key(|(id, _)| *id);
+    codes
+        .iter()
+        .map(|(_, code)| *code)
+        .find(|code| *code != EXIT_COMPLETED)
+        .unwrap_or(EXIT_COMPLETED)
+}
+
+/// Prints every download that is on record in a data folder. Nothing is changed by it: not the
+/// records, and not a file.
+async fn list(data_dir: &Path, events: EventFormat, out: impl Write) -> u8 {
+    let mut printer = Printer::new(out, events);
+    if !data_dir.is_dir() {
+        printer.refused(&format!("the data folder {} is not there", data_dir.display()));
+        return EXIT_FAILED;
+    }
+    let store = match Store::open(data_dir, &mut printer) {
+        Ok(store) => store,
+        Err(why) => {
+            printer.refused(&why);
+            return EXIT_FAILED;
+        }
+    };
+    let code = match store.records.database().downloads().await {
+        Ok(rows) => {
+            printer.listed(&rows);
+            EXIT_COMPLETED
+        }
+        Err(error) => {
+            printer.refused(&format!("the records cannot be read: {error}"));
+            EXIT_FAILED
+        }
+    };
+    let Store { records, lock, .. } = store;
+    drop(records);
+    drop(lock);
     code
 }
 
@@ -856,7 +1428,12 @@ mod tests {
         assert_eq!(exit_code(&failed(ErrorCode::Http404)), EXIT_FAILED);
         assert_eq!(exit_code(&failed(ErrorCode::TlsError)), EXIT_FAILED);
         assert_eq!(exit_code(&failed(ErrorCode::HashMismatch)), EXIT_CHECKSUM);
-        assert_eq!(exit_code(&Outcome::Stopped), EXIT_FAILED);
+        // Since Phase 4C a download that was told to end has a code of its own: it can be
+        // taken up again.
+        for outcome in [Outcome::Stopped, Outcome::Paused, Outcome::Requeued] {
+            assert_eq!(exit_code(&outcome), EXIT_INTERRUPTED, "{outcome:?}");
+        }
+        assert_eq!(EXIT_INTERRUPTED, 5);
         assert_eq!(
             exit_code(&Outcome::Skipped {
                 existing: PathBuf::from("x")
@@ -884,6 +1461,559 @@ mod tests {
             folder.components().any(|part| part.as_os_str() == identifier),
             "{}",
             folder.display()
+        );
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // With a data folder (Phase 4C)
+    // -----------------------------------------------------------------------------------------
+
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use crate::arguments::Which;
+
+    /// Every line that was printed, as JSON.
+    fn objects(printed: &str) -> Vec<Value> {
+        printed
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap_or_else(|error| panic!("{line}: {error}")))
+            .collect()
+    }
+
+    /// The objects with this name among what was printed.
+    fn events<'a>(objects: &'a [Value], name: &str) -> Vec<&'a Value> {
+        objects.iter().filter(|object| object["event"] == name).collect()
+    }
+
+    /// Runs the harness with a keyboard this test plays: when `when` holds, `word` is said.
+    async fn harness_told(words: &[&str], word: Word, mut when: impl FnMut() -> bool) -> (u8, String) {
+        let command = parse(words.iter().map(|word| (*word).to_owned())).unwrap();
+        let (keys, keyboard) = mpsc::unbounded_channel();
+        let mut printed = Vec::new();
+        let code = {
+            let running = run_told(command, &mut printed, Keyboard::Played(keyboard));
+            let telling = async {
+                while !when() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                keys.send(word).unwrap();
+                // The keyboard is there for as long as the run lasts.
+                std::future::pending::<u8>().await
+            };
+            tokio::select! {
+                code = running => code,
+                code = telling => code,
+            }
+        };
+        (code, String::from_utf8(printed).unwrap())
+    }
+
+    /// A server for `content` that sends slowly, on each connection, until it is told to hurry.
+    fn server_that_can_hurry(content: Content, bytes_per_second: u64) -> (TestServer, Arc<AtomicBool>) {
+        let file = FileResource::new(content);
+        let slow = Arc::new(AtomicBool::new(true));
+        let server = TestServer::start({
+            let slow = Arc::clone(&slow);
+            move |request| {
+                let reply = file.respond(request);
+                if slow.load(Ordering::SeqCst) {
+                    reply.throttled(bytes_per_second)
+                } else {
+                    reply
+                }
+            }
+        });
+        (server, slow)
+    }
+
+    /// What `list` says of a data folder, as JSON: one object for each download.
+    async fn listed(data: &Path) -> Vec<Value> {
+        let (code, printed) =
+            harness(&["list", "--data-dir", data.to_str().unwrap(), "--events", "json"]).await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        let objects = objects(&printed);
+        let downloads: Vec<Value> = events(&objects, "download").into_iter().cloned().collect();
+        assert_eq!(objects.last().unwrap()["event"], "listed", "{printed}");
+        assert_eq!(objects.last().unwrap()["downloads"], downloads.len());
+        downloads
+    }
+
+    #[test]
+    fn the_checkpoint_interval_of_the_command_line_is_the_engines() {
+        let asked = config(Mode::Balanced, None, None, Some(Duration::from_millis(300)));
+        assert_eq!(asked.checkpoint_interval, Duration::from_millis(300));
+        // Without the option, the mode's.
+        for mode in Mode::ALL {
+            assert_eq!(
+                config(mode, None, None, None).checkpoint_interval,
+                EngineConfig::for_mode(mode).checkpoint_interval,
+                "{mode}"
+            );
+        }
+        assert_eq!(Word::read(" Pause\r"), Some(Word::Pause));
+        assert_eq!(Word::read("stop"), Some(Word::Stop));
+        assert_eq!(Word::read("QUIT"), Some(Word::Quit));
+        assert_eq!(Word::read("resume"), None);
+    }
+
+    #[tokio::test]
+    async fn a_download_with_a_data_folder_is_on_record_and_says_its_number() {
+        let content = Content::new(351, 300_000);
+        let server = file_server(content);
+        let folder = scratch_dir();
+        let data = scratch_dir();
+        let data_dir = data.path().join("engine-data");
+        let url = server.url("/recorded.bin?token=secret");
+
+        let (code, printed) = harness(&[
+            "download",
+            &url,
+            "--dir",
+            folder.path().to_str().unwrap(),
+            "--data-dir",
+            data_dir.to_str().unwrap(),
+            "--events",
+            "json",
+        ])
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        let printed_objects = objects(&printed);
+        // The download says its number before anything else, and every object carries it.
+        assert_eq!(printed_objects[0]["event"], "recorded", "{printed}");
+        for object in &printed_objects {
+            assert_eq!(object["id"], 1, "{object}");
+        }
+        let finished = last_object(&printed);
+        assert_eq!(
+            (&finished["event"], &finished["outcome"]),
+            (&json("finished"), &json("completed"))
+        );
+        assert_eq!(
+            hex(&sha256_of_file(&folder.path().join("recorded.bin")).unwrap()),
+            content.sha256_hex()
+        );
+        assert!(!printed.contains("secret"), "{printed}");
+
+        // The data folder was made, and holds the database and the lock of the folder.
+        let names = names_in(&data_dir);
+        assert!(names.contains(&"dlm.sqlite3".to_owned()), "{names:?}");
+        assert!(names.contains(&"engine.lock".to_owned()), "{names:?}");
+        // Closed in order: no write-ahead log is left beside the database.
+        assert!(!names.iter().any(|name| name.ends_with("-wal")), "{names:?}");
+
+        let downloads = listed(&data_dir).await;
+        assert_eq!(downloads.len(), 1);
+        assert_eq!(downloads[0]["id"], 1);
+        assert_eq!(downloads[0]["state"], "completed");
+        assert_eq!(downloads[0]["file_name"], "recorded.bin");
+        assert_eq!(downloads[0]["bytes"], content.len());
+        assert_eq!(downloads[0]["integrity"], "size_verified");
+        assert_eq!(downloads[0]["partial_path"], Value::Null);
+
+        // A second download in the same folder is the next number, and the text format says it.
+        let (code, printed) = harness(&[
+            "download",
+            &server.url("/second.bin"),
+            "--dir",
+            folder.path().to_str().unwrap(),
+            "--data-dir",
+            data_dir.to_str().unwrap(),
+        ])
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        assert!(printed.starts_with("on record as download 2\n"), "{printed}");
+        // One download: its lines are not marked with its number.
+        assert!(!printed.contains("[2]"), "{printed}");
+
+        // A complete download is not taken up, and a number nobody has is not known.
+        let (code, printed) = harness(&["resume", "1", "--data-dir", data_dir.to_str().unwrap()]).await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        assert!(printed.contains("this download is complete"), "{printed}");
+        let (code, printed) = harness(&["resume", "9", "--data-dir", data_dir.to_str().unwrap()]).await;
+        assert_eq!(code, EXIT_FAILED, "{printed}");
+        assert!(printed.contains("there is no record of download 9"), "{printed}");
+        let (code, printed) = harness(&["resume", "--all", "--data-dir", data_dir.to_str().unwrap()]).await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        assert!(printed.contains("nothing to take up"), "{printed}");
+        server.assert_downloads_only();
+    }
+
+    fn json(text: &str) -> Value {
+        Value::String(text.to_owned())
+    }
+
+    #[tokio::test]
+    async fn a_download_that_is_paused_is_taken_up_by_the_next_run() {
+        let content = Content::new(352, 3 * 1024 * 1024);
+        let (server, slow) = server_that_can_hurry(content, 2 * 1024 * 1024);
+        let folder = scratch_dir();
+        let data = scratch_dir();
+        let data_dir = data.path().to_str().unwrap().to_owned();
+
+        // Paused when its second request is out: the first mebibyte has arrived.
+        let (code, printed) = harness_told(
+            &[
+                "download",
+                &server.url("/paused.bin"),
+                "--dir",
+                folder.path().to_str().unwrap(),
+                "--data-dir",
+                &data_dir,
+                "--checkpoint-interval",
+                "50",
+                "--events",
+                "json",
+            ],
+            Word::Pause,
+            || server.requests().len() >= 2,
+        )
+        .await;
+        assert_eq!(code, EXIT_INTERRUPTED, "{printed}");
+        let paused = last_object(&printed);
+        assert_eq!(paused["outcome"], "paused");
+        assert_eq!(
+            (&paused["state"], &paused["exit_code"], &paused["id"]),
+            (&json("paused"), &Value::from(5), &Value::from(1))
+        );
+        let held = paused["bytes"].as_u64().unwrap();
+        assert!(held >= 1024 * 1024 && held < content.len(), "{held}");
+        let on_record = &listed(data.path()).await[0];
+        assert_eq!(
+            (&on_record["state"], on_record["bytes"].as_u64()),
+            (&json("paused"), Some(held))
+        );
+        assert!(on_record["clean_stop"].as_bool().unwrap());
+        let asked_before = server.requests().len();
+
+        // The next run of the program takes it up, and asks for nothing that is on record.
+        slow.store(false, Ordering::SeqCst);
+        let (code, printed) = harness(&["resume", "1", "--data-dir", &data_dir, "--events", "json"]).await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        let printed_objects = objects(&printed);
+        let resumed = events(&printed_objects, "resumed");
+        assert_eq!(resumed.len(), 1, "{printed}");
+        assert_eq!(resumed[0]["held"], held);
+        let finished = last_object(&printed);
+        assert_eq!(
+            (&finished["outcome"], &finished["id"]),
+            (&json("completed"), &Value::from(1))
+        );
+        assert_eq!(
+            hex(&sha256_of_file(&folder.path().join("paused.bin")).unwrap()),
+            content.sha256_hex()
+        );
+        assert_eq!(names_in(folder.path()), ["paused.bin"]);
+        for request in &server.requests()[asked_before..] {
+            let (first, _) = request.range().expect("a request for a part of the file");
+            assert!(
+                first >= held,
+                "bytes from {first} were asked for, and {held} were on record"
+            );
+        }
+        assert_eq!(listed(data.path()).await[0]["state"], "completed");
+        server.assert_downloads_only();
+    }
+
+    #[tokio::test]
+    async fn stopped_downloads_are_left_alone_by_resume_all_and_queued_ones_are_started() {
+        let content = Content::new(353, 2 * 1024 * 1024);
+        let (server, slow) = server_that_can_hurry(content, 1024 * 1024);
+        let folder = scratch_dir();
+        let data = scratch_dir();
+        let data_dir = data.path().to_str().unwrap().to_owned();
+        let download = |name: &'static str| {
+            vec![
+                "download".to_owned(),
+                server.url("/file.bin"),
+                "--dir".to_owned(),
+                folder.path().to_str().unwrap().to_owned(),
+                "--name".to_owned(),
+                name.to_owned(),
+                "--data-dir".to_owned(),
+                data_dir.clone(),
+                "--events".to_owned(),
+                "none".to_owned(),
+            ]
+        };
+
+        // The first is stopped, the second ends with the engine, when each has asked once.
+        for (name, word, outcome) in [
+            ("stopped.bin", Word::Stop, "stopped"),
+            ("queued.bin", Word::Quit, "requeued"),
+        ] {
+            let asked = server.requests().len();
+            let words = download(name);
+            let words: Vec<&str> = words.iter().map(String::as_str).collect();
+            let (code, printed) = harness_told(&words, word, || server.requests().len() > asked).await;
+            assert_eq!(code, EXIT_INTERRUPTED, "{printed}");
+            assert_eq!(last_object(&printed)["outcome"], outcome, "{printed}");
+        }
+        let states: Vec<Value> = listed(data.path())
+            .await
+            .iter()
+            .map(|download| download["state"].clone())
+            .collect();
+        assert_eq!(states, [json("stopped"), json("queued")]);
+
+        // "Resume all" starts what is queued and leaves alone what the user stopped.
+        slow.store(false, Ordering::SeqCst);
+        let (code, printed) =
+            harness(&["resume", "--all", "--data-dir", &data_dir, "--events", "json"]).await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        let printed_objects = objects(&printed);
+        let finished = events(&printed_objects, "finished");
+        assert_eq!(finished.len(), 1, "{printed}");
+        assert_eq!(
+            (&finished[0]["id"], &finished[0]["outcome"]),
+            (&Value::from(2), &json("completed"))
+        );
+        let states: Vec<Value> = listed(data.path())
+            .await
+            .iter()
+            .map(|download| download["state"].clone())
+            .collect();
+        assert_eq!(states, [json("stopped"), json("completed")]);
+
+        // By its number the stopped one is taken up.
+        let (code, printed) = harness(&["resume", "1", "--data-dir", &data_dir, "--events", "none"]).await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        for name in ["stopped.bin", "queued.bin"] {
+            assert_eq!(
+                hex(&sha256_of_file(&folder.path().join(name)).unwrap()),
+                content.sha256_hex(),
+                "{name}"
+            );
+        }
+        assert_eq!(names_in(folder.path()), ["queued.bin", "stopped.bin"]);
+    }
+
+    #[tokio::test]
+    async fn resume_all_runs_every_download_at_once_and_exits_with_the_code_of_the_first_that_is_not_complete()
+     {
+        let content = Content::new(354, 1024 * 1024 + 300_000);
+        let file = FileResource::new(content);
+        let slow = Arc::new(AtomicBool::new(true));
+        // After the first run the second file is gone and the third needs credentials.
+        let server = TestServer::start({
+            let slow = Arc::clone(&slow);
+            move |request| {
+                if slow.load(Ordering::SeqCst) {
+                    return file.respond(request).throttled(512 * 1024);
+                }
+                match request.path() {
+                    "/second.bin" => Reply::empty(404),
+                    "/third.bin" => Reply::empty(401),
+                    _ => file.respond(request),
+                }
+            }
+        });
+        let folder = scratch_dir();
+        let data = scratch_dir();
+        let data_dir = data.path().to_str().unwrap().to_owned();
+        // Four downloads, each ended with the engine after its first request.
+        for name in ["first.bin", "second.bin", "third.bin", "fourth.bin"] {
+            let asked = server.requests().len();
+            let url = server.url(&format!("/{name}"));
+            let (code, printed) = harness_told(
+                &[
+                    "download",
+                    &url,
+                    "--dir",
+                    folder.path().to_str().unwrap(),
+                    "--data-dir",
+                    &data_dir,
+                    "--events",
+                    "none",
+                ],
+                Word::Quit,
+                || server.requests().len() > asked,
+            )
+            .await;
+            assert_eq!(code, EXIT_INTERRUPTED, "{name}: {printed}");
+        }
+
+        slow.store(false, Ordering::SeqCst);
+        let (code, printed) = harness(&["resume", "--all", "--data-dir", &data_dir]).await;
+        // The second failed and the third waits for a decision: the code is the second's,
+        // the one with the lowest number that is not complete, and not the highest code.
+        assert_eq!(code, EXIT_FAILED, "{printed}");
+        // Every line says which download it is about.
+        for line in printed.lines() {
+            assert!(
+                ["[1] ", "[2] ", "[3] ", "[4] "]
+                    .iter()
+                    .any(|mark| line.starts_with(mark)),
+                "{line}"
+            );
+        }
+        assert!(printed.contains("[1] completed: "), "{printed}");
+        assert!(printed.contains("[2] failed: http_404"), "{printed}");
+        assert!(
+            printed.contains("[3] a decision is needed (credentials)"),
+            "{printed}"
+        );
+        assert!(printed.contains("[4] completed: "), "{printed}");
+        let states: Vec<Value> = listed(data.path())
+            .await
+            .iter()
+            .map(|download| download["state"].clone())
+            .collect();
+        assert_eq!(
+            states,
+            [
+                json("completed"),
+                json("failed"),
+                json("needs_attention"),
+                json("completed")
+            ]
+        );
+        for name in ["first.bin", "fourth.bin"] {
+            assert_eq!(
+                hex(&sha256_of_file(&folder.path().join(name)).unwrap()),
+                content.sha256_hex(),
+                "{name}"
+            );
+        }
+
+        // With the second out of the way the code is the third's.
+        let parsed = parse(["resume", "3", "--data-dir", &data_dir].map(str::to_owned)).unwrap();
+        assert!(matches!(&parsed, Command::Resume(arguments) if arguments.which == Which::One(3)));
+        let (code, printed) = harness(&["resume", "3", "--data-dir", &data_dir, "--events", "none"]).await;
+        assert_eq!(code, EXIT_DECISION, "{printed}");
+    }
+
+    #[tokio::test]
+    async fn a_second_engine_for_the_same_data_folder_ends_at_once_and_changes_nothing() {
+        let content = Content::new(355, 100_000);
+        let server = file_server(content);
+        let folder = scratch_dir();
+        let data = scratch_dir();
+        let data_dir = data.path().to_str().unwrap().to_owned();
+        // Another engine has the folder.
+        let held = FolderLock::acquire(data.path()).unwrap();
+        let before = names_in(data.path());
+
+        let url = server.url("/second-engine.bin");
+        for words in [
+            vec![
+                "download",
+                url.as_str(),
+                "--dir",
+                folder.path().to_str().unwrap(),
+                "--data-dir",
+                data_dir.as_str(),
+            ],
+            vec!["resume", "--all", "--data-dir", data_dir.as_str()],
+            vec!["list", "--data-dir", data_dir.as_str()],
+        ] {
+            let (code, printed) = harness(&words).await;
+            assert_eq!(code, EXIT_FAILED, "{printed}");
+            assert!(
+                printed.contains("cannot go on: another engine is using the data folder"),
+                "{printed}"
+            );
+        }
+        // Nothing was asked of the server, nothing was written, and no database was made.
+        assert!(server.requests().is_empty());
+        assert!(names_in(folder.path()).is_empty());
+        assert_eq!(names_in(data.path()), before);
+
+        // When the other engine is gone the folder can be used.
+        drop(held);
+        let (code, printed) = harness(&["list", "--data-dir", &data_dir]).await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        assert_eq!(printed, "no download is on record\n");
+        // And a folder that is not there is not made by asking what is in it.
+        let absent = data.path().join("absent");
+        let (code, printed) =
+            harness(&["list", "--data-dir", absent.to_str().unwrap(), "--events", "json"]).await;
+        assert_eq!(code, EXIT_FAILED, "{printed}");
+        assert_eq!(last_object(&printed)["event"], "refused");
+        assert!(!absent.exists());
+    }
+
+    #[tokio::test]
+    async fn a_database_that_was_not_closed_is_checked_and_the_run_says_what_it_found() {
+        let content = Content::new(356, 100_000);
+        let server = file_server(content);
+        let folder = scratch_dir();
+        let data = scratch_dir();
+        let data_dir = data.path().to_str().unwrap().to_owned();
+        let (code, printed) = harness(&[
+            "download",
+            &server.url("/kept.bin"),
+            "--dir",
+            folder.path().to_str().unwrap(),
+            "--data-dir",
+            &data_dir,
+            "--events",
+            "none",
+        ])
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+
+        // A program that is ended by force leaves the database with its write-ahead log. That
+        // is played here: the files are copied while a database that has written is open.
+        let killed = scratch_dir();
+        {
+            let open = Database::open(&data.path().join("dlm.sqlite3")).unwrap();
+            let patch = storage::DownloadPatch::new().retry(1, None);
+            open.update_download(1, patch, storage::Durability::Full)
+                .await
+                .unwrap();
+            for name in ["dlm.sqlite3", "dlm.sqlite3-wal", "dlm.sqlite3-shm"] {
+                let _ = std::fs::copy(data.path().join(name), killed.path().join(name));
+            }
+        }
+        assert!(
+            std::fs::metadata(killed.path().join("dlm.sqlite3-wal"))
+                .unwrap()
+                .len()
+                > 0
+        );
+
+        let (code, printed) = harness(&["list", "--data-dir", killed.path().to_str().unwrap()]).await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        assert!(
+            printed.contains(
+                "note: the run before did not close the database: it was checked, and it is in order"
+            ),
+            "{printed}"
+        );
+        // What was on record is still on record.
+        assert!(
+            printed.contains("completed") && printed.contains("kept.bin"),
+            "{printed}"
+        );
+
+        // A database that fails its check is moved aside, a new one is made, and the run says so.
+        let damaged = scratch_dir();
+        std::fs::write(damaged.path().join("dlm.sqlite3"), vec![0x5A_u8; 8_192]).unwrap();
+        std::fs::write(damaged.path().join("dlm.sqlite3-wal"), vec![0xA5_u8; 4_096]).unwrap();
+        let (code, printed) = harness(&["list", "--data-dir", damaged.path().to_str().unwrap()]).await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        assert!(
+            printed.contains("note: the database failed its check"),
+            "{printed}"
+        );
+        assert!(printed.contains("moved aside as"), "{printed}");
+        assert!(printed.ends_with("no download is on record\n"), "{printed}");
+        let names = names_in(damaged.path());
+        assert!(
+            names.iter().any(|name| name.starts_with("dlm.sqlite3.damaged-")),
+            "{names:?}"
+        );
+        // The file that was moved aside is what was there, byte for byte.
+        let aside = names
+            .iter()
+            .find(|name| {
+                name.starts_with("dlm.sqlite3.damaged-") && !name.ends_with("-wal") && !name.ends_with("-shm")
+            })
+            .unwrap();
+        assert_eq!(
+            std::fs::read(damaged.path().join(aside)).unwrap(),
+            vec![0x5A_u8; 8_192]
         );
     }
 }

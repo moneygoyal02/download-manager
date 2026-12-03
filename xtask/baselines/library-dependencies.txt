@@ -8,7 +8,8 @@
 # Adding a line is a review. Say what the crate is for, and check that it cannot open a network
 # connection or start another program. A networking library is refused in [crates] whatever this
 # file says: only network-manager may be built from one, and what it is built from has a section
-# of its own at the end (docs/architecture.md, section 4, rule 7).
+# of its own at the end (docs/architecture.md, section 4, rule 7). The harness `dlm-engine`, a
+# program that is judged like a library crate, has a section for the little that only it uses.
 
 [crates]
 
@@ -102,6 +103,17 @@ cpufeatures    # asks the processor whether it has instructions for SHA-256
 # File names (download-engine)
 unicode-normalization  # one way of writing each accented letter in a file name (docs/security.md, section 5, step 3). Tables and arithmetic only
 tinyvec                # small vectors for unicode-normalization
+
+# -------------------------------------------------------------------------------------------------
+# Crates that only the harness `dlm-engine` may be built from, and the features it may ask of a
+# crate that the [crates] section pins more tightly. The harness is a program, judged like a
+# library crate; this section covers it and no library crate.
+
+[dlm-engine]
+
+tokio = macros, rt, rt-multi-thread, signal, sync, time  # the runtime of the harness. `signal` is for Ctrl+C, which ends the downloads of a run in order (docs/phase-4c-plan.md, section 4.8): it installs a handler for the console's interrupt and opens nothing. No library crate may ask for it
+signal-hook-registry                                     # Linux and macOS: the list of signal handlers behind tokio's `signal`. Not compiled on Windows
+errno                                                    # Linux and macOS: the error number of the C library, for signal-hook-registry
 
 # -------------------------------------------------------------------------------------------------
 # Crates that only network-manager may be built from (docs/architecture.md, section 4, rule 7).

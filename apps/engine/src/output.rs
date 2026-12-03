@@ -7,10 +7,11 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use download_engine::{
-    Completed, Event, Failure, Finished, Inspection, Mode, OneConnection, OriginMark, Outcome, Progress,
-    Report, TransferMode,
+    Completed, DownloadId, Event, Failure, Finished, Inspection, Mode, OneConnection, OriginMark, Outcome,
+    Progress, Report, TransferMode,
 };
 use serde_json::{Value, json};
+use storage::DownloadRow;
 
 use crate::arguments::EventFormat;
 
@@ -27,12 +28,20 @@ pub struct Asked {
     pub threads: usize,
 }
 
-/// Prints what happens to one download in the chosen format.
+/// Prints what happens to the downloads of a run in the chosen format.
 pub struct Printer<W: Write> {
     out: W,
     format: EventFormat,
-    /// When the printer was made, which is when the download began.
+    /// When the printer was made, which is when the run began.
     started: Instant,
+    /// The number of the download the next lines are about, if it is on record.
+    id: Option<DownloadId>,
+    /// The run follows several downloads: every line of text begins with the number of its
+    /// download.
+    several: bool,
+    /// What each download that was taken up held when this run began: its speed in this run
+    /// is counted from there.
+    held_at_start: Vec<(Option<DownloadId>, u64)>,
 }
 
 impl<W: Write> Printer<W> {
@@ -41,25 +50,158 @@ impl<W: Write> Printer<W> {
             out,
             format,
             started: Instant::now(),
+            id: None,
+            several: false,
+            held_at_start: Vec::new(),
         }
     }
 
-    /// Writes one line. A reader that has gone away is not a reason to stop a download.
+    /// Notes what the download the lines are about holds without having fetched it in this run.
+    fn holds_at_start(&mut self, bytes: u64) {
+        let id = self.id;
+        self.held_at_start.retain(|(of, _)| *of != id);
+        self.held_at_start.push((id, bytes));
+    }
+
+    fn held_at_start(&self) -> u64 {
+        self.held_at_start
+            .iter()
+            .find(|(of, _)| *of == self.id)
+            .map_or(0, |(_, bytes)| *bytes)
+    }
+
+    /// The next lines are about this download. An object of JSON carries the number of a
+    /// download that is on record as `id`.
+    pub fn about(&mut self, id: Option<DownloadId>) {
+        self.id = id;
+    }
+
+    /// The run follows several downloads at once.
+    pub fn several(&mut self) {
+        self.several = true;
+    }
+
+    /// Whether nothing is printed on the way: only how each download ended.
+    pub fn is_quiet(&self) -> bool {
+        self.format == EventFormat::None
+    }
+
+    /// Writes text. A reader that has gone away is not a reason to stop a download.
     fn line(&mut self, text: &str) {
-        let _ = writeln!(self.out, "{text}");
+        match self.id.filter(|_| self.several) {
+            // Each line says which download it is about.
+            Some(id) => {
+                for line in text.lines() {
+                    let _ = writeln!(self.out, "[{id}] {line}");
+                }
+            }
+            None => {
+                let _ = writeln!(self.out, "{text}");
+            }
+        }
         let _ = self.out.flush();
     }
 
-    /// Writes one object as a line, with the time since the download began: a script that reads
-    /// the lines can tell when a connection was added or taken back.
+    /// Writes one object as a line, with the number of its download if it has one.
+    fn object(&mut self, mut object: Value) {
+        if let (Some(fields), Some(id)) = (object.as_object_mut(), self.id) {
+            fields.insert("id".to_owned(), json!(id.get()));
+        }
+        let _ = writeln!(self.out, "{object}");
+        let _ = self.out.flush();
+    }
+
+    /// Writes one object as a line, with the time since the run began: a script that reads the
+    /// lines can tell when a connection was added or taken back.
     fn timed(&mut self, mut object: Value) {
         if let Some(fields) = object.as_object_mut() {
             fields.insert("at_ms".to_owned(), json!(milliseconds(self.started.elapsed())));
         }
-        self.line(&object.to_string());
+        self.object(object);
+    }
+
+    /// A download is on record: the number it can be taken up by.
+    pub fn recorded(&mut self, id: DownloadId) {
+        match self.format {
+            EventFormat::Text => self.line(&format!("on record as download {id}")),
+            EventFormat::Json => self.timed(json!({ "event": "recorded" })),
+            EventFormat::None => {}
+        }
+    }
+
+    /// Something the run itself has to say.
+    pub fn note(&mut self, text: &str) {
+        self.event(&Event::Note(text.to_owned()));
+    }
+
+    /// The run, or one download of it, cannot do what it was asked. Said in every format.
+    pub fn refused(&mut self, why: &str) {
+        if self.format == EventFormat::Text {
+            self.line(&format!("cannot go on: {why}"));
+        } else {
+            self.object(json!({ "event": "refused", "detail": why }));
+        }
+    }
+
+    /// Every download that is on record, one line each.
+    pub fn listed(&mut self, rows: &[DownloadRow]) {
+        self.about(None);
+        if self.format == EventFormat::Text {
+            if rows.is_empty() {
+                self.line("no download is on record");
+            }
+            for row in rows {
+                let of_total = row
+                    .total_size
+                    .map_or_else(String::new, |total| format!(" of {}", human_bytes(total)));
+                let wrong = match (row.attention_kind, row.error_code) {
+                    (Some(kind), Some(code)) => format!("  ({kind}: {code})"),
+                    (None, Some(code)) => format!("  ({code})"),
+                    _ => String::new(),
+                };
+                let name = if row.file_name.is_empty() {
+                    "(no name yet)"
+                } else {
+                    row.file_name.as_str()
+                };
+                let text = format!(
+                    "{:>5}  {:<15}  {}{of_total}  {name}{wrong}",
+                    row.id,
+                    row.status.as_str(),
+                    human_bytes(row.downloaded_size),
+                );
+                self.line(&text);
+            }
+        } else {
+            for row in rows {
+                self.object(json!({
+                    "event": "download",
+                    "id": row.id,
+                    "state": row.status.as_str(),
+                    "file_name": row.file_name,
+                    "destination": row.destination,
+                    "bytes": row.downloaded_size,
+                    "total": row.total_size,
+                    "error": row.error_code.map(|code| code.as_str()),
+                    "attention": row.attention_kind.map(|kind| kind.as_str()),
+                    "integrity": row.integrity.as_str(),
+                    "partial_path": row.part_path,
+                    "generation": row.generation,
+                    "clean_stop": row.clean_stop,
+                }));
+            }
+            // So that a script knows the list is whole, also when it is empty.
+            self.object(json!({ "event": "listed", "downloads": rows.len() }));
+        }
     }
 
     pub fn event(&mut self, event: &Event) {
+        match event {
+            Event::Resumed { held, .. } => self.holds_at_start(*held),
+            // What it held is given up: everything from here on is fetched in this run.
+            Event::StartedOver { .. } => self.holds_at_start(0),
+            _ => {}
+        }
         match self.format {
             EventFormat::Text => {
                 let text = event_as_text(event);
@@ -110,14 +252,19 @@ impl<W: Write> Printer<W> {
     /// The end of a download: in every format, also the one that prints nothing else.
     pub fn finished(&mut self, finished: &Finished, asked: &Asked, exit_code: u8) {
         let elapsed = self.started.elapsed();
+        let at_start = self.held_at_start();
         match self.format {
             EventFormat::Text => {
-                let text = finished_as_text(finished, asked, elapsed);
+                let text = finished_as_text(finished, asked, elapsed, at_start);
                 self.line(&text);
             }
             EventFormat::Json | EventFormat::None => {
-                let object = finished_as_json(finished, asked, elapsed, exit_code);
-                self.line(&object.to_string());
+                let mut object = finished_as_json(finished, asked, elapsed, exit_code);
+                if let Some(fields) = object.as_object_mut() {
+                    // What the download held when this run took it up. Nothing, for a new one.
+                    fields.insert("bytes_at_start".to_owned(), json!(at_start));
+                }
+                self.object(object);
             }
         }
     }
@@ -174,7 +321,7 @@ impl<W: Write> Printer<W> {
                 "opened": addresses(&inspection.connections.opened),
                 "connected": addresses(&inspection.connections.connected),
             });
-            self.line(&object.to_string());
+            self.object(object);
         }
     }
 
@@ -189,7 +336,7 @@ impl<W: Write> Printer<W> {
                 "code": failure.code.as_str(),
                 "detail": failure.detail,
             });
-            self.line(&object.to_string());
+            self.object(object);
         }
     }
 }
@@ -364,12 +511,19 @@ fn connection_lines(report: &Report, asked: &Asked) -> String {
     )
 }
 
-fn report_lines(report: &Report, asked: &Asked, elapsed: Duration) -> String {
+fn report_lines(report: &Report, asked: &Asked, elapsed: Duration, at_start: u64) -> String {
     let seconds = elapsed.as_secs_f64();
+    // The speed of this run: what a download that was taken up held already did not arrive in it.
+    let fetched = report.bytes.saturating_sub(at_start);
     let average = if seconds > 0.0 {
-        format!("{}/s", human_bytes((report.bytes as f64 / seconds) as u64))
+        format!("{}/s", human_bytes((fetched as f64 / seconds) as u64))
     } else {
         "-".to_owned()
+    };
+    let in_this_run = if at_start > 0 {
+        format!(", {fetched} of them")
+    } else {
+        String::new()
     };
     let connected = if report.connections.connected.is_empty() {
         "nothing".to_owned()
@@ -380,7 +534,7 @@ fn report_lines(report: &Report, asked: &Asked, elapsed: Duration) -> String {
         format!("\n  partial file kept: {}", path.display())
     });
     format!(
-        "  {} bytes in {seconds:.2} s, {average} on average\n  requests {}, retries {}, fresh starts {}\n{}\n  connected to {connected}{partial}",
+        "  {} bytes{in_this_run} in {seconds:.2} s, {average} on average\n  requests {}, retries {}, fresh starts {}\n{}\n  connected to {connected}{partial}",
         report.bytes,
         report.requests,
         report.retries,
@@ -389,7 +543,7 @@ fn report_lines(report: &Report, asked: &Asked, elapsed: Duration) -> String {
     )
 }
 
-fn finished_as_text(finished: &Finished, asked: &Asked, elapsed: Duration) -> String {
+fn finished_as_text(finished: &Finished, asked: &Asked, elapsed: Duration, at_start: u64) -> String {
     let headline = match &finished.outcome {
         Outcome::Completed(completed) => {
             let digest = completed
@@ -418,7 +572,10 @@ fn finished_as_text(finished: &Finished, asked: &Asked, elapsed: Duration) -> St
         Outcome::Paused => "paused".to_owned(),
         Outcome::Requeued => "ended in order: queued for the next start".to_owned(),
     };
-    format!("{headline}\n{}", report_lines(&finished.report, asked, elapsed))
+    format!(
+        "{headline}\n{}",
+        report_lines(&finished.report, asked, elapsed, at_start)
+    )
 }
 
 fn completed_as_json(completed: &Completed) -> Value {
@@ -764,5 +921,156 @@ mod tests {
             text,
             "   25.0 %  512.0 KiB of 2.0 MiB, 3.0 MiB/s, 4 connections\n"
         );
+    }
+
+    fn lines_of(printed: Vec<u8>) -> Vec<String> {
+        String::from_utf8(printed)
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    #[test]
+    fn a_download_on_record_says_its_number_in_every_object_and_at_its_start() {
+        let mut printed = Vec::new();
+        let mut printer = Printer::new(&mut printed, EventFormat::Json);
+        // What the run itself says is about no download.
+        printer.note("the run before did not close the database");
+        printer.about(Some(DownloadId::new(7)));
+        printer.recorded(DownloadId::new(7));
+        printer.event(&Event::State(download_engine::DownloadState::Connecting));
+        printer.finished(&finished_with(1, 1, None), &AS_IT_COMES, 0);
+        let objects: Vec<Value> = lines_of(printed)
+            .iter()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(objects.len(), 4);
+        assert_eq!(
+            (&objects[0]["event"], &objects[0]["id"]),
+            (&json!("note"), &Value::Null)
+        );
+        assert_eq!(
+            (&objects[1]["event"], &objects[1]["id"]),
+            (&json!("recorded"), &json!(7))
+        );
+        assert_eq!(
+            (&objects[2]["event"], &objects[2]["id"]),
+            (&json!("state"), &json!(7))
+        );
+        assert_eq!(
+            (&objects[3]["event"], &objects[3]["id"]),
+            (&json!("finished"), &json!(7))
+        );
+        // A new download held nothing when the run began.
+        assert_eq!(objects[3]["bytes_at_start"], 0);
+
+        // As text, one download says its number once, and its lines are not marked with it.
+        let mut printed = Vec::new();
+        let mut printer = Printer::new(&mut printed, EventFormat::Text);
+        printer.about(Some(DownloadId::new(7)));
+        printer.recorded(DownloadId::new(7));
+        printer.event(&Event::Note("something".to_owned()));
+        assert_eq!(lines_of(printed), ["on record as download 7", "note: something"]);
+
+        // A download that is not on record has no number to say, and the quiet format says
+        // nothing on the way.
+        let mut printed = Vec::new();
+        let mut printer = Printer::new(&mut printed, EventFormat::None);
+        assert!(printer.is_quiet());
+        printer.about(Some(DownloadId::new(7)));
+        printer.recorded(DownloadId::new(7));
+        printer.note("something");
+        assert!(printed.is_empty());
+        assert_eq!(
+            final_object(&finished_with(1, 1, None), &AS_IT_COMES)["id"],
+            Value::Null
+        );
+    }
+
+    #[test]
+    fn with_several_downloads_every_line_of_text_begins_with_the_number_of_its_download() {
+        let mut printed = Vec::new();
+        let mut printer = Printer::new(&mut printed, EventFormat::Text);
+        printer.several();
+        printer.about(Some(DownloadId::new(3)));
+        printer.event(&Event::Note("first".to_owned()));
+        printer.about(Some(DownloadId::new(12)));
+        // The end of a download is several lines: each of them is marked.
+        printer.finished(&finished_with(1, 1, None), &AS_IT_COMES, 0);
+        printer.about(None);
+        printer.note("about the run");
+        let lines = lines_of(printed);
+        assert_eq!(lines[0], "[3] note: first");
+        assert!(lines[1].starts_with("[12] completed: "), "{lines:?}");
+        assert!(lines.len() > 4, "{lines:?}");
+        for line in &lines[1..lines.len() - 1] {
+            assert!(line.starts_with("[12] "), "{line}");
+        }
+        assert_eq!(lines[lines.len() - 1], "note: about the run");
+    }
+
+    #[test]
+    fn the_speed_of_a_run_counts_what_arrived_in_it() {
+        // Taken up with 600 of its 1,000 bytes: this run fetched 400.
+        let taken_up = Event::Resumed {
+            file_name: "file.bin".to_owned(),
+            total: Some(1_000),
+            held: 600,
+            identity: download_engine::IdentityStrength::Strong,
+        };
+        let mut printed = Vec::new();
+        let mut printer = Printer::new(&mut printed, EventFormat::Text);
+        printer.event(&taken_up);
+        printer.finished(&finished_with(1, 1, None), &AS_IT_COMES, 0);
+        let text = String::from_utf8(printed).unwrap();
+        assert!(text.contains("  1000 bytes, 400 of them in "), "{text}");
+
+        let mut printed = Vec::new();
+        let mut printer = Printer::new(&mut printed, EventFormat::Json);
+        printer.event(&taken_up);
+        printer.finished(&finished_with(1, 1, None), &AS_IT_COMES, 0);
+        let last = lines_of(printed).pop().unwrap();
+        let object: Value = serde_json::from_str(&last).unwrap();
+        assert_eq!(
+            (&object["bytes"], &object["bytes_at_start"]),
+            (&json!(1_000), &json!(600))
+        );
+
+        // A download that starts over fetched everything it has in this run, and one that was
+        // never taken up says nothing of it.
+        let mut printed = Vec::new();
+        let mut printer = Printer::new(&mut printed, EventFormat::Text);
+        printer.event(&taken_up);
+        printer.event(&Event::StartedOver {
+            reason: Failure::new(download_engine::ErrorCode::SourceChanged, "the file changed"),
+            generation: 1,
+        });
+        printer.finished(&finished_with(1, 1, None), &AS_IT_COMES, 0);
+        let text = String::from_utf8(printed).unwrap();
+        assert!(text.contains("  1000 bytes in "), "{text}");
+        assert!(final_text(&finished_with(1, 1, None), &AS_IT_COMES).contains("  1000 bytes in "));
+    }
+
+    #[test]
+    fn a_run_that_cannot_go_on_says_so_in_every_format() {
+        for (format, expected) in [
+            (
+                EventFormat::Text,
+                "cannot go on: another engine is using the data folder",
+            ),
+            (
+                EventFormat::Json,
+                r#"{"detail":"another engine is using the data folder","event":"refused"}"#,
+            ),
+            (
+                EventFormat::None,
+                r#"{"detail":"another engine is using the data folder","event":"refused"}"#,
+            ),
+        ] {
+            let mut printed = Vec::new();
+            Printer::new(&mut printed, format).refused("another engine is using the data folder");
+            assert_eq!(lines_of(printed), [expected]);
+        }
     }
 }

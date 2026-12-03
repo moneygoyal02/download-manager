@@ -1,0 +1,664 @@
+//! The engine's records in the database of a data folder (docs/database.md, sections 3 and 5).
+//!
+//! The engine does not know where its records are kept, and the database does not know the
+//! engine. This is the piece that joins them: each call of [`Records`] becomes one call of
+//! [`storage::Database`], and a record of the engine becomes a row of `downloads` with its rows
+//! of `segments`, field for field. Nothing is added on the way, and nothing can be: both sides
+//! take typed values only, and neither has a field that could hold a byte of a file or a
+//! credential.
+//!
+//! Two things are written differently on the two sides. The engine counts time in seconds, the
+//! database in milliseconds. And a digest is the engine's 32 bytes here and `sha-256:<hex>`
+//! there, so that a column can hold a digest of another kind one day.
+
+use std::future::Future;
+
+use download_engine::records::{
+    Change, Durability, Field, NewRecord, Record, RecordError, Records, Recovered,
+};
+use download_engine::{DownloadId, RequestOrigin, Sha256Digest, StoredPart};
+use storage::{
+    Database, DownloadPatch, DownloadRecord, DownloadRow, NewDownload, RequestedBy, SegmentRow, StorageError,
+};
+use tokio::runtime::Handle;
+
+/// How a SHA-256 digest begins in the database.
+const SHA_256: &str = "sha-256:";
+
+/// The records of an engine, kept in a database.
+pub struct SqliteRecords {
+    database: Database,
+    /// The engine calls from threads that may block. A call to the database is waited for there.
+    runtime: Handle,
+}
+
+impl SqliteRecords {
+    /// The records in `database`.
+    ///
+    /// # Panics
+    ///
+    /// If called outside a tokio runtime.
+    pub fn new(database: Database) -> Self {
+        Self {
+            database,
+            runtime: Handle::current(),
+        }
+    }
+
+    pub const fn database(&self) -> &Database {
+        &self.database
+    }
+
+    /// Waits for a call to the database. The database answers from a thread of its own, so
+    /// nothing of the runtime has to turn for the answer to arrive.
+    fn wait<T>(&self, call: impl Future<Output = Result<T, StorageError>>) -> Result<T, RecordError> {
+        self.runtime.block_on(call).map_err(|error| refused(&error))
+    }
+}
+
+fn refused(error: &StorageError) -> RecordError {
+    RecordError(error.to_string())
+}
+
+const fn durability(durability: Durability) -> storage::Durability {
+    match durability {
+        Durability::Full => storage::Durability::Full,
+        Durability::Normal => storage::Durability::Normal,
+    }
+}
+
+const fn requested_by(origin: RequestOrigin) -> RequestedBy {
+    match origin {
+        RequestOrigin::Typed => RequestedBy::Typed,
+        RequestOrigin::Captured => RequestedBy::Captured,
+    }
+}
+
+const fn origin(requested_by: RequestedBy) -> RequestOrigin {
+    match requested_by {
+        RequestedBy::Typed => RequestOrigin::Typed,
+        RequestedBy::Captured => RequestOrigin::Captured,
+    }
+}
+
+/// A digest as the database holds it.
+pub fn digest_text(digest: Sha256Digest) -> String {
+    format!("{SHA_256}{digest}")
+}
+
+/// A digest as the engine holds it.
+///
+/// # Errors
+///
+/// If the text is not `sha-256:` and 64 hexadecimal digits.
+fn digest_of(text: &str, column: &str) -> Result<Sha256Digest, RecordError> {
+    text.strip_prefix(SHA_256)
+        .and_then(Sha256Digest::from_hex)
+        .ok_or_else(|| RecordError(format!("`{column}` on record is not a SHA-256 digest")))
+}
+
+/// Seconds since 1970 as the milliseconds the database counts in.
+const fn milliseconds(seconds: i64) -> i64 {
+    seconds.saturating_mul(1_000)
+}
+
+/// Milliseconds since 1970 as the seconds the engine counts in.
+const fn seconds(milliseconds: i64) -> i64 {
+    milliseconds.div_euclid(1_000)
+}
+
+fn new_download(new: &NewRecord) -> NewDownload {
+    NewDownload {
+        url: new.url.clone(),
+        wanted_name: new.wanted_name.clone(),
+        destination: new.destination.clone(),
+        requested_by: requested_by(new.origin),
+        referrer: new.referrer.clone(),
+        conflict_policy: new.conflict,
+        expected_digest: new.expected_sha256.map(digest_text),
+        size_cap: new.size_cap,
+        max_connections: new.max_connections,
+    }
+}
+
+const fn segment(part: &StoredPart) -> SegmentRow {
+    SegmentRow {
+        start: part.first,
+        end: part.last,
+        completed: part.held,
+    }
+}
+
+const fn part(segment: &SegmentRow) -> StoredPart {
+    StoredPart {
+        first: segment.start,
+        last: segment.end,
+        held: segment.completed,
+    }
+}
+
+/// What a change of the engine writes, as a patch of the database: each field its column.
+fn patch(change: &Change) -> Result<DownloadPatch, StorageError> {
+    let mut patch = DownloadPatch::new();
+    if let Some(generation) = change.required_generation() {
+        patch = patch.only_in_generation(generation);
+    }
+    for field in change.fields() {
+        patch = match field {
+            Field::State(state) => patch.status(*state),
+            Field::Names { name, base_name } => patch.file_name(name, base_name),
+            Field::Total(total) => patch.total_size(*total)?,
+            Field::Parts { parts, bytes } => patch.durable(parts.iter().map(segment).collect(), *bytes)?,
+            Field::Validators {
+                entity_tag,
+                last_modified,
+            } => patch.validators(entity_tag.as_deref(), last_modified.as_deref()),
+            Field::MediaType(media_type) => patch.content_type(media_type.as_deref()),
+            Field::Error(error) => patch.error(error.as_ref().map(|(code, detail)| (*code, detail.as_str()))),
+            Field::Attention(kind) => patch.attention(*kind),
+            Field::FinalUrl(url) => patch.final_url(url.as_deref()),
+            Field::PartialPath(path) => patch.part_path(path.as_deref()),
+            Field::CompletedAt(moment) => patch.completed_at(moment.map(milliseconds)),
+            Field::RangeSupport(support) => patch.range_support(*support),
+            Field::Identity(identity) => patch.identity(*identity),
+            Field::Generation(generation) => patch.generation(*generation)?,
+            Field::Conflict(policy) => patch.conflict_policy(*policy),
+            Field::Sha256(digest) => patch.actual_digest(digest.map(digest_text).as_deref()),
+            Field::Integrity(integrity) => patch.integrity(*integrity),
+            Field::Retry { failures, next_at } => patch.retry(*failures, next_at.map(milliseconds)),
+            Field::CleanStop { clean, fingerprint } => patch.clean_stop(*clean, fingerprint.as_deref()),
+            Field::VolumeSyncs(syncs) => patch.volume_syncs(*syncs),
+        };
+    }
+    Ok(patch)
+}
+
+/// A row of the database with its parts, as the record the engine reads.
+///
+/// # Errors
+///
+/// If a digest on record is not one the engine can read.
+pub fn record(stored: DownloadRecord) -> Result<Record, RecordError> {
+    let DownloadRecord { row, segments } = stored;
+    record_of(row, segments.iter().map(part).collect())
+}
+
+fn record_of(row: DownloadRow, parts: Vec<StoredPart>) -> Result<Record, RecordError> {
+    let expected_sha256 = row
+        .expected_digest
+        .as_deref()
+        .map(|text| digest_of(text, "expected_digest"))
+        .transpose()?;
+    let sha256 = row
+        .actual_digest
+        .as_deref()
+        .map(|text| digest_of(text, "actual_digest"))
+        .transpose()?;
+    let error = row
+        .error_code
+        .map(|code| (code, row.error_detail.unwrap_or_default()));
+    Ok(Record {
+        id: DownloadId::new(row.id),
+        url: row.url,
+        destination: row.destination,
+        file_name: row.file_name,
+        base_name: row.base_name,
+        total: row.total_size,
+        bytes: row.downloaded_size,
+        state: row.status,
+        entity_tag: row.etag,
+        last_modified: row.last_modified,
+        media_type: row.content_type,
+        error,
+        attention: row.attention_kind,
+        final_url: row.final_url,
+        referrer: row.referrer,
+        partial_path: row.part_path,
+        completed_at: row.completed_at.map(seconds),
+        range_support: row.range_support,
+        identity: row.identity,
+        generation: row.generation,
+        max_connections: row.max_connections,
+        conflict: row.conflict_policy,
+        expected_sha256,
+        sha256,
+        integrity: row.integrity,
+        failures: row.retry_count,
+        next_retry_at: row.next_retry_at.map(seconds),
+        clean_stop: row.clean_stop,
+        fingerprint: row.part_fingerprint,
+        origin: origin(row.requested_by),
+        size_cap: row.size_cap,
+        volume_syncs: row.volume_syncs,
+        parts,
+    })
+}
+
+impl Records for SqliteRecords {
+    fn add(&self, new: &NewRecord) -> Result<DownloadId, RecordError> {
+        self.wait(self.database.add_download(new_download(new)))
+            .map(DownloadId::new)
+    }
+
+    fn update(&self, id: DownloadId, change: &Change, how: Durability) -> Result<bool, RecordError> {
+        let patch = patch(change).map_err(|error| refused(&error))?;
+        self.wait(self.database.update_download(id.get(), patch, durability(how)))
+    }
+
+    fn checkpoint(&self, changes: &[(DownloadId, Change)]) -> Result<usize, RecordError> {
+        let patches = changes
+            .iter()
+            .map(|(id, change)| Ok((id.get(), patch(change)?)))
+            .collect::<Result<Vec<_>, StorageError>>()
+            .map_err(|error| refused(&error))?;
+        self.wait(self.database.checkpoint_downloads(patches))
+    }
+
+    fn load(&self, id: DownloadId) -> Result<Option<Record>, RecordError> {
+        self.wait(self.database.download(id.get()))?
+            .map(record)
+            .transpose()
+    }
+
+    fn recover(&self) -> Result<Recovered, RecordError> {
+        let found = self.wait(self.database.recover_downloads())?;
+        Ok(Recovered {
+            interrupted: found.interrupted.into_iter().map(DownloadId::new).collect(),
+            verifying: found.verifying.into_iter().map(DownloadId::new).collect(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use download_engine::records::TEXT_LIMITS;
+    use download_engine::{
+        AttentionKind, ConflictPolicy, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel,
+        RangeSupport,
+    };
+    use test_support::{TempDir, scratch_dir};
+
+    use super::*;
+
+    /// Records in a database of their own, and the folder it is in.
+    fn records() -> (TempDir, Arc<SqliteRecords>) {
+        let folder = scratch_dir();
+        let database = Database::open(&folder.path().join("records.sqlite3")).unwrap();
+        (folder, Arc::new(SqliteRecords::new(database)))
+    }
+
+    /// Calls the records as the engine does: from a thread that may block.
+    async fn blocking<T: Send + 'static>(
+        records: &Arc<SqliteRecords>,
+        call: impl FnOnce(&SqliteRecords) -> T + Send + 'static,
+    ) -> T {
+        let records = Arc::clone(records);
+        tokio::task::spawn_blocking(move || call(&records)).await.unwrap()
+    }
+
+    fn digest(byte: u8) -> Sha256Digest {
+        Sha256Digest::from_bytes([byte; 32])
+    }
+
+    fn asked() -> NewRecord {
+        NewRecord {
+            url: "https://files.test/report.pdf?token=1".to_owned(),
+            destination: "C:\\Users\\someone\\Downloads".to_owned(),
+            wanted_name: Some("report.pdf".to_owned()),
+            origin: RequestOrigin::Captured,
+            referrer: Some("https://files.test/page".to_owned()),
+            conflict: ConflictPolicy::Rename,
+            expected_sha256: Some(digest(0xAB)),
+            size_cap: Some(5_000_000),
+            max_connections: Some(4),
+        }
+    }
+
+    /// A change that names every field a change can name.
+    fn everything() -> Change {
+        Change::new()
+            .with(Field::State(DownloadState::NeedsAttention))
+            .with(Field::Names {
+                name: "report (1).pdf".to_owned(),
+                base_name: "report.pdf".to_owned(),
+            })
+            .with(Field::Total(Some(1_000_000)))
+            .with(Field::Parts {
+                parts: vec![
+                    StoredPart {
+                        first: 0,
+                        last: 499_999,
+                        held: 300_000,
+                    },
+                    StoredPart {
+                        first: 500_000,
+                        last: 999_999,
+                        held: 500_000,
+                    },
+                ],
+                bytes: 800_000,
+            })
+            .with(Field::Validators {
+                entity_tag: Some("\"v7\"".to_owned()),
+                last_modified: Some("Tue, 01 Dec 2026 10:00:00 GMT".to_owned()),
+            })
+            .with(Field::MediaType(Some("application/pdf".to_owned())))
+            .with(Field::Error(Some((
+                ErrorCode::UrlExpired,
+                "the address answers 403".to_owned(),
+            ))))
+            .with(Field::Attention(Some(AttentionKind::UrlExpired)))
+            .with(Field::FinalUrl(Some("https://cdn.test/report.pdf".to_owned())))
+            .with(Field::PartialPath(Some(
+                "C:\\Users\\someone\\Downloads\\report (1).pdf.1a2b3c4d.dlmpart".to_owned(),
+            )))
+            .with(Field::CompletedAt(Some(1_796_300_123)))
+            .with(Field::RangeSupport(RangeSupport::Yes))
+            .with(Field::Identity(IdentityStrength::Strong))
+            .with(Field::Generation(3))
+            .with(Field::Conflict(ConflictPolicy::Overwrite))
+            .with(Field::Sha256(Some(digest(0xCD))))
+            .with(Field::Integrity(IntegrityLevel::HashVerified))
+            .with(Field::Retry {
+                failures: 2,
+                next_at: Some(1_796_300_456),
+            })
+            .with(Field::CleanStop {
+                clean: true,
+                fingerprint: Some("800000:1796300000123456789".to_owned()),
+            })
+            .with(Field::VolumeSyncs(false))
+    }
+
+    #[test]
+    fn the_limits_of_the_engine_are_the_limits_of_the_database() {
+        // The engine cuts or drops a text before it writes it; the database refuses one that is
+        // too long. They agree on what too long is.
+        assert_eq!(storage::text_limit("etag"), Some(TEXT_LIMITS.entity_tag));
+        assert_eq!(
+            storage::text_limit("last_modified"),
+            Some(TEXT_LIMITS.last_modified)
+        );
+        assert_eq!(storage::text_limit("content_type"), Some(TEXT_LIMITS.media_type));
+        assert_eq!(
+            storage::text_limit("error_detail"),
+            Some(TEXT_LIMITS.error_detail)
+        );
+        // A digest, a fingerprint and a code as the engine writes them fit with room to spare.
+        assert!(digest_text(digest(0xFF)).len() <= storage::text_limit("expected_digest").unwrap());
+        assert!(digest_text(digest(0xFF)).len() <= storage::text_limit("actual_digest").unwrap());
+        assert_eq!(digest_text(digest(0x0F)), format!("sha-256:{}", "0f".repeat(32)));
+    }
+
+    #[tokio::test]
+    async fn a_new_record_reads_back_as_the_engine_describes_one() {
+        let (_folder, records) = records();
+        let id = blocking(&records, |records| records.add(&asked())).await.unwrap();
+        assert_eq!(id.get(), 1);
+        let stored = blocking(&records, move |records| records.load(id))
+            .await
+            .unwrap()
+            .expect("the record that was just added");
+        // Field for field what the engine's own description of a new record says.
+        assert_eq!(stored, Record::of_new(id, &asked()));
+
+        // The plainest request too, with nothing optional in it.
+        let plain = NewRecord {
+            wanted_name: None,
+            origin: RequestOrigin::Typed,
+            referrer: None,
+            conflict: ConflictPolicy::Ask,
+            expected_sha256: None,
+            size_cap: None,
+            max_connections: None,
+            ..asked()
+        };
+        let second = {
+            let plain = plain.clone();
+            blocking(&records, move |records| records.add(&plain))
+                .await
+                .unwrap()
+        };
+        assert_eq!(second.get(), 2);
+        let stored = blocking(&records, move |records| records.load(second))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored, Record::of_new(second, &plain));
+        // And a download that is not on record is none.
+        let absent = blocking(&records, |records| records.load(DownloadId::new(9)))
+            .await
+            .unwrap();
+        assert_eq!(absent, None);
+    }
+
+    #[tokio::test]
+    async fn every_field_of_a_change_reaches_its_column_and_comes_back() {
+        let (_folder, records) = records();
+        let id = blocking(&records, |records| records.add(&asked())).await.unwrap();
+        let applied = blocking(&records, move |records| {
+            records.update(id, &everything(), Durability::Full)
+        })
+        .await
+        .unwrap();
+        assert!(applied);
+
+        // What the database made of the change is what the engine says a change does.
+        let mut expected = Record::of_new(id, &asked());
+        assert!(everything().apply_to(&mut expected));
+        let stored = blocking(&records, move |records| records.load(id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored, expected);
+
+        // In the database itself: milliseconds where the engine has seconds, a digest with the
+        // name of its kind, who asked in the database's word, and the parts as rows.
+        let raw = records.database().download(id.get()).await.unwrap().unwrap();
+        assert_eq!(raw.row.completed_at, Some(1_796_300_123_000));
+        assert_eq!(raw.row.next_retry_at, Some(1_796_300_456_000));
+        assert_eq!(
+            raw.row.expected_digest.as_deref(),
+            Some(format!("sha-256:{}", "ab".repeat(32)).as_str())
+        );
+        assert_eq!(
+            raw.row.actual_digest.as_deref(),
+            Some(format!("sha-256:{}", "cd".repeat(32)).as_str())
+        );
+        assert_eq!(raw.row.requested_by, RequestedBy::Captured);
+        assert_eq!(
+            raw.segments,
+            [
+                SegmentRow {
+                    start: 0,
+                    end: 499_999,
+                    completed: 300_000
+                },
+                SegmentRow {
+                    start: 500_000,
+                    end: 999_999,
+                    completed: 500_000
+                },
+            ]
+        );
+
+        // Everything that can be taken back is taken back the same way.
+        let nothing = Change::new()
+            .with(Field::Total(None))
+            .with(Field::Parts {
+                parts: Vec::new(),
+                bytes: 0,
+            })
+            .with(Field::Validators {
+                entity_tag: None,
+                last_modified: None,
+            })
+            .with(Field::MediaType(None))
+            .with(Field::Error(None))
+            .with(Field::Attention(None))
+            .with(Field::FinalUrl(None))
+            .with(Field::PartialPath(None))
+            .with(Field::CompletedAt(None))
+            .with(Field::Sha256(None))
+            .with(Field::Retry {
+                failures: 0,
+                next_at: None,
+            })
+            .with(Field::CleanStop {
+                clean: false,
+                fingerprint: None,
+            })
+            .with(Field::VolumeSyncs(true));
+        assert!(nothing.apply_to(&mut expected));
+        let applied = blocking(&records, move |records| {
+            records.update(id, &nothing, Durability::Normal)
+        })
+        .await
+        .unwrap();
+        assert!(applied);
+        let stored = blocking(&records, move |records| records.load(id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored, expected);
+    }
+
+    #[tokio::test]
+    async fn a_change_for_another_generation_is_refused_by_the_database_too() {
+        let (_folder, records) = records();
+        let first = blocking(&records, |records| records.add(&asked())).await.unwrap();
+        let second = blocking(&records, |records| records.add(&asked())).await.unwrap();
+        let parts = |held: u64| {
+            Change::new().with(Field::Parts {
+                parts: vec![StoredPart {
+                    first: 0,
+                    last: 999,
+                    held,
+                }],
+                bytes: held,
+            })
+        };
+
+        // The first download starts over: its record is in generation 1 from here on.
+        let fresh = Change::new().with(Field::Generation(1));
+        assert!(
+            blocking(&records, move |records| records.update(
+                first,
+                &fresh,
+                Durability::Full
+            ))
+            .await
+            .unwrap()
+        );
+        // A checkpoint of the generation that ended arrives late, with one of the other
+        // download and one of a download that is not on record: one transaction, one applied.
+        let late = parts(800).only_in_generation(0);
+        let other = parts(300).only_in_generation(0);
+        let unknown = parts(100);
+        let applied = blocking(&records, move |records| {
+            records.checkpoint(&[(first, late), (second, other), (DownloadId::new(9), unknown)])
+        })
+        .await
+        .unwrap();
+        assert_eq!(applied, 1);
+        let (first_bytes, second_bytes) = blocking(&records, move |records| {
+            (
+                records.load(first).unwrap().unwrap().bytes,
+                records.load(second).unwrap().unwrap().bytes,
+            )
+        })
+        .await;
+        assert_eq!((first_bytes, second_bytes), (0, 300));
+        // A change that names no generation is applied whatever the generation is, and one for
+        // a download that is not there says so.
+        let stale = parts(500).only_in_generation(0);
+        assert!(
+            !blocking(&records, move |records| records.update(
+                first,
+                &stale,
+                Durability::Normal
+            ))
+            .await
+            .unwrap()
+        );
+        let gone = parts(1);
+        assert!(
+            !blocking(&records, move |records| {
+                records.update(DownloadId::new(9), &gone, Durability::Full)
+            })
+            .await
+            .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn the_start_of_an_engine_is_sorted_by_the_database() {
+        let (_folder, records) = records();
+        let mut ids = Vec::new();
+        for state in [
+            DownloadState::Downloading,
+            DownloadState::Paused,
+            DownloadState::Verifying,
+            DownloadState::WaitingRetry,
+        ] {
+            let id = blocking(&records, |records| records.add(&asked())).await.unwrap();
+            let change = Change::new().with(Field::State(state)).with(Field::Retry {
+                failures: 1,
+                next_at: Some(1_796_300_456),
+            });
+            blocking(&records, move |records| {
+                records.update(id, &change, Durability::Full)
+            })
+            .await
+            .unwrap();
+            ids.push(id);
+        }
+
+        let recovered = blocking(&records, |records| records.recover()).await.unwrap();
+        assert_eq!(
+            recovered,
+            Recovered {
+                interrupted: vec![ids[0], ids[3]],
+                verifying: vec![ids[2]],
+            }
+        );
+        let waiting = ids[3];
+        let record = blocking(&records, move |records| records.load(waiting))
+            .await
+            .unwrap()
+            .unwrap();
+        // Queued, not stopped in order, and its next attempt as far away as it was, to the
+        // second: the database counts in milliseconds.
+        assert_eq!(record.state, DownloadState::Queued);
+        assert!(!record.clean_stop);
+        assert_eq!((record.failures, record.next_retry_at), (1, Some(1_796_300_456)));
+    }
+
+    #[tokio::test]
+    async fn a_digest_of_another_kind_is_not_read_as_a_sha_256() {
+        let (_folder, records) = records();
+        let id = blocking(&records, |records| records.add(&asked())).await.unwrap();
+        // Written past the engine, as a later version of the application might.
+        let other = DownloadPatch::new().actual_digest(Some("blake3:0011"));
+        records
+            .database()
+            .update_download(id.get(), other, storage::Durability::Full)
+            .await
+            .unwrap();
+        let refused = blocking(&records, move |records| records.load(id))
+            .await
+            .unwrap_err();
+        assert!(refused.to_string().contains("actual_digest"), "{refused}");
+    }
+
+    #[test]
+    fn seconds_and_milliseconds_are_told_apart() {
+        assert_eq!(milliseconds(1_796_300_123), 1_796_300_123_000);
+        assert_eq!(seconds(1_796_300_123_000), 1_796_300_123);
+        assert_eq!(seconds(1_796_300_123_999), 1_796_300_123);
+        // A moment before 1970 is still the second it lies in.
+        assert_eq!(seconds(-1), -1);
+    }
+}

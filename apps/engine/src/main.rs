@@ -1,12 +1,15 @@
 //! `dlm-engine`: the download engine on the command line.
 //!
 //! This is a harness for trying and measuring the engine, not the product's command-line client,
-//! which arrives with Phase 5A. It runs one download, or asks a server about one file, and ends. It
-//! stores nothing between runs: a download that stops cannot be taken up again, and a decision the
-//! engine needs cannot be answered; the run ends and says what is needed.
+//! which arrives with Phase 5A. It runs one download, or asks a server about one file, and ends.
+//! Given a data folder it keeps a record of its downloads there: one that stops can be taken up
+//! again with `resume`, by this run of the program or by the next. Without one it stores nothing
+//! between runs, as before Phase 4C. A decision the engine needs cannot be answered while a run
+//! lasts; the run ends and says what is needed.
 
 mod arguments;
 mod output;
+mod records;
 mod run;
 
 use std::process::ExitCode;
@@ -44,7 +47,7 @@ fn main() -> ExitCode {
             println!("dlm-engine {}{}", env!("CARGO_PKG_VERSION"), BUILD_KIND);
             return ExitCode::SUCCESS;
         }
-        Command::Download(_) | Command::Inspect { .. } => {}
+        Command::Download(_) | Command::Resume(_) | Command::List { .. } | Command::Inspect { .. } => {}
     }
     #[cfg(feature = "measurement")]
     eprintln!(
@@ -53,6 +56,7 @@ fn main() -> ExitCode {
 
     let threads = match &command {
         Command::Download(arguments) => arguments.threads.unwrap_or(ASYNC_THREADS),
+        Command::Resume(arguments) => arguments.threads.unwrap_or(ASYNC_THREADS),
         _ => ASYNC_THREADS,
     };
     // Writing to the disk and hashing happen on a few threads of their own, which end when they
@@ -69,7 +73,7 @@ fn main() -> ExitCode {
             return ExitCode::from(run::EXIT_FAILED);
         }
     };
-    ExitCode::from(runtime.block_on(run::run(command, std::io::stdout())))
+    ExitCode::from(runtime.block_on(run::run_told(command, std::io::stdout(), run::Keyboard::Real)))
 }
 
 /// The runtime of a plain build: one thread serves the sockets, whatever is asked.

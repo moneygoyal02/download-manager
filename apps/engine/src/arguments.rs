@@ -6,12 +6,17 @@
 //!                           [--max-bytes <n>] [--max-attempts <n>] [--events text|json|none]
 //!                           [--partials-dir <folder>]
 //!                           [--mode economy|balanced|performance] [--max-connections <n>]
+//!                           [--data-dir <folder>] [--checkpoint-interval <ms>] [--control stdin]
+//! dlm-engine resume <id> | --all  --data-dir <folder> [--start-over] [--on-conflict <policy>]
+//!                           [--mode <mode>] [--max-attempts <n>] [--events text|json|none]
+//!                           [--checkpoint-interval <ms>] [--control stdin]
+//! dlm-engine list --data-dir <folder> [--events text|json]
 //! dlm-engine inspect <url> [--events text|json]
 //! ```
 //!
-//! A build for measurements reads five more options of `download`, which a plain build refuses:
-//! `--trust-root <hex>`, `--hold-writes <ms>`, `--writes none`, `--connections <n>` and
-//! `--threads <n>`.
+//! A build for measurements reads five more options of `download` and of `resume`, which a plain
+//! build refuses: `--trust-root <hex>`, `--hold-writes <ms>`, `--writes none`, `--connections <n>`
+//! and `--threads <n>`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -22,6 +27,8 @@ use download_engine::{ConflictPolicy, Mode, Sha256Digest};
 pub const USAGE: &str = "\
 Usage:
   dlm-engine download <url> --dir <folder> [options]
+  dlm-engine resume <id> | --all  --data-dir <folder> [options]
+  dlm-engine list --data-dir <folder> [--events text|json]
   dlm-engine inspect <url> [--events text|json]
   dlm-engine --help | --version
 
@@ -45,13 +52,38 @@ Options of `download`:
                            makes it faster.
   --max-connections <n>    The most connections this download may have, where that is fewer
                            than the mode allows. With 1 the file comes over one connection.
+  --data-dir <folder>      Where the record of the download is kept: a database, and the
+                           partial files of downloads into a synchronised folder. With it a
+                           download that stops can be taken up with `resume`. Without it
+                           nothing is stored between runs.
+  --checkpoint-interval <ms>
+                           How often the record is brought up to date with the file. The
+                           default is the mode's. Needs --data-dir.
+  --control stdin          Read words from standard input while the run lasts: `pause`, `stop`
+                           and `quit`. Ctrl+C ends a run in order, as `quit` does, with or
+                           without this option.
+
+Options of `resume`:
+  <id>                     One download, by the number `list` shows. It is taken up whatever
+                           its state, unless it is complete.
+  --all                    Every download that is queued or paused, and every one whose file
+                           was being finished, all at once. One that is queued waits out a
+                           wait that a server asked for; `resume <id>` asks at once.
+  --data-dir <folder>      Required: the folder the downloads are on record in.
+  --start-over             Give up what was fetched and begin with the first byte. With <id>.
+  --on-conflict <policy>   Another policy for a name that is taken. With <id>.
+  --mode, --max-attempts, --events, --checkpoint-interval, --control
+                           As for `download`.
 
 Exit codes:
   0  completed (or skipped, by the policy the user chose)
   1  failed
   2  the command line is wrong
   3  a decision is needed: the file exists, the address expired, credentials are required, ...
-  4  the checksum did not match";
+  4  the checksum did not match
+  5  paused, stopped, or ended in order before the file was complete: `resume` continues it
+After `resume --all`: 0 if every download is complete, and otherwise the code of the one with the
+lowest number that is not.";
 
 /// How events are printed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,12 +133,52 @@ pub struct DownloadArguments {
     /// and let go, to measure what a download costs before the disk. Always `false` in a plain
     /// build, which has no option that could set it.
     pub keep_nothing: bool,
+    /// The folder the download is put on record in. Without one nothing is stored between runs,
+    /// as before Phase 4C.
+    pub data_dir: Option<PathBuf>,
+    /// How often the record is brought up to date with the file, instead of the mode's interval.
+    pub checkpoint_interval: Option<Duration>,
+    /// Words on standard input pause, stop and end the run.
+    pub control: bool,
+}
+
+/// Which downloads `resume` takes up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Which {
+    /// The one with this number.
+    One(i64),
+    /// Every one that is queued or paused, and every one whose file was being finished.
+    All,
+}
+
+/// What `resume` was asked to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResumeArguments {
+    pub which: Which,
+    pub data_dir: PathBuf,
+    /// What was fetched is given up.
+    pub start_over: bool,
+    /// Another policy for a name that is taken than the download was given.
+    pub on_conflict: Option<ConflictPolicy>,
+    pub mode: Mode,
+    pub max_attempts: Option<u32>,
+    pub events: EventFormat,
+    pub checkpoint_interval: Option<Duration>,
+    pub control: bool,
+    /// As for `download`: read by a build for measurements only.
+    pub connections: Option<usize>,
+    pub threads: Option<usize>,
+    pub trust_roots: Vec<Vec<u8>>,
+    pub hold_writes: Option<Duration>,
+    pub keep_nothing: bool,
 }
 
 /// What the harness was asked to do.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Download(Box<DownloadArguments>),
+    Resume(Box<ResumeArguments>),
+    List { data_dir: PathBuf, events: EventFormat },
     Inspect { url: String, events: EventFormat },
     Help,
     Version,
@@ -141,6 +213,8 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Command, Usa
         "-h" | "--help" | "help" => Ok(Command::Help),
         "-V" | "--version" | "version" => Ok(Command::Version),
         "download" => parse_download(words),
+        "resume" => parse_resume(words),
+        "list" => parse_list(words),
         "inspect" => parse_inspect(words),
         other => usage(format!("`{other}` is not a command")),
     }
@@ -186,6 +260,11 @@ impl Found {
         values
     }
 
+    /// Whether an option that takes no value was given.
+    fn flag(&mut self, name: &str) -> Result<bool, UsageError> {
+        Ok(self.take(name)?.is_some())
+    }
+
     /// Fails if an option is left that the command does not know.
     fn nothing_left(self) -> Result<(), UsageError> {
         match self.options.first() {
@@ -195,9 +274,10 @@ impl Found {
     }
 }
 
-/// Splits the words of a command into its options, each with its value, and the rest. Every option
-/// takes a value, written as `--name value` or as `--name=value`.
-fn gather(words: impl Iterator<Item = String>) -> Result<Found, UsageError> {
+/// Splits the words of a command into its options, each with its value, and the rest. An option
+/// takes a value, written as `--name value` or as `--name=value`, unless it is one of `flags`,
+/// which are given or not.
+fn gather(words: impl Iterator<Item = String>, flags: &[&str]) -> Result<Found, UsageError> {
     let mut found = Found::default();
     let mut words = words;
     let mut only_positional = false;
@@ -208,7 +288,11 @@ fn gather(words: impl Iterator<Item = String>) -> Result<Found, UsageError> {
             only_positional = true;
         } else if let Some(option) = word.strip_prefix("--") {
             let (name, value) = match option.split_once('=') {
+                Some((name, _)) if flags.contains(&name) => {
+                    return usage(format!("`--{name}` takes no value"));
+                }
                 Some((name, value)) => (name.to_owned(), value.to_owned()),
+                None if flags.contains(&option) => (option.to_owned(), String::new()),
                 None => match words.next() {
                     Some(value) => (option.to_owned(), value),
                     None => return usage(format!("`--{option}` needs a value")),
@@ -273,8 +357,40 @@ fn parse_mode(found: &mut Found) -> Result<Mode, UsageError> {
     }
 }
 
+fn parse_policy(found: &mut Found) -> Result<Option<ConflictPolicy>, UsageError> {
+    match found.take("on-conflict")?.as_deref() {
+        None => Ok(None),
+        Some("ask") => Ok(Some(ConflictPolicy::Ask)),
+        Some("rename") => Ok(Some(ConflictPolicy::Rename)),
+        Some("overwrite") => Ok(Some(ConflictPolicy::Overwrite)),
+        Some("skip") => Ok(Some(ConflictPolicy::Skip)),
+        Some(other) => usage(format!(
+            "`--on-conflict {other}`: the policies are ask, rename, overwrite and skip"
+        )),
+    }
+}
+
+/// `--checkpoint-interval`, in milliseconds.
+fn parse_checkpoint_interval(found: &mut Found) -> Result<Option<Duration>, UsageError> {
+    match parse_number::<u64>(found, "checkpoint-interval")? {
+        Some(0) => usage("`--checkpoint-interval 0`: at least 1 millisecond is expected"),
+        interval => Ok(interval.map(Duration::from_millis)),
+    }
+}
+
+/// `--control stdin`: the one place words can come from while a run lasts.
+fn parse_control(found: &mut Found) -> Result<bool, UsageError> {
+    match found.take("control")?.as_deref() {
+        None => Ok(false),
+        Some("stdin") => Ok(true),
+        Some(other) => usage(format!(
+            "`--control {other}`: the one word is stdin, for words on standard input"
+        )),
+    }
+}
+
 fn parse_download(words: impl Iterator<Item = String>) -> Result<Command, UsageError> {
-    let mut found = gather(words)?;
+    let mut found = gather(words, &[])?;
     let url = the_one_url(&mut found)?;
     let Some(folder) = found.take("dir")? else {
         return usage("`--dir <folder>` is required: where should the file go?");
@@ -286,23 +402,12 @@ fn parse_download(words: impl Iterator<Item = String>) -> Result<Command, UsageE
             None => return usage("`--sha256`: 64 hexadecimal digits are expected"),
         },
     };
-    let on_conflict = match found.take("on-conflict")?.as_deref() {
-        None | Some("ask") => ConflictPolicy::Ask,
-        Some("rename") => ConflictPolicy::Rename,
-        Some("overwrite") => ConflictPolicy::Overwrite,
-        Some("skip") => ConflictPolicy::Skip,
-        Some(other) => {
-            return usage(format!(
-                "`--on-conflict {other}`: the policies are ask, rename, overwrite and skip"
-            ));
-        }
-    };
     let arguments = DownloadArguments {
         url,
         folder: PathBuf::from(folder),
         name: found.take("name")?,
         sha256,
-        on_conflict,
+        on_conflict: parse_policy(&mut found)?.unwrap_or(ConflictPolicy::Ask),
         referrer: found.take("referrer")?,
         max_bytes: parse_number(&mut found, "max-bytes")?,
         max_attempts: parse_number(&mut found, "max-attempts")?,
@@ -315,13 +420,94 @@ fn parse_download(words: impl Iterator<Item = String>) -> Result<Command, UsageE
         trust_roots: trust_roots(&mut found)?,
         hold_writes: hold_writes(&mut found)?,
         keep_nothing: keep_nothing(&mut found)?,
+        data_dir: found.take("data-dir")?.map(PathBuf::from),
+        checkpoint_interval: parse_checkpoint_interval(&mut found)?,
+        control: parse_control(&mut found)?,
     };
     found.nothing_left()?;
+    if arguments.checkpoint_interval.is_some() && arguments.data_dir.is_none() {
+        return usage(
+            "`--checkpoint-interval` needs `--data-dir`: without a record there is nothing to bring up to date",
+        );
+    }
     Ok(Command::Download(Box::new(arguments)))
 }
 
+/// The folder every command that reads the records needs.
+fn the_data_dir(found: &mut Found) -> Result<PathBuf, UsageError> {
+    match found.take("data-dir")? {
+        Some(folder) => Ok(PathBuf::from(folder)),
+        None => usage("`--data-dir <folder>` is required: where are the downloads on record?"),
+    }
+}
+
+fn parse_resume(words: impl Iterator<Item = String>) -> Result<Command, UsageError> {
+    let mut found = gather(words, &["all", "start-over"])?;
+    let all = found.flag("all")?;
+    let mut positional = std::mem::take(&mut found.positional).into_iter();
+    let which = match (positional.next(), positional.next(), all) {
+        (None, _, true) => Which::All,
+        (Some(number), None, false) => match number.parse::<i64>() {
+            Ok(id) if id > 0 => Which::One(id),
+            _ => {
+                return usage(format!(
+                    "`{number}` is not the number of a download: `list` shows the numbers"
+                ));
+            }
+        },
+        (None, _, false) => return usage("which download? Give its number, or `--all`"),
+        (Some(_), None, true) => return usage("give the number of one download or `--all`, not both"),
+        (Some(_), Some(extra), _) => {
+            return usage(format!(
+                "`{extra}` is one word too many: one number at a time, or `--all`"
+            ));
+        }
+    };
+    let arguments = ResumeArguments {
+        which,
+        data_dir: the_data_dir(&mut found)?,
+        start_over: found.flag("start-over")?,
+        on_conflict: parse_policy(&mut found)?,
+        mode: parse_mode(&mut found)?,
+        max_attempts: parse_number(&mut found, "max-attempts")?,
+        events: parse_events(&mut found)?,
+        checkpoint_interval: parse_checkpoint_interval(&mut found)?,
+        control: parse_control(&mut found)?,
+        connections: measured_count(&mut found, "connections")?,
+        threads: measured_count(&mut found, "threads")?,
+        trust_roots: trust_roots(&mut found)?,
+        hold_writes: hold_writes(&mut found)?,
+        keep_nothing: keep_nothing(&mut found)?,
+    };
+    found.nothing_left()?;
+    if arguments.which == Which::All {
+        // Starting over, and the answer to a name that is taken, are said of one download.
+        if arguments.start_over {
+            return usage("`--start-over` is for one download: give its number");
+        }
+        if arguments.on_conflict.is_some() {
+            return usage("`--on-conflict` is for one download: give its number");
+        }
+    }
+    Ok(Command::Resume(Box::new(arguments)))
+}
+
+fn parse_list(words: impl Iterator<Item = String>) -> Result<Command, UsageError> {
+    let mut found = gather(words, &[])?;
+    if let Some(extra) = found.positional.first() {
+        return usage(format!("`{extra}`: `list` takes options only"));
+    }
+    let data_dir = the_data_dir(&mut found)?;
+    let events = parse_events(&mut found)?;
+    if events == EventFormat::None {
+        return usage("`list` prints its answer as text or as json");
+    }
+    found.nothing_left()?;
+    Ok(Command::List { data_dir, events })
+}
+
 fn parse_inspect(words: impl Iterator<Item = String>) -> Result<Command, UsageError> {
-    let mut found = gather(words)?;
+    let mut found = gather(words, &[])?;
     let url = the_one_url(&mut found)?;
     let events = parse_events(&mut found)?;
     if events == EventFormat::None {
@@ -472,6 +658,9 @@ mod tests {
                 trust_roots: Vec::new(),
                 hold_writes: None,
                 keep_nothing: false,
+                data_dir: None,
+                checkpoint_interval: None,
+                control: false,
             }
         );
     }
@@ -694,5 +883,172 @@ mod tests {
         );
         assert!(mistake("download https://a.test/f --dir d --trust-root xyz").contains("hexadecimal"));
         assert!(mistake("download https://a.test/f --dir d --trust-root 123").contains("hexadecimal"));
+    }
+
+    fn resume(line: &str) -> ResumeArguments {
+        match parse(words(line)) {
+            Ok(Command::Resume(arguments)) => *arguments,
+            other => panic!("{line}: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_download_can_be_given_a_data_folder_a_checkpoint_interval_and_a_way_to_be_told() {
+        let arguments = download(
+            "download http://a.test/f --dir d --data-dir data --checkpoint-interval 300 --control stdin",
+        );
+        assert_eq!(arguments.data_dir, Some(PathBuf::from("data")));
+        assert_eq!(arguments.checkpoint_interval, Some(Duration::from_millis(300)));
+        assert!(arguments.control);
+        // Either way of writing an option.
+        let arguments = download("download http://a.test/f --dir d --data-dir=data --control=stdin");
+        assert_eq!(arguments.data_dir, Some(PathBuf::from("data")));
+        assert_eq!(arguments.checkpoint_interval, None);
+        assert!(arguments.control);
+
+        // Without a record there is nothing to bring up to date.
+        let message = mistake("download http://a.test/f --dir d --checkpoint-interval 300");
+        assert!(message.contains("needs `--data-dir`"), "{message}");
+        assert!(
+            mistake("download http://a.test/f --dir d --data-dir x --checkpoint-interval 0")
+                .contains("at least 1 millisecond")
+        );
+        assert!(
+            mistake("download http://a.test/f --dir d --data-dir x --checkpoint-interval soon")
+                .contains("whole number")
+        );
+        let message = mistake("download http://a.test/f --dir d --control socket");
+        assert!(message.contains("the one word is stdin"), "{message}");
+        // A download is told by words on standard input with or without a data folder.
+        assert!(download("download http://a.test/f --dir d --control stdin").control);
+    }
+
+    #[test]
+    fn resume_takes_one_download_by_its_number_or_all_of_them() {
+        assert_eq!(
+            resume("resume 7 --data-dir data"),
+            ResumeArguments {
+                which: Which::One(7),
+                data_dir: PathBuf::from("data"),
+                start_over: false,
+                on_conflict: None,
+                mode: Mode::Balanced,
+                max_attempts: None,
+                events: EventFormat::Text,
+                checkpoint_interval: None,
+                control: false,
+                connections: None,
+                threads: None,
+                trust_roots: Vec::new(),
+                hold_writes: None,
+                keep_nothing: false,
+            }
+        );
+        let arguments = resume(
+            "resume --data-dir=data 12 --start-over --on-conflict rename --mode economy \
+             --max-attempts 2 --events json --checkpoint-interval=250 --control stdin",
+        );
+        assert_eq!(arguments.which, Which::One(12));
+        assert!(arguments.start_over);
+        assert_eq!(arguments.on_conflict, Some(ConflictPolicy::Rename));
+        assert_eq!(arguments.mode, Mode::Economy);
+        assert_eq!(arguments.max_attempts, Some(2));
+        assert_eq!(arguments.events, EventFormat::Json);
+        assert_eq!(arguments.checkpoint_interval, Some(Duration::from_millis(250)));
+        assert!(arguments.control);
+
+        // A word that is given or not takes no value, wherever it stands.
+        let all = resume("resume --all --data-dir data --events none");
+        assert_eq!((all.which, all.events), (Which::All, EventFormat::None));
+        assert_eq!(resume("resume --data-dir data --all").which, Which::All);
+    }
+
+    #[test]
+    fn mistakes_in_a_resume_are_named() {
+        assert!(mistake("resume --data-dir d").contains("which download?"));
+        assert!(mistake("resume 3").contains("--data-dir"));
+        assert!(mistake("resume 3 --all --data-dir d").contains("not both"));
+        assert!(mistake("resume 3 4 --data-dir d").contains("one word too many"));
+        for number in ["0", "-3", "three", "1.5"] {
+            let message = mistake(&format!("resume --data-dir d -- {number}"));
+            assert!(
+                message.contains("not the number of a download"),
+                "{number}: {message}"
+            );
+        }
+        assert!(mistake("resume --all=yes --data-dir d").contains("takes no value"));
+        assert!(mistake("resume 3 --start-over=now --data-dir d").contains("takes no value"));
+        // What is said of one download is not said of all.
+        assert!(mistake("resume --all --start-over --data-dir d").contains("for one download"));
+        assert!(mistake("resume --all --on-conflict rename --data-dir d").contains("for one download"));
+        // What a download was asked to do is on record, and is not asked again.
+        for option in [
+            "--dir x",
+            "--name x",
+            "--sha256 x",
+            "--referrer x",
+            "--max-bytes 1",
+        ] {
+            let message = mistake(&format!("resume 3 --data-dir d {option}"));
+            assert!(
+                message.contains("not an option of this command"),
+                "{option}: {message}"
+            );
+        }
+        assert!(mistake("resume 3 --data-dir d --on-conflict replace").contains("policies"));
+        assert!(mistake("resume 3 --data-dir d --control pipe").contains("stdin"));
+    }
+
+    #[test]
+    fn list_takes_a_data_folder_and_a_format() {
+        assert_eq!(
+            parse(words("list --data-dir data")),
+            Ok(Command::List {
+                data_dir: PathBuf::from("data"),
+                events: EventFormat::Text
+            })
+        );
+        assert_eq!(
+            parse(words("list --events json --data-dir=data")),
+            Ok(Command::List {
+                data_dir: PathBuf::from("data"),
+                events: EventFormat::Json
+            })
+        );
+        assert!(mistake("list").contains("--data-dir"));
+        assert!(mistake("list 3 --data-dir d").contains("options only"));
+        assert!(mistake("list --data-dir d --events none").contains("text or as json"));
+        assert!(mistake("list --data-dir d --all x").contains("--all"));
+    }
+
+    #[cfg(not(feature = "measurement"))]
+    #[test]
+    fn a_plain_build_resumes_without_the_options_of_a_measurement() {
+        for option in [
+            "--connections 4",
+            "--threads 2",
+            "--trust-root 3082",
+            "--hold-writes 5",
+            "--writes none",
+        ] {
+            let message = mistake(&format!("resume --all --data-dir d {option}"));
+            assert!(
+                message.contains("only in a build for measurements"),
+                "{option}: {message}"
+            );
+        }
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn a_measurement_build_resumes_with_the_options_of_a_measurement() {
+        let arguments = resume(
+            "resume --all --data-dir d --connections 4 --threads 2 --trust-root 3082010a --hold-writes 5",
+        );
+        assert_eq!(arguments.connections, Some(4));
+        assert_eq!(arguments.threads, Some(2));
+        assert_eq!(arguments.trust_roots, [vec![0x30, 0x82, 0x01, 0x0A]]);
+        assert_eq!(arguments.hold_writes, Some(Duration::from_millis(5)));
+        assert!(resume("resume 1 --data-dir d --writes none").keep_nothing);
     }
 }

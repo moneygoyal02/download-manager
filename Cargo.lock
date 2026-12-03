@@ -855,6 +855,7 @@ dependencies = [
  "download-engine",
  "platform-services",
  "serde_json",
+ "storage",
  "test-support",
  "tokio",
 ]
@@ -4231,6 +4232,7 @@ dependencies = [
  "libc",
  "mio",
  "pin-project-lite",
+ "signal-hook-registry",
  "socket2",
  "tokio-macros",
  "windows-sys 0.61.2",

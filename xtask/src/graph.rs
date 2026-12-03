@@ -47,8 +47,10 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
     ),
     ("storage", &["ipc-protocol", "platform-services"]),
     ("service-host", &["ipc-protocol", "platform-services", "storage"]),
-    // The harness runs the engine and nothing else: no storage, no desktop framework.
-    ("dlm-engine", &["platform-services", "download-engine"]),
+    // The harness runs the engine, and since Phase 4C it is the piece that joins the engine's
+    // records to the database: a program above both. Nothing below it may name storage, so no
+    // crate that a byte of a file passes through can reach the database. No desktop framework.
+    ("dlm-engine", &["platform-services", "download-engine", "storage"]),
     // The shell reaches storage only through the engine's front door.
     (
         "dlm-desktop",
@@ -347,20 +349,43 @@ fn may_contain_a_program(member: &Member<'_>) -> bool {
 
 type Graph = BTreeMap<String, BTreeSet<String>>;
 
-/// The two sections of the reviewed list.
+/// The sections of the reviewed list.
 struct Reviewed<'list> {
     /// Crates any library crate may be built from.
     general: BTreeMap<&'list str, &'list listfile::Entry>,
     /// Crates only `network-manager` may be built from, and the features it may use of crates that
     /// the general section pins more tightly.
     network: BTreeMap<&'list str, &'list listfile::Entry>,
+    /// The same for a program that is judged like a library crate: what only it may be built
+    /// from, in a section under its own name. No library crate is covered by such a section.
+    programs: BTreeMap<&'list str, BTreeMap<&'list str, &'list listfile::Entry>>,
 }
 
-impl Reviewed<'_> {
+impl<'list> Reviewed<'list> {
+    fn read(entries: &'list [listfile::Entry]) -> Self {
+        let programs = JUDGED_PROGRAMS
+            .iter()
+            .map(|program| (*program, listfile::section(entries, program)))
+            .filter(|(_, section)| !section.is_empty())
+            .collect();
+        Self {
+            general: listfile::section(entries, "crates"),
+            network: listfile::section(entries, NETWORK_CRATE),
+            programs,
+        }
+    }
+
     /// The entry that applies to `name` when it is part of `crate_name`.
     fn entry_for(&self, crate_name: &str, name: &str) -> Option<&listfile::Entry> {
         if crate_name == NETWORK_CRATE
             && let Some(entry) = self.network.get(name)
+        {
+            return Some(entry);
+        }
+        if let Some(entry) = self
+            .programs
+            .get(crate_name)
+            .and_then(|section| section.get(name))
         {
             return Some(entry);
         }
@@ -373,6 +398,20 @@ impl Reviewed<'_> {
 struct Seen {
     general: BTreeSet<String>,
     network: BTreeSet<String>,
+    /// Of the sections of programs: the program, and the crate.
+    programs: BTreeSet<(String, String)>,
+}
+
+impl Seen {
+    fn note(&mut self, entry: &listfile::Entry, name: &str) {
+        if entry.section == NETWORK_CRATE {
+            self.network.insert(name.to_owned());
+        } else if entry.section == "crates" {
+            self.general.insert(name.to_owned());
+        } else {
+            self.programs.insert((entry.section.clone(), name.to_owned()));
+        }
+    }
 }
 
 /// Layer 2: built on its own, each library crate may contain only third-party crates that were
@@ -382,17 +421,17 @@ pub fn reviewed_dependencies(workspace: &Workspace) -> Result<Check, String> {
     let mut check = Check::new("library crates are built from reviewed third-party crates only");
     let entries = listfile::read(&workspace.root.join(REVIEWED_LIST))?;
     for entry in &entries {
-        if entry.section != "crates" && entry.section != NETWORK_CRATE {
+        if entry.section != "crates"
+            && entry.section != NETWORK_CRATE
+            && !JUDGED_PROGRAMS.contains(&entry.section.as_str())
+        {
             check.problem(format!(
                 "{REVIEWED_LIST}: unknown section [{}] (entry {})",
                 entry.section, entry.key
             ));
         }
     }
-    let reviewed = Reviewed {
-        general: listfile::section(&entries, "crates"),
-        network: listfile::section(&entries, NETWORK_CRATE),
-    };
+    let reviewed = Reviewed::read(&entries);
 
     let members = workspace.members();
     let first_party: BTreeSet<&str> = members.iter().map(Member::name).collect();
@@ -423,7 +462,7 @@ pub fn reviewed_dependencies(workspace: &Workspace) -> Result<Check, String> {
         ) {
             check.problem(problem);
         }
-        for problem in declared_feature_problems(member, &reviewed) {
+        for problem in declared_feature_problems(member, &reviewed, &mut seen) {
             check.problem(problem);
         }
     }
@@ -444,6 +483,22 @@ pub fn reviewed_dependencies(workspace: &Workspace) -> Result<Check, String> {
             check.problem(format!(
                 "{name} is listed under [crates] and again under [{NETWORK_CRATE}] without features; one line is enough"
             ));
+        }
+    }
+    for (program, section) in &reviewed.programs {
+        for (name, entry) in section {
+            if !seen
+                .programs
+                .contains(&((*program).to_owned(), (*name).to_owned()))
+            {
+                check.problem(format!(
+                    "{name} is listed under [{program}] but that program does not use it; remove it from {REVIEWED_LIST}"
+                ));
+            } else if reviewed.general.contains_key(name) && entry.value.is_none() {
+                check.problem(format!(
+                    "{name} is listed under [crates] and again under [{program}] without features; one line is enough"
+                ));
+            }
         }
     }
 
@@ -515,11 +570,7 @@ fn library_problems(
             ));
             continue;
         };
-        if entry.section == NETWORK_CRATE {
-            seen.network.insert(name.clone());
-        } else {
-            seen.general.insert(name.clone());
-        }
+        seen.note(entry, name);
         if entry.value.is_some() {
             let allowed: BTreeSet<String> = entry.values().into_iter().collect();
             let extra: Vec<&str> = features.difference(&allowed).map(String::as_str).collect();
@@ -538,7 +589,7 @@ fn library_problems(
 ///
 /// When a crate is built on `network-manager`, the features of shared crates are the union of both,
 /// so the graph cannot show which of the two asked for a feature. The manifest can.
-fn declared_feature_problems(member: &Member<'_>, reviewed: &Reviewed<'_>) -> Vec<String> {
+fn declared_feature_problems(member: &Member<'_>, reviewed: &Reviewed<'_>, seen: &mut Seen) -> Vec<String> {
     let mut problems = Vec::new();
     for dependency in &member.package.dependencies {
         if dependency.path.is_some() || dependency.kind.as_deref() == Some("dev") {
@@ -547,6 +598,9 @@ fn declared_feature_problems(member: &Member<'_>, reviewed: &Reviewed<'_>) -> Ve
         let Some(entry) = reviewed.entry_for(member.name(), &dependency.name) else {
             continue;
         };
+        // A crate that a program shares with the network crate is not judged in the graph, where
+        // the two cannot be told apart. The program's own line for it is in use all the same.
+        seen.note(entry, &dependency.name);
         if entry.value.is_none() {
             continue;
         }
@@ -1056,10 +1110,7 @@ snapshots:
     }
 
     fn reviewed(entries: &[listfile::Entry]) -> Reviewed<'_> {
-        Reviewed {
-            general: listfile::section(entries, "crates"),
-            network: listfile::section(entries, NETWORK_CRATE),
-        }
+        Reviewed::read(entries)
     }
 
     const REVIEWED: &str = "\
@@ -1069,6 +1120,9 @@ tokio = rt, sync
 [network-manager]
 reqwest
 tokio = net, rt, sync
+[dlm-engine]
+tokio = rt, signal, sync
+signal-hook-registry
 ";
 
     fn problems_of(crate_name: &str, graph: &Graph, network: &Graph) -> String {
@@ -1188,14 +1242,17 @@ tokio = net, rt, sync
 
     #[test]
     fn no_crate_that_handles_file_content_can_reach_the_database() {
-        // The deliberate violation: each crate a downloaded byte passes through, made to depend on
-        // the crate that owns the database.
-        for member in [
+        // Every crate a downloaded byte passes through.
+        let below_the_programs = [
+            "platform-services",
             "network-manager",
             "segment-manager",
+            "resource-manager",
             "download-engine",
-            "dlm-engine",
-        ] {
+        ];
+        // The deliberate violation: each of them made to depend on the crate that owns the
+        // database.
+        for member in below_the_programs {
             let problem = internal_dependency_problem(member, allowed_for(member), "storage", false);
             assert_eq!(
                 problem,
@@ -1214,21 +1271,97 @@ tokio = net, rt, sync
             ),
             None
         );
-        // One crate may use the database, and the engine is not built on it.
+        // Two crates may use the database: the service host, and the harness, which joins the
+        // engine's records to it. Both stand above the engine.
         let users: Vec<&str> = INTERNAL_RULES
             .iter()
             .filter(|(_, allowed)| allowed.contains(&"storage"))
             .map(|(name, _)| *name)
             .collect();
-        assert_eq!(users, ["service-host"]);
-        for member in [
-            "network-manager",
-            "segment-manager",
-            "download-engine",
-            "dlm-engine",
-        ] {
-            assert!(!allowed_for(member).contains(&"service-host"), "{member}");
+        assert_eq!(users, ["service-host", "dlm-engine"]);
+        assert_eq!(
+            internal_dependency_problem("dlm-engine", allowed_for("dlm-engine"), "storage", false),
+            None
+        );
+        // And the engine is built on neither of them, so that way round is closed too.
+        for member in below_the_programs {
+            for user in &users {
+                assert!(
+                    !allowed_for(member).contains(user),
+                    "{member} may depend on {user}"
+                );
+            }
         }
+        // No crate at all is built on the harness: it is a program.
+        assert!(
+            INTERNAL_RULES
+                .iter()
+                .all(|(_, allowed)| !allowed.contains(&"dlm-engine"))
+        );
+    }
+
+    #[test]
+    fn a_program_answers_in_a_section_of_its_own_for_what_only_it_is_built_from() {
+        let network = network_graph();
+        // The harness: the engine, and a runtime that also listens for Ctrl+C.
+        let harness = graph_of(&[
+            ("dlm-engine", &[]),
+            ("download-engine", &[]),
+            ("network-manager", &[]),
+            ("reqwest", &[]),
+            ("tokio", &["net", "rt", "signal", "sync"]),
+            ("serde", &[]),
+            ("signal-hook-registry", &[]),
+        ]);
+        let entries = lists(REVIEWED);
+        let first_party: BTreeSet<&str> =
+            ["dlm-engine", "network-manager", "download-engine", "storage"].into();
+        let mut seen = Seen::default();
+        let problems = library_problems(
+            "dlm-engine",
+            &harness,
+            Some(&network),
+            &reviewed(&entries),
+            &first_party,
+            &mut seen,
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(
+            seen.programs
+                .contains(&("dlm-engine".to_owned(), "signal-hook-registry".to_owned()))
+        );
+        // The features it may ask for are the ones of its own line.
+        let listed = reviewed(&entries);
+        let own = listed.entry_for("dlm-engine", "tokio").unwrap();
+        assert_eq!(own.values(), ["rt", "signal", "sync"]);
+
+        // The deliberate violation: a library crate built from the same things. The section of
+        // the program covers the program and nothing else.
+        let problems = problems_of("download-engine", &harness, &network);
+        assert!(
+            problems
+                .contains("signal-hook-registry is not on the reviewed list (pulled in by download-engine)"),
+            "{problems}"
+        );
+        let general = listed.entry_for("download-engine", "tokio").unwrap();
+        assert_eq!(general.values(), ["rt", "sync"]);
+        // And one that is not built on the network crate is refused the feature itself.
+        let listening = graph_of(&[
+            ("storage", &[]),
+            ("tokio", &["rt", "signal"]),
+            ("signal-hook-registry", &[]),
+        ]);
+        let problems = problems_of("storage", &listening, &network);
+        assert!(
+            problems.contains(
+                "tokio is built with features that were not reviewed: signal (pulled in by storage)"
+            ),
+            "{problems}"
+        );
+        assert!(
+            problems.contains("signal-hook-registry is not on the reviewed list (pulled in by storage)"),
+            "{problems}"
+        );
     }
 
     #[test]

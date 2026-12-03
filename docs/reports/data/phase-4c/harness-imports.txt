@@ -1,0 +1,103 @@
+What dlm-engine.exe imports from Windows, before and after it was given a data folder
+======================================================================================
+
+Phase 4C, step 9. Both programs are release builds without optional features, made on
+2026-12-03 on the development machine (windows-x86_64): the first from commit 86914db, the
+state before the harness was joined to the database, the second from the commit this file
+came with. The import tables were read from the two files themselves.
+
+                      before          after
+  size of the file    4,303,360 B   7,064,576 B
+  libraries                  17            19
+  functions                 154           209
+
+No function left the table. 55 are new. None of them is a networking function, none starts
+a program, and none loads code at run time: the sections [network], [certificates], [process]
+and [dynamic] of xtask/baselines/imports/engine.windows-x86_64.txt are as they were, entry
+for entry. The two new entries of that file are libraries of the C runtime.
+
+SQLite is built without its loader of extensions (.cargo/config.toml sets
+SQLITE_OMIT_LOAD_EXTENSION; a test of the storage crate asks the library itself), so it adds
+no LoadLibrary to the program.
+
+The new functions, by what they are for
+---------------------------------------
+
+The database on the disk (SQLite's file layer, and the lock of the data folder) (16)
+    kernel32.dll!AreFileApisANSI
+    kernel32.dll!CreateFileMappingW
+    kernel32.dll!FlushViewOfFile
+    kernel32.dll!GetDriveTypeW
+    kernel32.dll!GetFileAttributesExW
+    kernel32.dll!GetFileAttributesW
+    kernel32.dll!GetFileSizeEx
+    kernel32.dll!GetOverlappedResult
+    kernel32.dll!GetTempPathW
+    kernel32.dll!LockFileEx
+    kernel32.dll!MapViewOfFile
+    kernel32.dll!ReadFile
+    kernel32.dll!SetEndOfFile
+    kernel32.dll!UnlockFileEx
+    kernel32.dll!UnmapViewOfFile
+    kernel32.dll!WriteFile
+  SQLite reads and writes the database file and its write-ahead log, maps the index of the
+  log into memory, and locks ranges of the file. LockFileEx is also what Rust's standard
+  library uses for the lock of the data folder. GetTempPathW is linked and not reached:
+  both connections are opened with temp_store = MEMORY (crates/storage/src/connection.rs),
+  so SQLite makes no temporary file.
+
+Memory, threads and locks of SQLite (26)
+    api-ms-win-crt-heap-l1-1-0.dll!_msize
+    api-ms-win-crt-heap-l1-1-0.dll!malloc
+    api-ms-win-crt-heap-l1-1-0.dll!realloc
+    api-ms-win-crt-runtime-l1-1-0.dll!_beginthreadex
+    api-ms-win-crt-runtime-l1-1-0.dll!_endthreadex
+    kernel32.dll!AcquireSRWLockExclusive
+    kernel32.dll!DeleteCriticalSection
+    kernel32.dll!EnterCriticalSection
+    kernel32.dll!GetSystemInfo
+    kernel32.dll!GetTickCount64
+    kernel32.dll!HeapCompact
+    kernel32.dll!HeapCreate
+    kernel32.dll!HeapDestroy
+    kernel32.dll!HeapSize
+    kernel32.dll!HeapValidate
+    kernel32.dll!InitializeCriticalSection
+    kernel32.dll!InitializeSRWLock
+    kernel32.dll!LeaveCriticalSection
+    kernel32.dll!LocalFree
+    kernel32.dll!OutputDebugStringA
+    kernel32.dll!RaiseException
+    kernel32.dll!ReleaseSRWLockExclusive
+    kernel32.dll!Sleep
+    kernel32.dll!SwitchToThread
+    kernel32.dll!TryAcquireSRWLockExclusive
+    kernel32.dll!TryEnterCriticalSection
+  The allocator, the mutexes and the helper threads of SQLite's C code, its wait while a
+  file is locked, and its way of naming a thread for a debugger. None reaches outside the
+  process.
+
+The C library, for SQLite (10)
+    api-ms-win-crt-math-l1-1-0.dll!log
+    api-ms-win-crt-string-l1-1-0.dll!strcmp
+    api-ms-win-crt-string-l1-1-0.dll!strcspn
+    api-ms-win-crt-string-l1-1-0.dll!strncmp
+    api-ms-win-crt-string-l1-1-0.dll!strspn
+    api-ms-win-crt-time-l1-1-0.dll!_localtime64_s
+    api-ms-win-crt-utility-l1-1-0.dll!qsort
+    vcruntime140.dll!memchr
+    vcruntime140.dll!strchr
+    vcruntime140.dll!strrchr
+  Text, arithmetic, sorting and the local time of SQLite's date functions. The two
+  libraries that are new to the list, api-ms-win-crt-time and api-ms-win-crt-utility, are
+  here with one function each; the program of the engine-side tests, which has contained
+  SQLite since Phase 3, has had both since then.
+
+Being told to end (3)
+    kernel32.dll!ExitProcess
+    kernel32.dll!ReadConsoleW
+    kernel32.dll!SetConsoleCtrlHandler
+  SetConsoleCtrlHandler is tokio's `signal`: the handler for Ctrl+C, which ends the
+  downloads of a run in order. ReadConsoleW is the standard library reading the words of
+  `--control stdin` from a console. ExitProcess is the standard library's `process::exit`,
+  called when Ctrl+C is pressed a second time.
