@@ -312,6 +312,8 @@ pub mod testing {
         keeps_nothing: bool,
         /// The first write that reaches this far into the file takes this long, once.
         standstill: Option<(u64, Duration)>,
+        /// How long giving the file its full length takes.
+        allocation_takes: Duration,
     }
 
     impl Faulty {
@@ -328,7 +330,16 @@ pub mod testing {
                 data_end: 0,
                 keeps_nothing: false,
                 standstill: None,
+                allocation_takes: Duration::ZERO,
             }
+        }
+
+        /// Makes giving the file its full length take `delay`, as it does on a volume that
+        /// writes the whole length out.
+        #[must_use]
+        pub fn allocating_for(mut self, delay: Duration) -> Self {
+            self.allocation_takes = delay;
+            self
         }
 
         /// Makes the sink take every write and keep none of it: nothing of the content reaches
@@ -460,6 +471,9 @@ pub mod testing {
         fn allocate(&mut self, length: u64) -> io::Result<()> {
             if let Some(kind) = self.fail_allocation {
                 return Err(io::Error::from(kind));
+            }
+            if !self.allocation_takes.is_zero() {
+                std::thread::sleep(self.allocation_takes);
             }
             self.inner.allocate(length)
         }

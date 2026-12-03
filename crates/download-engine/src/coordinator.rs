@@ -42,6 +42,7 @@ use crate::placement::Placement;
 use crate::pump::{BodyEnd, Pump};
 use crate::ranged::{FIRST_WORKER, First, Parts, Transfer, WorkerEnd};
 use crate::records::{Change, DownloadId, Durability, Field, NewRecord, TEXT_LIMITS, fitting, shortened};
+use crate::running::{Asked, Ending, Place};
 use crate::types::{
     Completed, DownloadRequest, Event, Failure, Finished, OneConnection, Outcome, Progress, Report,
     TransferMode,
@@ -244,6 +245,8 @@ struct File {
     /// Taken out when the file is closed. The connections of a ranged transfer hold it too
     /// while they run.
     writer: Option<Arc<Writer>>,
+    /// The file was put on the disk and closed, to be finished.
+    closed: bool,
     /// The partial file has been given its final name.
     in_place: bool,
     /// The file is in place, and the partial name could not be removed.
@@ -293,6 +296,11 @@ pub(crate) struct Membership {
     pub(crate) checkpoints: Option<Arc<Checkpoints>>,
     /// Where the download's id is put when it has been recorded, for whoever holds the download.
     pub(crate) id: Arc<OnceLock<DownloadId>>,
+    /// Which end was meant, when the download is told to end.
+    pub(crate) asked: Arc<Asked>,
+    /// The download's place among those that are at work. It is given back when the download
+    /// has ended and its record says so.
+    pub(crate) place: Place,
 }
 
 /// A path as the text a record holds.
@@ -393,6 +401,10 @@ pub(crate) struct Coordinator {
     validators: Validators,
     /// The user has been told that the volume cannot put the file on the disk on request.
     unsynced_noted: bool,
+    /// Which end was meant, when the download is told to end.
+    asked: Arc<Asked>,
+    /// Held to the end: the engine counts the download as at work until this is let go of.
+    _place: Place,
 }
 
 /// Why a ranged transfer came to nothing for a connection that was the last one.
@@ -496,6 +508,8 @@ impl Coordinator {
             id: membership.id,
             validators: Validators::default(),
             unsynced_noted: false,
+            asked: membership.asked,
+            _place: membership.place,
         }
     }
 
@@ -1038,6 +1052,7 @@ impl Coordinator {
                 number: claimed.number,
                 placement: claimed.placement,
                 writer: Some(Arc::new(Writer::start(sink, self.config.write_queue.max(1)))),
+                closed: false,
                 in_place: false,
                 partial_remains: false,
             });
@@ -1715,6 +1730,7 @@ impl Coordinator {
                 ));
             };
             writer.finish().await.map_err(write_halt)?;
+            file.closed = true;
         }
         let partial = file.placement.partial_path.clone();
         let (base_name, name, number) = (file.base_name.clone(), file.name.clone(), file.number);
@@ -1728,7 +1744,15 @@ impl Coordinator {
         let mut sha256 = None;
         if let Some(expected) = self.request.expected_sha256 {
             let path = partial.clone();
-            let hashing = blocking(move || Sha256Digest::of_file(&path));
+            #[cfg(feature = "testing")]
+            let slowed_by = self.environment.hooks.hashing_takes;
+            let hashing = blocking(move || {
+                #[cfg(feature = "testing")]
+                if let Some(delay) = slowed_by {
+                    std::thread::sleep(delay);
+                }
+                Sha256Digest::of_file(&path)
+            });
             let computed = tokio::select! {
                 biased;
                 () = self.stop.raised() => return Err(Stop::Halt(Halt::Stopped)),
@@ -1798,7 +1822,9 @@ impl Coordinator {
         let mut fingerprint = None;
 
         if let Some(mut file) = self.file.take() {
-            let mut closed_in_order = false;
+            // A download that was told to end while its file was being finished has closed it
+            // already, with every byte on the disk and on record.
+            let mut closed_in_order = file.closed;
             if let Some(writer) = file.writer.take() {
                 // The engine's timer lets go of the file first: this is the last checkpoint, and
                 // whoever closes the file has to be the only one to hold its writer.
@@ -1865,8 +1891,23 @@ impl Coordinator {
                 DownloadState::NeedsAttention,
                 Outcome::NeedsAttention { kind, failure },
             ),
-            Halt::Stopped => (DownloadState::Stopped, Outcome::Stopped),
+            // Told to end, in one of three ways that do the same to the download and leave it
+            // in three states (docs/phase-4c-plan.md, section 4.4).
+            Halt::Stopped => match self.asked.meant() {
+                Ending::Stop => (DownloadState::Stopped, Outcome::Stopped),
+                Ending::Pause => (DownloadState::Paused, Outcome::Paused),
+                Ending::Quit => (DownloadState::Queued, Outcome::Requeued),
+            },
         };
+        if matches!(outcome, Outcome::Stopped | Outcome::Paused | Outcome::Requeued)
+            && self.source.mode == Some(TransferMode::Sequential)
+            && bytes > 0
+        {
+            // Said when it happens, so that nobody waits for a file to go on from where it was.
+            self.board.note(
+                "the server sends this file as one stream only, so what was fetched cannot be                  continued: the download starts over when it is taken up again",
+            );
+        }
         match &outcome {
             Outcome::Completed(completed) => {
                 tracing::info!(bytes = completed.bytes, integrity = %completed.integrity, "download completed");
@@ -1874,7 +1915,9 @@ impl Coordinator {
             Outcome::Failed(failure) | Outcome::NeedsAttention { failure, .. } => {
                 tracing::info!(code = %failure.code, detail = %failure.detail, state = %state, "download ended");
             }
-            Outcome::Skipped { .. } | Outcome::Stopped => tracing::info!(state = %state, "download ended"),
+            Outcome::Skipped { .. } | Outcome::Stopped | Outcome::Paused | Outcome::Requeued => {
+                tracing::info!(state = %state, "download ended");
+            }
         }
 
         // The record learns how the download ended before anyone else is told.
@@ -1918,7 +1961,7 @@ impl Coordinator {
                 Outcome::NeedsAttention { kind, failure } => change
                     .with(stopped_for(failure))
                     .with(Field::Attention(Some(*kind))),
-                Outcome::Skipped { .. } | Outcome::Stopped => {
+                Outcome::Skipped { .. } | Outcome::Stopped | Outcome::Paused | Outcome::Requeued => {
                     change.with(Field::Error(None)).with(Field::Attention(None))
                 }
             };

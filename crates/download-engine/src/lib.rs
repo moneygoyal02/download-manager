@@ -28,6 +28,7 @@ mod ranged;
 mod rate;
 pub mod records;
 mod retry;
+mod running;
 mod types;
 #[cfg(feature = "testing")]
 mod witness;
@@ -56,12 +57,13 @@ pub use retry::Backoff;
 use segment_manager::BufferPool;
 pub use segment_manager::{PoolStatistics, Sha256Digest, SpanLimits, StoredPart};
 pub use types::{
-    Completed, DownloadRequest, Event, Failure, Finished, OneConnection, Outcome, Progress, Report,
+    Activity, Completed, DownloadRequest, Event, Failure, Finished, OneConnection, Outcome, Progress, Report,
     TransferMode,
 };
 
 use checkpoints::Checkpoints;
 use coordinator::{Coordinator, Membership, SlowFolders};
+use running::{Asked, Ending, Running};
 
 /// The download engine: settings, surroundings, and the way to start a download.
 ///
@@ -78,6 +80,8 @@ pub struct Engine {
     slow_folders: SlowFolders,
     /// The records of this engine and the timer that brings them up to date, if it keeps any.
     checkpoints: Option<Arc<Checkpoints>>,
+    /// The downloads that are at work.
+    running: Arc<Running>,
 }
 
 impl Engine {
@@ -93,6 +97,7 @@ impl Engine {
             pool,
             slow_folders: SlowFolders::default(),
             checkpoints: None,
+            running: Arc::default(),
         }
     }
 
@@ -124,6 +129,38 @@ impl Engine {
         self.pool.statistics()
     }
 
+    /// What the engine is busy with at this moment. With every download ended, paused or
+    /// stopped it is at rest: nothing of it runs, and nothing of it wakes up.
+    pub fn activity(&self) -> Activity {
+        Activity {
+            downloads: self.running.count(),
+            checkpoint_timer: self
+                .checkpoints
+                .as_ref()
+                .is_some_and(|checkpoints| checkpoints.is_ticking()),
+            connections: self.connections.open(),
+            blocks_in_use: self.pool.statistics().in_use,
+        }
+    }
+
+    /// Whether the download that is on record as `id` is at work in this engine: started, and
+    /// not ended yet.
+    pub fn is_at_work(&self, id: DownloadId) -> bool {
+        self.running.holds(id)
+    }
+
+    /// Ends the engine in order: every download that is at work is told to end, and this
+    /// returns when each of them has handed its bytes to the disk, taken its last checkpoint,
+    /// closed its file, and come to rest. A download that was at work is queued again
+    /// ([`Outcome::Requeued`]) and goes on at the next start; one that the user has paused or
+    /// stopped a moment before stays what the user said.
+    ///
+    /// From here on the engine, and every copy of it, starts nothing: a download that is
+    /// started all the same is queued at once.
+    pub async fn end_in_order(&self) {
+        self.running.end_all().await;
+    }
+
     /// Starts a download. It runs as a task of the tokio runtime this is called in, so it goes on
     /// whatever the caller does next.
     ///
@@ -137,7 +174,10 @@ impl Engine {
         // for each until it lets go of the handle.
         let (event_sender, events) = mpsc::unbounded_channel();
         let (stop, stop_receiver) = watch::channel(false);
+        let stop = Arc::new(stop);
+        let asked = Arc::new(Asked::default());
         let id = Arc::new(OnceLock::new());
+        let place = self.running.enter(&id, &stop, &asked);
         let coordinator = Coordinator::new(
             self.config.clone(),
             self.environment.clone(),
@@ -150,6 +190,8 @@ impl Engine {
                 slow_folders: self.slow_folders.clone(),
                 checkpoints: self.checkpoints.clone(),
                 id: Arc::clone(&id),
+                asked: Arc::clone(&asked),
+                place,
             },
             progress_sender,
             event_sender,
@@ -159,6 +201,7 @@ impl Engine {
             progress,
             events,
             stop,
+            asked,
             task: tokio::spawn(coordinator.run()),
             id,
         }
@@ -185,7 +228,11 @@ impl Engine {
 pub struct Download {
     progress: watch::Receiver<Progress>,
     events: mpsc::UnboundedReceiver<Event>,
-    stop: watch::Sender<bool>,
+    /// The signal that tells the download to end. This handle is the only one to own it, so
+    /// that letting go of the handle closes it.
+    stop: Arc<watch::Sender<bool>>,
+    /// Which end was meant.
+    asked: Arc<Asked>,
     task: JoinHandle<Finished>,
     id: Arc<OnceLock<DownloadId>>,
 }
@@ -216,8 +263,23 @@ impl Download {
     }
 
     /// Tells the download to stop. What was fetched so far is kept in its partial file, and
-    /// [`Download::finished`] returns soon after.
+    /// [`Download::finished`] returns soon after, with [`Outcome::Stopped`]. A download that
+    /// was paused a moment before is stopped all the same.
     pub fn stop(&self) {
+        self.asked.say(Ending::Stop);
+        self.stop.send_replace(true);
+    }
+
+    /// Tells the download to pause. Every connection ends at once and hands the bytes it holds
+    /// to the disk, a last checkpoint is taken, and the file is closed;
+    /// [`Download::finished`] returns when that is done, with [`Outcome::Paused`]. A download
+    /// that has ended already, or that completes before it hears of this, ends as it does.
+    ///
+    /// A file that arrives as one stream, from a server that sends no parts of it, can be
+    /// paused and cannot be continued: it starts over when it is taken up again, and the
+    /// download says so.
+    pub fn pause(&self) {
+        self.asked.say(Ending::Pause);
         self.stop.send_replace(true);
     }
 

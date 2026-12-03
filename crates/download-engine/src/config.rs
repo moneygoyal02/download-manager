@@ -233,6 +233,8 @@ pub mod testing {
         /// given and what it said, as `controller {...}` with the numbers in JSON. A product
         /// build tells only the changes; a measurement wants to say why nothing changed.
         pub narrate_decisions: bool,
+        /// The hash of the finished file takes this much longer, as that of a large file does.
+        pub hashing_takes: Option<Duration>,
     }
 
     /// A clock that does not wait: it writes down every wait it was asked for and returns at once.

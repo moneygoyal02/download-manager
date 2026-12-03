@@ -302,7 +302,7 @@ report: {report:#?}"
             );
             assert_eq!(record.attention, Some(*kind), "{}", said());
         }
-        Outcome::Skipped { .. } | Outcome::Stopped => {
+        Outcome::Skipped { .. } | Outcome::Stopped | Outcome::Paused | Outcome::Requeued => {
             assert_eq!((&record.error, record.attention), (&None, None), "{}", said());
         }
     }

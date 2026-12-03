@@ -391,6 +391,8 @@ fn finished_as_text(finished: &Finished, asked: &Asked, elapsed: Duration) -> St
             failure.code, failure.detail
         ),
         Outcome::Stopped => "stopped".to_owned(),
+        Outcome::Paused => "paused".to_owned(),
+        Outcome::Requeued => "ended in order: queued for the next start".to_owned(),
     };
     format!("{headline}\n{}", report_lines(&finished.report, asked, elapsed))
 }
@@ -429,6 +431,8 @@ fn finished_as_json(finished: &Finished, asked: &Asked, elapsed: Duration, exit_
             "detail": failure.detail,
         }),
         Outcome::Stopped => json!({ "outcome": "stopped" }),
+        Outcome::Paused => json!({ "outcome": "paused" }),
+        Outcome::Requeued => json!({ "outcome": "requeued" }),
     };
     let report = &finished.report;
     let facts = json!({

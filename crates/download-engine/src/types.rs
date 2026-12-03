@@ -173,8 +173,35 @@ pub enum Outcome {
         kind: AttentionKind,
         failure: Failure,
     },
-    /// The user stopped it. What was fetched so far is kept.
+    /// The user stopped it. What was fetched so far is kept. It stays at rest until it is
+    /// started again by name; "resume all" leaves it alone.
     Stopped,
+    /// The user paused it. What was fetched so far is kept, and resuming takes it up from there.
+    Paused,
+    /// The engine ended in order while the download was at work. What was fetched so far is
+    /// kept; the download is queued again and goes on at the next start.
+    Requeued,
+}
+
+/// What an engine is busy with at one moment. An engine at rest has none of it: no download at
+/// work, no timer, no connection, and no buffer in use (docs/download-engine.md, section 17).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Activity {
+    /// Downloads that have been started and have not ended.
+    pub downloads: usize,
+    /// Whether the timer of the checkpoints runs. It does while a download has a file that can
+    /// be taken up again.
+    pub checkpoint_timer: bool,
+    /// Connections that are open or about to be opened, over all downloads.
+    pub connections: usize,
+    /// Blocks of the buffer pool that are out.
+    pub blocks_in_use: usize,
+}
+
+impl Activity {
+    pub const fn is_at_rest(&self) -> bool {
+        self.downloads == 0 && !self.checkpoint_timer && self.connections == 0 && self.blocks_in_use == 0
+    }
 }
 
 /// Facts about a download, whatever its outcome.

@@ -44,7 +44,9 @@ pub fn exit_code(outcome: &Outcome) -> u8 {
     match outcome {
         Outcome::Completed(_) | Outcome::Skipped { .. } => EXIT_COMPLETED,
         Outcome::Failed(failure) if failure.code == ErrorCode::HashMismatch => EXIT_CHECKSUM,
-        Outcome::Failed(_) | Outcome::Stopped => EXIT_FAILED,
+        // A download that was paused or ended in order cannot be told so by this harness yet:
+        // the commands for it, and an exit code of their own, arrive with its data folder.
+        Outcome::Failed(_) | Outcome::Stopped | Outcome::Paused | Outcome::Requeued => EXIT_FAILED,
         Outcome::NeedsAttention { .. } => EXIT_DECISION,
     }
 }

@@ -99,7 +99,6 @@ impl Checkpoints {
     }
 
     /// Whether the timer runs: it does while at least one file is looked after.
-    #[cfg(test)]
     pub(crate) fn is_ticking(&self) -> bool {
         self.followed().ticking
     }

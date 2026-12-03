@@ -15,12 +15,14 @@
 //! This module exists only when the crate is built with its `testing` feature.
 
 use std::collections::BTreeMap;
+use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-use segment_manager::held_ranges;
+use platform_services::VolumeFacts;
 use segment_manager::testing::{FileChange, Power};
+use segment_manager::{FileSink, held_ranges};
 
 use crate::config::testing::{Opening, OwnedSinkWrapper};
 use crate::records::memory::MemoryRecords;
@@ -34,6 +36,46 @@ struct Inner {
     named: Mutex<BTreeMap<i64, Option<String>>>,
     faults: Mutex<Vec<String>>,
     comparisons: AtomicU64,
+    /// Partial files that are open at this moment.
+    open: Arc<AtomicUsize>,
+}
+
+/// A partial file that is counted for as long as it is open.
+struct Counted {
+    inner: Box<dyn FileSink>,
+    open: Arc<AtomicUsize>,
+}
+
+impl FileSink for Counted {
+    fn write_at(&mut self, offset: u64, data: &[u8]) -> io::Result<()> {
+        self.inner.write_at(offset, data)
+    }
+
+    fn sync(&mut self) -> io::Result<()> {
+        self.inner.sync()
+    }
+
+    fn truncate(&mut self) -> io::Result<()> {
+        self.inner.truncate()
+    }
+
+    fn facts(&self) -> io::Result<VolumeFacts> {
+        self.inner.facts()
+    }
+
+    fn allocate(&mut self, length: u64) -> io::Result<()> {
+        self.inner.allocate(length)
+    }
+
+    fn cut_to(&mut self, length: u64) -> io::Result<()> {
+        self.inner.cut_to(length)
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.open.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 impl Inner {
@@ -132,6 +174,7 @@ impl Witness {
             named: Mutex::new(BTreeMap::new()),
             faults: Mutex::new(Vec::new()),
             comparisons: AtomicU64::new(0),
+            open: Arc::new(AtomicUsize::new(0)),
         });
         // The records hold the watcher, and the witness holds the records: the watcher must not
         // hold the witness.
@@ -149,6 +192,12 @@ impl Witness {
     pub fn sink_hook(&self) -> OwnedSinkWrapper {
         let inner = Arc::clone(&self.inner);
         Arc::new(move |opening: Opening, sink| {
+            // Counted from here until the engine lets go of it, which closes the file.
+            inner.open.fetch_add(1, Ordering::AcqRel);
+            let sink: Box<dyn FileSink> = Box::new(Counted {
+                inner: sink,
+                open: Arc::clone(&inner.open),
+            });
             let Some(id) = opening.id else {
                 return sink;
             };
@@ -201,6 +250,11 @@ impl Witness {
     /// seen something asks this.
     pub fn comparisons(&self) -> u64 {
         self.inner.comparisons.load(Ordering::Relaxed)
+    }
+
+    /// How many partial files the engine has open at this moment.
+    pub fn open_files(&self) -> usize {
+        self.inner.open.load(Ordering::Acquire)
     }
 
     /// The partial file of `id` as the model sees it, once the download has one.
@@ -292,6 +346,10 @@ mod tests {
         witness.assert_no_record_was_ahead();
         assert!(witness.comparisons() >= 4, "{}", witness.comparisons());
         assert!(witness.file_of(id).is_some());
+        // The file is counted as open until it is let go of.
+        assert_eq!(witness.open_files(), 1);
+        drop(sink);
+        assert_eq!(witness.open_files(), 0);
     }
 
     #[test]
