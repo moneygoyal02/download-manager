@@ -1,0 +1,14 @@
+The desktop program built from the sources of 2026-12-03 (after step 11 of Phase 4C) into a folder of its own,
+`target\audit-desktop`, and audited there: `cargo xtask audit-binary desktop --at target\audit-desktop\release\dlm-desktop.exe`.
+The program the owner runs, `target\release\dlm-desktop.exe` of 2026-12-02 (11,567,616 bytes), was not replaced.
+
+program: C:\download-manager\target\audit-desktop\release\dlm-desktop.exe (11608576 bytes, built 0 min ago)
+ok    the system's own HTTP stacks are not linked
+        26 libraries looked at
+ok    imports match the reviewed baseline
+        [libraries] 26 entries
+        [network] none
+        [certificates] none
+        [process] kernel32.dll!CreateProcessW, shell32.dll!ShellExecuteW
+        [dynamic] kernel32.dll!GetProcAddress, kernel32.dll!LoadLibraryA, kernel32.dll!LoadLibraryExA, kernel32.dll!LoadLibraryExW, kernel32.dll!LoadLibraryW, ole32.dll!CoCreateInstance
+audit of desktop (windows-x86_64): passed (2 checks)

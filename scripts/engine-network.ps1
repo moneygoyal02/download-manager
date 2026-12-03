@@ -10,13 +10,17 @@
     connections and which listening or datagram sockets belong to the process, while the process
     downloads a file from the test server at a speed that makes the download last.
 
-    It does so twice. The server gives every connection one mebibyte per second, so a download
-    that is left to itself adds connections:
+    It does so three times. The server gives every connection one mebibyte per second, so a
+    download that is left to itself adds connections:
 
       one connection  with `--max-connections 1`: Windows and the server must see one connection
                       and no more, as in Phase 4A
       a ceiling       with `--max-connections <Ceiling>`: several connections must be seen at
                       once, and never more than the ceiling, by Windows and by the server
+      a data folder   the same download with `--data-dir`: it is paused half way by a word on its
+                      standard input, and the next run of the program takes it up. Both runs are
+                      watched: a program that keeps a database must still talk to the test server
+                      alone and listen on nothing
 
     What this cannot see: a connection that opens and closes between two readings. Seeing every
     connection needs a trace that only an administrator can start, which this script does not do.
@@ -99,6 +103,116 @@ function Get-MebibytesFetched {
     return $total
 }
 
+# Asks Windows about twice a second which sockets a running harness has, until it ends or
+# `Until` says that it has been watched for long enough.
+function Watch-Sockets {
+    param(
+        [Parameter(Mandatory)][System.Diagnostics.Process]$Process,
+        [scriptblock]$Until
+    )
+    $readings = 0
+    $withConnection = 0
+    $remotes = @{}
+    $listening = New-Object System.Collections.Generic.List[string]
+    $datagram = New-Object System.Collections.Generic.List[string]
+    $mostAtOnce = 0
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $Process.HasExited) {
+        if ($null -ne $Until -and (& $Until $watch.Elapsed.TotalSeconds)) {
+            break
+        }
+        # Windows' own table of TCP connections and of UDP sockets, for this one process.
+        $tcp = @(Get-NetTCPConnection -OwningProcess $Process.Id -ErrorAction SilentlyContinue)
+        $udp = @(Get-NetUDPEndpoint -OwningProcess $Process.Id -ErrorAction SilentlyContinue)
+        if ($Process.HasExited) {
+            break
+        }
+        $readings += 1
+        $connected = @($tcp | Where-Object { $_.State -ne "Listen" -and $_.State -ne "Bound" -and $_.RemotePort -ne 0 })
+        # The connections the program has at this moment: open, or being opened.
+        $held = @($connected | Where-Object { $closedStates -notcontains "$($_.State)" })
+        if ($held.Count -gt 0) {
+            $withConnection += 1
+        }
+        $mostAtOnce = [Math]::Max($mostAtOnce, $held.Count)
+        # Where connections went is asked of every one that is listed, closed ones included.
+        foreach ($row in $connected) {
+            $remote = "$($row.RemoteAddress):$($row.RemotePort)"
+            $remotes[$remote] = 1 + [int]$remotes[$remote]
+        }
+        foreach ($row in @($tcp | Where-Object { $_.State -eq "Listen" })) {
+            $listening.Add("$($row.LocalAddress):$($row.LocalPort)")
+        }
+        foreach ($row in $udp) {
+            $datagram.Add("$($row.LocalAddress):$($row.LocalPort)")
+        }
+        Start-Sleep -Milliseconds 100
+    }
+    return [pscustomobject]@{
+        Seconds        = $watch.Elapsed.TotalSeconds
+        Readings       = $readings
+        WithConnection = $withConnection
+        Remotes        = @($remotes.Keys | Sort-Object)
+        MostAtOnce     = $mostAtOnce
+        Listening      = @($listening | Sort-Object -Unique)
+        Datagram       = @($datagram | Sort-Object -Unique)
+    }
+}
+
+# What one watched run showed, with what the engine wrote down of it. What the server counted is
+# added by the caller, who knows which runs used the server.
+function New-Watched {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][int]$MaxConnections,
+        [Parameter(Mandatory)][long]$Bytes,
+        [Parameter(Mandatory)]$Seen,
+        [Parameter(Mandatory)]$Result,
+        [Parameter(Mandatory)][string]$ServerAddress,
+        [Parameter(Mandatory)][bool]$Sha256Matches,
+        $Summary
+    )
+    # What the engine wrote down, and what the server counted. Either may be missing if a
+    # program ended badly; the checks then fail on the missing number.
+    $reported = @()
+    $asked = @()
+    $engineMost = $null
+    $engineOpened = $null
+    if ($null -ne $Result.Last) {
+        $reported = @($Result.Last.connected)
+        $asked = @($Result.Last.requested)
+        $engineMost = $Result.Last.most_connections
+        $engineOpened = $Result.Last.connections_opened
+    }
+    $counted = [pscustomobject]@{ connections = $null; peak_connections = $null; requests = $null; violations = $null }
+    if ($null -ne $Summary) {
+        $counted = $Summary
+    }
+    return [pscustomobject]@{
+        name                       = $Name
+        max_connections            = $MaxConnections
+        bytes                      = $Bytes
+        exit_code                  = $Result.ExitCode
+        sha256_matches             = $Sha256Matches
+        download_seconds           = [Math]::Round($Seen.Seconds, 1)
+        readings                   = $Seen.Readings
+        readings_with_a_connection = $Seen.WithConnection
+        remote_endpoints           = $Seen.Remotes
+        test_server                = $ServerAddress
+        most_connections_at_once   = $Seen.MostAtOnce
+        listening_sockets          = $Seen.Listening
+        udp_sockets                = $Seen.Datagram
+        engine_reported            = $reported
+        engine_requested           = $asked
+        engine_most_connections    = $engineMost
+        engine_connections_opened  = $engineOpened
+        server_connections         = $counted.connections
+        server_most_at_once        = $counted.peak_connections
+        server_requests            = $counted.requests
+        server_violations          = $counted.violations
+    }
+}
+
 # One download, watched: what Windows showed, what the engine wrote down, what the server counted.
 function Watch-Download {
     param(
@@ -114,97 +228,67 @@ function Watch-Download {
         $harness = Start-Harness -Path $programs.Harness -Arguments @(
             "download", "http://$serverAddress/slow", "--dir", $folder, "--name", "watched.bin",
             "--max-connections", "$MaxConnections", "--events", "none")
-        $process = $harness.Process
-
-        $readings = 0
-        $withConnection = 0
-        $remotes = @{}
-        $listening = New-Object System.Collections.Generic.List[string]
-        $datagram = New-Object System.Collections.Generic.List[string]
-        $mostAtOnce = 0
-        $watch = [Diagnostics.Stopwatch]::StartNew()
-        while (-not $process.HasExited) {
-            # Windows' own table of TCP connections and of UDP sockets, for this one process.
-            $tcp = @(Get-NetTCPConnection -OwningProcess $process.Id -ErrorAction SilentlyContinue)
-            $udp = @(Get-NetUDPEndpoint -OwningProcess $process.Id -ErrorAction SilentlyContinue)
-            if ($process.HasExited) {
-                break
-            }
-            $readings += 1
-            $connected = @($tcp | Where-Object { $_.State -ne "Listen" -and $_.State -ne "Bound" -and $_.RemotePort -ne 0 })
-            # The connections the program has at this moment: open, or being opened.
-            $held = @($connected | Where-Object { $closedStates -notcontains "$($_.State)" })
-            if ($held.Count -gt 0) {
-                $withConnection += 1
-            }
-            $mostAtOnce = [Math]::Max($mostAtOnce, $held.Count)
-            # Where connections went is asked of every one that is listed, closed ones included.
-            foreach ($row in $connected) {
-                $remote = "$($row.RemoteAddress):$($row.RemotePort)"
-                $remotes[$remote] = 1 + [int]$remotes[$remote]
-            }
-            foreach ($row in @($tcp | Where-Object { $_.State -eq "Listen" })) {
-                $listening.Add("$($row.LocalAddress):$($row.LocalPort)")
-            }
-            foreach ($row in $udp) {
-                $datagram.Add("$($row.LocalAddress):$($row.LocalPort)")
-            }
-            Start-Sleep -Milliseconds 100
-        }
-        $elapsed = $watch.Elapsed.TotalSeconds
+        $seen = Watch-Sockets -Process $harness.Process
         $result = Wait-Harness -Started $harness
         $summary = Stop-FaultServer $server
         $file = Join-Path $folder "watched.bin"
-        # What the engine wrote down, and what the server counted. Either may be missing if a
-        # program ended badly; the checks then fail on the missing number.
-        $reported = @()
-        $asked = @()
-        $engineMost = $null
-        $engineOpened = $null
-        if ($null -ne $result.Last) {
-            $reported = @($result.Last.connected)
-            $asked = @($result.Last.requested)
-            $engineMost = $result.Last.most_connections
-            $engineOpened = $result.Last.connections_opened
-        }
-        $counted = [pscustomobject]@{ connections = $null; peak_connections = $null; requests = $null; violations = $null }
-        if ($null -ne $summary) {
-            $counted = $summary
-        }
+        $sameFile = (Test-Path -LiteralPath $file) -and (Get-Sha256 $file) -eq $server.Info.sha256
+        return New-Watched -Name $Name -MaxConnections $MaxConnections -Bytes $Bytes -Seen $seen -Result $result `
+            -ServerAddress $serverAddress -Sha256Matches $sameFile -Summary $summary
+    } finally {
+        $null = Stop-FaultServer $server
+    }
+}
+
+# One download with a data folder, watched in two runs: it is paused by a word on its standard
+# input when it has been watched for half its time, and the next run takes it up and is watched
+# to its end. Returns what each run showed, and what the server counted for the two together.
+function Watch-ResumedDownload {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][int]$MaxConnections,
+        [Parameter(Mandatory)][long]$Bytes,
+        [Parameter(Mandatory)][int]$PauseAfterSeconds
+    )
+    $server = Start-FaultServer -Path $programs.Server -Arguments @("--size", "$Bytes", "--seed", "6")
+    $serverAddress = $server.Info.address
+    $folder = Join-Path $scratch $Name
+    $data = Join-Path $scratch "$Name data"
+    $null = New-Item -ItemType Directory -Force -Path $folder
+    try {
+        $first = Start-Harness -Path $programs.Harness -KeepInputOpen -Arguments @(
+            "download", "http://$serverAddress/slow", "--dir", $folder, "--name", "watched.bin",
+            "--max-connections", "$MaxConnections", "--data-dir", $data, "--control", "stdin", "--events", "none")
+        $seenFirst = Watch-Sockets -Process $first.Process -Until { param($seconds) $seconds -ge $PauseAfterSeconds }
+        Send-HarnessWord -Started $first -Word "pause"
+        $paused = Wait-Harness -Started $first
+
+        $second = Start-Harness -Path $programs.Harness -Arguments @(
+            "resume", "--all", "--data-dir", $data, "--events", "none")
+        $seenSecond = Watch-Sockets -Process $second.Process
+        $resumed = Wait-Harness -Started $second
+        $summary = Stop-FaultServer $server
+        $file = Join-Path $folder "watched.bin"
+        $sameFile = (Test-Path -LiteralPath $file) -and (Get-Sha256 $file) -eq $server.Info.sha256
+        $root = [IO.Path]::GetFullPath($data).TrimEnd("\") + "\"
         return [pscustomobject]@{
-            name                       = $Name
-            max_connections            = $MaxConnections
-            bytes                      = $Bytes
-            exit_code                  = $result.ExitCode
-            sha256_matches             = (Test-Path -LiteralPath $file) -and (Get-Sha256 $file) -eq $server.Info.sha256
-            download_seconds           = [Math]::Round($elapsed, 1)
-            readings                   = $readings
-            readings_with_a_connection = $withConnection
-            remote_endpoints           = @($remotes.Keys | Sort-Object)
-            test_server                = $serverAddress
-            most_connections_at_once   = $mostAtOnce
-            listening_sockets          = @($listening | Sort-Object -Unique)
-            udp_sockets                = @($datagram | Sort-Object -Unique)
-            engine_reported            = $reported
-            engine_requested           = $asked
-            engine_most_connections    = $engineMost
-            engine_connections_opened  = $engineOpened
-            server_connections         = $counted.connections
-            server_most_at_once        = $counted.peak_connections
-            server_requests            = $counted.requests
-            server_violations          = $counted.violations
+            paused      = New-Watched -Name "$Name, until the pause" -MaxConnections $MaxConnections -Bytes $Bytes `
+                -Seen $seenFirst -Result $paused -ServerAddress $serverAddress -Sha256Matches $false -Summary $null
+            resumed     = New-Watched -Name "$Name, taken up" -MaxConnections $MaxConnections -Bytes $Bytes `
+                -Seen $seenSecond -Result $resumed -ServerAddress $serverAddress -Sha256Matches $sameFile -Summary $summary
+            data_folder = @(Get-ChildItem -LiteralPath $data -Recurse -Force | ForEach-Object { $_.FullName.Substring($root.Length) } | Sort-Object)
+            destination = @(Get-ChildItem -LiteralPath $folder -Force | ForEach-Object { $_.Name } | Sort-Object)
+            bytes_missing = $(if ($null -ne $summary) { $summary.bytes_missing } else { $null })
         }
     } finally {
         $null = Stop-FaultServer $server
     }
 }
 
-# The checks that hold for a watched download whatever its ceiling.
-function Add-WatchChecks {
+# What Windows showed of one watched run, whatever its ceiling and however it ended.
+function Add-SocketChecks {
     param([Parameter(Mandatory)]$Watched)
     $name = $Watched.name
-    Add-Check $checks "${name}: the download completed and the file has the SHA-256 the server generated" `
-        ($Watched.exit_code -eq 0 -and $Watched.sha256_matches) "exit code $($Watched.exit_code), $($Watched.download_seconds) s"
     Add-Check $checks "${name}: Windows was asked often enough to say something" ($Watched.readings -ge 10) "$($Watched.readings) readings"
     Add-Check $checks "${name}: a connection of the process was seen in most readings" `
         ($Watched.readings -gt 0 -and $Watched.readings_with_a_connection -ge [Math]::Floor($Watched.readings * 0.8)) `
@@ -220,6 +304,16 @@ function Add-WatchChecks {
         ($Watched.engine_reported.Count -eq 1 -and $Watched.engine_reported[0] -eq $Watched.test_server -and
         $Watched.engine_requested.Count -eq 1 -and $Watched.engine_requested[0] -eq $Watched.test_server) `
         ($Watched.engine_reported -join ", ")
+}
+
+# The checks that hold for a download that was watched from its start to its end, whatever its
+# ceiling.
+function Add-WatchChecks {
+    param([Parameter(Mandatory)]$Watched)
+    $name = $Watched.name
+    Add-Check $checks "${name}: the download completed and the file has the SHA-256 the server generated" `
+        ($Watched.exit_code -eq 0 -and $Watched.sha256_matches) "exit code $($Watched.exit_code), $($Watched.download_seconds) s"
+    Add-SocketChecks $Watched
     Add-Check $checks "${name}: the server counted the connections the engine says it opened, and only GET requests without a body" `
         ($null -ne $Watched.server_connections -and $Watched.server_connections -eq $Watched.engine_connections_opened -and
         $Watched.server_violations -eq 0) `
@@ -252,6 +346,33 @@ try {
         ($several.engine_most_connections -ge 2 -and $several.engine_most_connections -le $Ceiling) `
         "most at once: $($several.engine_most_connections)"
 
+    # --- with a data folder -----------------------------------------------------------------------
+    # The same download with a record of it: paused half way, and taken up by the next run.
+    $half = [int][Math]::Floor($Seconds / 2)
+    $recorded = Watch-ResumedDownload -Name "with a data folder" -MaxConnections $Ceiling `
+        -Bytes ((Get-MebibytesFetched -InSeconds $Seconds -Connections $Ceiling) * $mebibyte) -PauseAfterSeconds $half
+    Add-Check $checks "with a data folder: told to pause, the first run ends with exit code 5" `
+        ($recorded.paused.exit_code -eq 5) "exit code $($recorded.paused.exit_code), $($recorded.paused.download_seconds) s"
+    Add-SocketChecks $recorded.paused
+    Add-Check $checks "with a data folder: the run that takes the download up completes it, with the SHA-256 the server generated" `
+        ($recorded.resumed.exit_code -eq 0 -and $recorded.resumed.sha256_matches) `
+        "exit code $($recorded.resumed.exit_code), $($recorded.resumed.download_seconds) s"
+    Add-SocketChecks $recorded.resumed
+    foreach ($run in @($recorded.paused, $recorded.resumed)) {
+        Add-Check $checks "$($run.name): Windows never showed more than $Ceiling connections at once" `
+            ($run.most_connections_at_once -ge 1 -and $run.most_connections_at_once -le $Ceiling) `
+            "most at once: $($run.most_connections_at_once)"
+    }
+    $openedInBoth = [long]$recorded.paused.engine_connections_opened + [long]$recorded.resumed.engine_connections_opened
+    Add-Check $checks "with a data folder: the server counted the connections the two runs say they opened, never more than $Ceiling at once, and only GET requests without a body" `
+        ($null -ne $recorded.resumed.server_connections -and $recorded.resumed.server_connections -eq $openedInBoth -and
+        $recorded.resumed.server_most_at_once -le $Ceiling -and $recorded.resumed.server_violations -eq 0) `
+        "server: $($recorded.resumed.server_connections), the two runs: $openedInBoth, most at once: $($recorded.resumed.server_most_at_once)"
+    Add-Check $checks "with a data folder: the server sent every byte of the file" ($recorded.bytes_missing -eq 0) "missing: $($recorded.bytes_missing)"
+    Add-Check $checks "with a data folder: the data folder holds the database and the lock, and the destination the file" `
+        (($recorded.data_folder -join ",") -eq "dlm.sqlite3,engine.lock" -and ($recorded.destination -join ",") -eq "watched.bin") `
+        "$($recorded.data_folder -join ', ') | $($recorded.destination -join ', ')"
+
     if ($OutputFile) {
         $folder = Split-Path -Parent $OutputFile
         if ($folder) {
@@ -261,7 +382,7 @@ try {
             measured_at           = (Get-Date).ToString("s")
             profile               = $Profile
             table_reading_ms      = $tableReading
-            downloads             = @($one, $several)
+            downloads             = @($one, $several, $recorded.paused, $recorded.resumed)
             checks_passed         = $checks.Passed
             checks_failed         = $checks.Failed
             limit                 = "a connection that opens and closes between two readings is not seen by Windows; the server's count has no such gap"

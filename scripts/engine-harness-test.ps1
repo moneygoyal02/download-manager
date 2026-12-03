@@ -15,6 +15,15 @@
     downloads say they opened. This part takes about twenty seconds, because a connection is
     added only to a download that will last.
 
+    The part after that is about a data folder. A download with `--data-dir` is on record: it is
+    paused by a word on its standard input, taken up by the next run, ended by force in the
+    middle of that, as the system ends a program, and taken up again by a run that finds the
+    database not closed. The file must be the server's, the server must have sent every byte of
+    it, and the data folder must hold the database and its lock at the end, and nothing else. A
+    last download of 256 MiB into the same data folder may make the database 64 KiB larger, and
+    no more (docs/database.md, section 3.1). This part takes about twenty seconds and writes
+    280 MiB.
+
     Both programs talk over the loopback interface only. Files are written below `target\tmp` and
     removed at the end. Nothing is installed and no elevation is needed.
 
@@ -39,8 +48,10 @@ $checks = New-CheckList
 $size = 3 * 1024 * 1024 + 17
 $server = Start-FaultServer -Path $programs.Server -Arguments @("--size", "$size", "--seed", "8")
 $base = "http://$($server.Info.address)"
-# The server of the last part: started there, and stopped at the end whatever happens.
+# The servers of the later parts: started there, and stopped at the end whatever happens.
 $limited = $null
+$recorded = $null
+$large = $null
 $exitCode = 1
 
 # Starts `download` into a folder of its own and returns at once.
@@ -85,6 +96,19 @@ function Get-Field {
         return $null
     }
     return $Object.$Name
+}
+
+# Every line of what a run printed that is a JSON object, read as one.
+function Get-Objects {
+    param([AllowEmptyString()][string]$Output)
+    return @($Output -split "`r?`n" | Where-Object { $_.StartsWith("{") } | ForEach-Object { $_ | ConvertFrom-Json })
+}
+
+# The names of everything in a folder, at any depth, as paths from it.
+function Get-NamesBelow {
+    param([Parameter(Mandatory)][string]$Folder)
+    $root = [IO.Path]::GetFullPath($Folder).TrimEnd("\") + "\"
+    return @(Get-ChildItem -LiteralPath $Folder -Recurse -Force | ForEach-Object { $_.FullName.Substring($root.Length) } | Sort-Object)
 }
 
 try {
@@ -247,11 +271,112 @@ try {
         $limitedSummary.peak_connections -le ($freeMost + $heldMost) -and $limitedSummary.violations -eq 0) `
         "connections: $(Get-Field $limitedSummary 'connections'), most at once: $(Get-Field $limitedSummary 'peak_connections')"
 
+    # --- a data folder ----------------------------------------------------------------------------
+    # A server that gives a connection two mebibytes per second, and a file that lasts twelve
+    # seconds at that speed: long enough to be paused, taken up, ended by force and taken up again.
+    $recordedSize = 24 * 1024 * 1024 + 4321
+    $recorded = Start-FaultServer -Path $programs.Server -Arguments @(
+        "--size", "$recordedSize", "--seed", "10", "--rate-per-connection", "2097152")
+    $data = Join-Path $scratch "data"
+    $kept = Join-Path $scratch "recorded"
+    $null = New-Item -ItemType Directory -Force -Path $kept
+    $recordedOptions = @("--data-dir", $data, "--events", "json", "--checkpoint-interval", "250")
+
+    # Paused by a word on its standard input, three seconds in.
+    $started = Start-Harness -Path $programs.Harness -KeepInputOpen -Arguments (
+        @("download", $recorded.Info.url, "--dir", $kept, "--name", "recorded.bin", "--max-connections", "1",
+            "--control", "stdin") + $recordedOptions)
+    Start-Sleep -Seconds 3
+    Send-HarnessWord -Started $started -Word "pause"
+    $run = Wait-Harness -Started $started
+    $heldAtPause = [long](Get-Field $run.Last "bytes")
+    Add-Check $checks "told to pause, a download with a data folder exits with 5 and says that it is paused" `
+        ($run.ExitCode -eq 5 -and (Get-Field $run.Last "outcome") -eq "paused" -and
+        $heldAtPause -gt 0 -and $heldAtPause -lt $recordedSize) "exit code $($run.ExitCode), $heldAtPause bytes"
+    $first = @(Get-Objects $run.Output)[0]
+    Add-Check $checks "the first thing such a download says is its number on record" `
+        ((Get-Field $first "event") -eq "recorded" -and (Get-Field $first "id") -eq 1)
+
+    $run = Invoke-Harness -Path $programs.Harness -Arguments @("list", "--data-dir", $data, "--events", "json")
+    $onRecord = @(Get-Objects $run.Output | Where-Object { $_.event -eq "download" })
+    Add-Check $checks "list shows the download as paused, with what it held when it was paused" `
+        ($run.ExitCode -eq 0 -and $onRecord.Count -eq 1 -and $onRecord[0].state -eq "paused" -and
+        [long]$onRecord[0].bytes -eq $heldAtPause -and $onRecord[0].clean_stop -eq $true) `
+        "state: $(Get-Field $onRecord[0] 'state'), bytes: $(Get-Field $onRecord[0] 'bytes')"
+
+    # Taken up by the next run, which is ended by force three seconds in.
+    $started = Start-Harness -Path $programs.Harness -Arguments (@("resume", "--all") + $recordedOptions)
+    Start-Sleep -Seconds 3
+    Stop-HarnessByForce $started
+    $resumed = @(Get-Objects $started.Output.Result | Where-Object { $_.event -eq "resumed" })
+    Add-Check $checks "the next run takes the download up with exactly what was on record at the pause" `
+        ($resumed.Count -eq 1 -and [long]$resumed[0].held -eq $heldAtPause) "held: $(Get-Field $resumed[0] 'held')"
+    Add-Check $checks "a run that is ended by force leaves the log of the database beside it" `
+        (Test-Path -LiteralPath (Join-Path $data "dlm.sqlite3-wal"))
+
+    # The run after that finds the database not closed, checks it, and goes on to the end.
+    $run = Invoke-Harness -Path $programs.Harness -Arguments (@("resume", "--all") + $recordedOptions)
+    $objects = @(Get-Objects $run.Output)
+    $notes = @($objects | Where-Object { $_.event -eq "note" } | ForEach-Object { $_.text })
+    $resumed = @($objects | Where-Object { $_.event -eq "resumed" })
+    $heldAfterKill = -1
+    if ($resumed.Count -eq 1) {
+        $heldAfterKill = [long]$resumed[0].held
+    }
+    $file = Join-Path $kept "recorded.bin"
+    Add-Check $checks "after a kill the next run says that the database was not closed, and that it is in order" `
+        (@($notes | Where-Object { $_ -like "*did not close the database*in order*" }).Count -eq 1) ($notes -join " | ")
+    Add-Check $checks "it takes the download up with more than was held at the pause, and not from the start" `
+        ($heldAfterKill -gt $heldAtPause -and $heldAfterKill -lt $recordedSize -and
+        @($objects | Where-Object { $_.event -eq "started_over" }).Count -eq 0) "held: $heldAfterKill"
+    Add-Check $checks "the download completes with exit code 0 and the SHA-256 of what the server generated" `
+        ($run.ExitCode -eq 0 -and (Get-Field $run.Last "outcome") -eq "completed" -and
+        (Test-Path -LiteralPath $file) -and (Get-Sha256 $file) -eq $recorded.Info.sha256) "exit code $($run.ExitCode)"
+    $recordedSummary = Stop-FaultServer $recorded
+    # A kill costs what arrived since the last checkpoint, what the engine held in memory and what
+    # was on the wire: at two mebibytes per second and a checkpoint every 250 ms, well under four.
+    Add-Check $checks "the server sent every byte of the file, to one connection at a time, and little of it twice" `
+        ($null -ne $recordedSummary -and $recordedSummary.bytes_missing -eq 0 -and $recordedSummary.violations -eq 0 -and
+        $recordedSummary.peak_connections -eq 1 -and $recordedSummary.bytes_repeated -le 4 * 1024 * 1024) `
+        "missing: $(Get-Field $recordedSummary 'bytes_missing'), sent twice: $(Get-Field $recordedSummary 'bytes_repeated'), most at once: $(Get-Field $recordedSummary 'peak_connections')"
+
+    # A large download into the same data folder: the database grows by its record, not by its size.
+    $databaseFile = Join-Path $data "dlm.sqlite3"
+    $before = (Get-Item -LiteralPath $databaseFile).Length
+    $largeSize = 256 * 1024 * 1024
+    $large = Start-FaultServer -Path $programs.Server -Arguments @(
+        "--size", "$largeSize", "--seed", "11", "--rate-per-connection", "67108864")
+    $run = Invoke-Harness -Path $programs.Harness -Arguments (
+        @("download", $large.Info.url, "--dir", $kept, "--name", "large.bin") + $recordedOptions)
+    $after = (Get-Item -LiteralPath $databaseFile).Length
+    $largeFile = Join-Path $kept "large.bin"
+    Add-Check $checks "a download of 256 MiB with a checkpoint every 250 ms completes" `
+        ($run.ExitCode -eq 0 -and (Test-Path -LiteralPath $largeFile) -and (Get-Sha256 $largeFile) -eq $large.Info.sha256) `
+        "exit code $($run.ExitCode), $([Math]::Round([double](Get-Field $run.Last 'elapsed_ms') / 1000, 1)) s"
+    Add-Check $checks "it makes the database no more than 64 KiB larger" `
+        ($after -ge $before -and ($after - $before) -le 65536) "$before bytes before, $after after"
+    $largeSummary = Stop-FaultServer $large
+    Add-Check $checks "the server of the large file sent every byte once" `
+        ($null -ne $largeSummary -and $largeSummary.served_exactly_once -eq $true -and $largeSummary.violations -eq 0)
+
+    $run = Invoke-Harness -Path $programs.Harness -Arguments @("list", "--data-dir", $data, "--events", "json")
+    $onRecord = @(Get-Objects $run.Output | Where-Object { $_.event -eq "download" })
+    Add-Check $checks "both downloads are on record as completed, and neither names a partial file" `
+        ($onRecord.Count -eq 2 -and @($onRecord | Where-Object { $_.state -eq "completed" -and $null -eq $_.partial_path }).Count -eq 2)
+    $inData = @(Get-NamesBelow $data)
+    $inKept = @(Get-NamesBelow $kept)
+    Add-Check $checks "the data folder holds the database and the lock, and nothing else" `
+        (($inData -join ",") -eq "dlm.sqlite3,engine.lock") ($inData -join ", ")
+    Add-Check $checks "the destination holds the two files, and nothing else" `
+        (($inKept -join ",") -eq "large.bin,recorded.bin") ($inKept -join ", ")
+
     $exitCode = Complete-CheckList $checks "harness test"
 } finally {
     $null = Stop-FaultServer $server
-    if ($null -ne $limited) {
-        $null = Stop-FaultServer $limited
+    foreach ($other in @($limited, $recorded, $large)) {
+        if ($null -ne $other) {
+            $null = Stop-FaultServer $other
+        }
     }
     Remove-ScratchFolder $scratch
 }

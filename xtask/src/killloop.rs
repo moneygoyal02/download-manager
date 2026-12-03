@@ -91,6 +91,7 @@ enum Place {
 }
 
 /// One kind of download that is ended by force again and again.
+#[derive(Clone, Copy)]
 struct Part {
     name: &'static str,
     what: &'static str,
@@ -137,6 +138,22 @@ impl Part {
     /// What a run of this part may fetch beyond what the record lacks.
     fn compared(&self) -> u64 {
         if self.compares() { COMPARED } else { 0 }
+    }
+
+    /// The part as it runs where there is no second volume: on the repository's volume, with
+    /// kills of the kind of round A (docs/phase-4c-plan.md, section 7.3). A part that needs no
+    /// second volume is as it is.
+    fn on_one_volume(&self) -> Self {
+        if self.place == Place::Here {
+            return *self;
+        }
+        Self {
+            place: Place::Here,
+            when: When::AfterATime,
+            after: (0.1, 3.0),
+            per_connection: 8 * MIB,
+            ..*self
+        }
     }
 }
 
@@ -1454,6 +1471,9 @@ impl Loop<'_> {
     }
 
     fn part(&mut self, part: &Part, kills: usize) -> Result<(), String> {
+        let on_one_volume = part.on_one_volume();
+        let without_its_volume = part.place != Place::Here && self.second_volume.is_none();
+        let part = if without_its_volume { &on_one_volume } else { part };
         self.say(&format!(
             "part {}: {} ({kills} kills; {} KiB/s for each connection; a checkpoint every {} ms)",
             part.name,
@@ -1461,8 +1481,10 @@ impl Loop<'_> {
             part.per_connection / KIB,
             part.interval.as_millis()
         ));
-        if part.place != Place::Here && self.second_volume.is_none() {
-            self.say("  no second volume was given: this part runs on the repository's volume");
+        if without_its_volume {
+            self.say(
+                "  no second volume was given: this part runs on the repository's volume, with kills as in round A",
+            );
         }
         let mut made = 0;
         let mut file = 0;
@@ -1788,6 +1810,21 @@ mod tests {
             .collect();
         assert_eq!(comparing, [("C", 128 * KIB), ("D", 128 * KIB)]);
         assert_eq!(PARTS[0].compared(), 0);
+
+        // Without a second volume the two parts of round F run here, with kills as in round A,
+        // and every other part is as it is.
+        for part in PARTS {
+            let here = part.on_one_volume();
+            assert_eq!(here.place, Place::Here, "{}", part.name);
+            assert_eq!((here.name, here.kills), (part.name, part.kills));
+            if part.name.starts_with('F') {
+                assert_eq!(here.when, When::AfterATime, "{}", part.name);
+                assert_eq!(here.after, PARTS[0].after, "{}", part.name);
+                assert_eq!(here.per_connection, PARTS[0].per_connection, "{}", part.name);
+            } else {
+                assert_eq!((here.when, here.after), (part.when, part.after), "{}", part.name);
+            }
+        }
         for part in PARTS {
             assert!(part.megabytes.0 <= part.megabytes.1, "{}", part.name);
             assert!(part.after.0 <= part.after.1, "{}", part.name);

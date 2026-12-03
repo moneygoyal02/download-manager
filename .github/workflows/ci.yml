@@ -6,6 +6,8 @@
 #
 # Two tests of the engine are ignored everywhere: they write to a second volume that has to be
 # named for them (DLM_SECOND_VOLUME), and are run by hand where there is one.
+#
+# The job `stress` runs only when the workflow is started by hand with its box ticked.
 
 name: ci
 
@@ -13,6 +15,15 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      stress:
+        description: "Also run the stress job: the engine's tests with a checkpoint every 25 ms, and the kill loop (about an hour on each system)"
+        type: boolean
+        default: false
+      kills:
+        description: "Kills in each part of the kill loop. Empty: the numbers of the plan, 240 in all"
+        type: string
+        default: ""
 
 # The jobs only read the repository. Nothing is published, uploaded or deployed.
 permissions:
@@ -201,3 +212,59 @@ jobs:
           cargo test --locked $packages --no-run
           sandbox-exec -p '(version 1) (allow default) (deny network*) (allow network* (local ip "localhost:*")) (allow network* (remote ip "localhost:*")) (allow network* (remote unix-socket))' \
             cargo test --locked --offline $packages
+
+  # Started by hand only: "Run workflow" with the box `stress` ticked. About an hour on each system.
+  #
+  # First the engine's tests once more, with a checkpoint every 25 ms in place of every ten
+  # seconds: every download of every test is then put on the disk and recorded forty times a
+  # second, and the witness compares its record with its file each time. Four tests at a time:
+  # with all of them at once there are hundreds of syncs a second on one volume, and a test that
+  # asserts what a download does at a certain speed fails for the disk's sake.
+  #
+  # Then the kill loop (docs/phase-4c-plan.md, section 7.3): the built harness is ended by force
+  # 240 times, as the system ends a program, and what `resume --all` makes of each download is
+  # judged by the test server's own program. Where the runner has a second volume, the round for
+  # it uses it; elsewhere that round runs on the volume of the checkout.
+  #
+  # Written before the first run of this workflow; not yet tried on any runner.
+  stress:
+    if: github.event_name == 'workflow_dispatch' && inputs.stress
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            # The checkout is on D:. C: is another volume.
+            second_volume: "C:/dlm-kill-loop"
+          - os: ubuntu-24.04
+            # Memory mounted as a file system: another volume than the checkout's.
+            second_volume: "/dev/shm/dlm-kill-loop"
+          - os: macos-14
+            second_volume: ""
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        shell: bash
+        run: rustup show
+      - name: Engine tests with a checkpoint every 25 ms
+        shell: bash
+        run: |
+          DLM_TESTS_CHECKPOINT_MS=25 cargo test --locked --package download-engine \
+            --test engine --test resumption -- --test-threads=4
+      - name: Kill loop
+        shell: bash
+        env:
+          SECOND_VOLUME: ${{ matrix.second_volume }}
+          KILLS: ${{ inputs.kills }}
+        run: |
+          options=()
+          if [ -n "$SECOND_VOLUME" ]; then
+            mkdir -p "$SECOND_VOLUME"
+            options+=(--second-volume "$SECOND_VOLUME")
+          fi
+          if [ -n "$KILLS" ]; then
+            options+=(--kills "$KILLS")
+          fi
+          cargo xtask kill-loop "${options[@]}"

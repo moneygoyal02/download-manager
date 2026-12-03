@@ -150,13 +150,15 @@ function Stop-FaultServer {
 }
 
 # Starts the harness and returns at once, so that several can run at the same time. Wait-Harness
-# waits for one of them.
+# waits for one of them. With -KeepInputOpen the harness can be told a word on its standard input,
+# which it reads when it was started with `--control stdin`: see Send-HarnessWord.
 function Start-Harness {
     param(
         [Parameter(Mandatory)][string]$Path,
-        [string[]]$Arguments = @()
+        [string[]]$Arguments = @(),
+        [switch]$KeepInputOpen
     )
-    $process = Start-CapturedProgram -Path $Path -Arguments $Arguments -CaptureErrors
+    $process = Start-CapturedProgram -Path $Path -Arguments $Arguments -CaptureErrors -KeepInputOpen:$KeepInputOpen
     return [pscustomobject]@{
         Process   = $process
         Arguments = $Arguments
@@ -164,6 +166,28 @@ function Start-Harness {
         Output    = $process.StandardOutput.ReadToEndAsync()
         Errors    = $process.StandardError.ReadToEndAsync()
     }
+}
+
+# Tells a harness that was started with -KeepInputOpen and `--control stdin` one word: `pause`,
+# `stop` or `quit`.
+function Send-HarnessWord {
+    param(
+        [Parameter(Mandatory)]$Started,
+        [Parameter(Mandatory)][ValidateSet("pause", "stop", "quit")][string]$Word
+    )
+    $Started.Process.StandardInput.WriteLine($Word)
+    $Started.Process.StandardInput.Flush()
+}
+
+# Ends a harness that Start-Harness started as the system ends a program by force: it runs no code
+# of its own after this, closes nothing and writes nothing. Only this one process is ended, by the
+# handle the script holds of it.
+function Stop-HarnessByForce {
+    param([Parameter(Mandatory)]$Started)
+    if (-not $Started.Process.HasExited) {
+        $Started.Process.Kill()
+    }
+    $Started.Process.WaitForExit()
 }
 
 # Waits for a harness that Start-Harness started and returns its exit code, what it printed, and
