@@ -45,6 +45,9 @@ param(
 $programs = Build-EnginePrograms -Profile $Profile -SkipBuild:$SkipBuild
 $scratch = New-ScratchFolder -Name "engine-harness-test"
 $checks = New-CheckList
+# Said once: what reached the programs of a script once depended on the second of these
+# (see Set-InputEncodingWithoutMark in engine-common.ps1), and a log should show where it ran.
+Write-Host ("PowerShell {0}, console code page {1}" -f $PSVersionTable.PSVersion, [Console]::InputEncoding.CodePage)
 $size = 3 * 1024 * 1024 + 17
 $server = Start-FaultServer -Path $programs.Server -Arguments @("--size", "$size", "--seed", "8")
 $base = "http://$($server.Info.address)"
@@ -96,6 +99,17 @@ function Get-Field {
         return $null
     }
     return $Object.$Name
+}
+
+# The first of a list, or nothing if the list is empty. An index into an empty list ends a script
+# in strict mode, and the checks after it would never be reported.
+function Get-First {
+    param($Items)
+    $list = @($Items)
+    if ($list.Count -eq 0) {
+        return $null
+    }
+    return $list[0]
 }
 
 # Every line of what a run printed that is a JSON object, read as one.
@@ -274,7 +288,10 @@ try {
     # --- a data folder ----------------------------------------------------------------------------
     # A server that gives a connection two mebibytes per second, and a file that lasts twelve
     # seconds at that speed: long enough to be paused, taken up, ended by force and taken up again.
+    # The pause and the forced end come when the server has sent four mebibytes more, which is two
+    # seconds of the download on a machine of any speed.
     $recordedSize = 24 * 1024 * 1024 + 4321
+    $aWhile = 4 * 1024 * 1024
     $recorded = Start-FaultServer -Path $programs.Server -Arguments @(
         "--size", "$recordedSize", "--seed", "10", "--rate-per-connection", "2097152")
     $data = Join-Path $scratch "data"
@@ -282,35 +299,45 @@ try {
     $null = New-Item -ItemType Directory -Force -Path $kept
     $recordedOptions = @("--data-dir", $data, "--events", "json", "--checkpoint-interval", "250")
 
-    # Paused by a word on its standard input, three seconds in.
+    # Paused by a word on its standard input, a while in.
     $started = Start-Harness -Path $programs.Harness -KeepInputOpen -Arguments (
         @("download", $recorded.Info.url, "--dir", $kept, "--name", "recorded.bin", "--max-connections", "1",
             "--control", "stdin") + $recordedOptions)
-    Start-Sleep -Seconds 3
+    $servedAtPause = Wait-ForServedBytes -Server $recorded -Bytes $aWhile -Process $started.Process
     Send-HarnessWord -Started $started -Word "pause"
     $run = Wait-Harness -Started $started
     $heldAtPause = [long](Get-Field $run.Last "bytes")
+    # What the program said on standard error belongs to the answer: a word it did not know is
+    # named there, and nowhere else.
+    $said = $run.Errors.Trim()
+    if ($said -ne "") {
+        $said = "; on standard error: $said"
+    }
     Add-Check $checks "told to pause, a download with a data folder exits with 5 and says that it is paused" `
         ($run.ExitCode -eq 5 -and (Get-Field $run.Last "outcome") -eq "paused" -and
-        $heldAtPause -gt 0 -and $heldAtPause -lt $recordedSize) "exit code $($run.ExitCode), $heldAtPause bytes"
-    $first = @(Get-Objects $run.Output)[0]
+        $heldAtPause -gt 0 -and $heldAtPause -lt $recordedSize) `
+        "exit code $($run.ExitCode), $heldAtPause bytes, told when the server had sent $servedAtPause$said"
+    $first = Get-First (Get-Objects $run.Output)
     Add-Check $checks "the first thing such a download says is its number on record" `
         ((Get-Field $first "event") -eq "recorded" -and (Get-Field $first "id") -eq 1)
 
     $run = Invoke-Harness -Path $programs.Harness -Arguments @("list", "--data-dir", $data, "--events", "json")
     $onRecord = @(Get-Objects $run.Output | Where-Object { $_.event -eq "download" })
+    $listed = Get-First $onRecord
     Add-Check $checks "list shows the download as paused, with what it held when it was paused" `
-        ($run.ExitCode -eq 0 -and $onRecord.Count -eq 1 -and $onRecord[0].state -eq "paused" -and
-        [long]$onRecord[0].bytes -eq $heldAtPause -and $onRecord[0].clean_stop -eq $true) `
-        "state: $(Get-Field $onRecord[0] 'state'), bytes: $(Get-Field $onRecord[0] 'bytes')"
+        ($run.ExitCode -eq 0 -and $onRecord.Count -eq 1 -and (Get-Field $listed "state") -eq "paused" -and
+        [long](Get-Field $listed "bytes") -eq $heldAtPause -and (Get-Field $listed "clean_stop") -eq $true) `
+        "state: $(Get-Field $listed 'state'), bytes: $(Get-Field $listed 'bytes')"
 
-    # Taken up by the next run, which is ended by force three seconds in.
+    # Taken up by the next run, which is ended by force a while in.
+    $servedBefore = Get-ServedBytes -Server $recorded
     $started = Start-Harness -Path $programs.Harness -Arguments (@("resume", "--all") + $recordedOptions)
-    Start-Sleep -Seconds 3
+    $null = Wait-ForServedBytes -Server $recorded -Bytes ($servedBefore + $aWhile) -Process $started.Process
     Stop-HarnessByForce $started
     $resumed = @(Get-Objects $started.Output.Result | Where-Object { $_.event -eq "resumed" })
+    $takenUp = Get-First $resumed
     Add-Check $checks "the next run takes the download up with exactly what was on record at the pause" `
-        ($resumed.Count -eq 1 -and [long]$resumed[0].held -eq $heldAtPause) "held: $(Get-Field $resumed[0] 'held')"
+        ($resumed.Count -eq 1 -and [long](Get-Field $takenUp "held") -eq $heldAtPause) "held: $(Get-Field $takenUp 'held')"
     Add-Check $checks "a run that is ended by force leaves the log of the database beside it" `
         (Test-Path -LiteralPath (Join-Path $data "dlm.sqlite3-wal"))
 

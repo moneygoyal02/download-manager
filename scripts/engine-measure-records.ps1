@@ -268,24 +268,6 @@ function Start-ScenarioServer {
     return Start-FaultServer -Path $programs.Server -Arguments $arguments
 }
 
-# One line to the server's standard input, and the line it answers with.
-function Send-ServerLine {
-    param([Parameter(Mandatory)]$Server, [Parameter(Mandatory)][string]$Line)
-    $Server.Process.StandardInput.WriteLine($Line)
-    $Server.Process.StandardInput.Flush()
-    return $Server.Process.StandardOutput.ReadLine()
-}
-
-# The bytes of the file the server has handed to its sockets so far.
-function Get-ServedBytes {
-    param([Parameter(Mandatory)]$Server)
-    $line = Send-ServerLine -Server $Server -Line "served"
-    if ($line -match '"bytes_served":(\d+)') {
-        return [long]$Matches[1]
-    }
-    throw "The server did not say what it has served: $line"
-}
-
 # Every connection and every request the server has seen, with the time of each.
 function Get-ServerLog {
     param([Parameter(Mandatory)]$Server)
@@ -316,14 +298,12 @@ function Invoke-TimedHarness {
     $errors = $harness.StandardError.ReadToEndAsync()
     $servedAtPause = $null
     if ($PauseAtOnce) {
-        $harness.StandardInput.WriteLine("pause")
-        $harness.StandardInput.Flush()
+        Send-ProgramLine -Process $harness -Line "pause"
     } elseif ($PauseAt -ge 0) {
         while (-not $harness.HasExited) {
             $served = Get-ServedBytes -Server $Server
             if ($served -ge $PauseAt) {
-                $harness.StandardInput.WriteLine("pause")
-                $harness.StandardInput.Flush()
+                Send-ProgramLine -Process $harness -Line "pause"
                 $servedAtPause = $served
                 break
             }

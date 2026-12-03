@@ -165,6 +165,7 @@ impl std::fmt::Debug for Environment {
 pub mod testing {
     use std::io;
     use std::net::IpAddr;
+    use std::path::Path;
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::{Duration, Instant, SystemTime};
 
@@ -195,6 +196,12 @@ pub mod testing {
 
     /// Sorts addresses into classes: in a test, says which loopback address plays a public host.
     pub type Classifier = Arc<dyn Fn(IpAddr) -> AddressClass + Send + Sync>;
+
+    /// Says how many bytes may still be written to the volume that holds a folder, in place of
+    /// the system, and as the system says it: `None` where nobody can tell. A test of a volume
+    /// that is too full says so here. It then holds on every system, also on one that is not
+    /// asked for its own answer yet, and it needs no volume that is full.
+    pub type FreeSpace = Arc<dyn Fn(&Path) -> io::Result<Option<u64>> + Send + Sync>;
 
     /// A wrapper that makes every write to the partial file wait `delay` first, as a disk would
     /// that cannot keep up with the network. What is written still reaches the file, so the
@@ -374,6 +381,9 @@ pub mod testing {
         /// program is ended by force, with [`Download::abandon`](crate::Download::abandon), and
         /// looks at what the next start makes of what is left.
         pub stays_at: Option<StaysAt>,
+        /// Asked instead of the system how much room the volume of a folder has, before a file
+        /// is given its full length for several connections.
+        pub free_space: Option<FreeSpace>,
     }
 
     impl Hooks {

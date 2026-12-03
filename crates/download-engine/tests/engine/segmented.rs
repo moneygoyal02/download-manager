@@ -8,7 +8,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use download_engine::testing::{Hooks, SinkWrapper};
+use download_engine::testing::{FreeSpace, Hooks, SinkWrapper};
 use download_engine::{
     AttentionKind, DownloadRequest, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel,
     OneConnection, Outcome, PARTIAL_EXTENSION, TransferMode,
@@ -982,19 +982,37 @@ async fn a_file_the_filesystem_cannot_hold_fails_before_any_of_it_is_fetched() {
     assert_private(&run.report, &[&server]);
 }
 
+/// The reserve of the tests about a full volume: the room a volume must have beside the file.
+const RESERVE: u64 = 1024 * KIB;
+
+/// A lab whose volume says what `says` says when it is asked how much room it has, instead of
+/// what the system would say of the volume of the tests. A download in it wants [`RESERVE`]
+/// beside its file.
+fn on_a_volume_that_says(mut lab: Lab, says: fn() -> std::io::Result<Option<u64>>) -> Lab {
+    let said: FreeSpace = Arc::new(move |_| says());
+    lab.environment.hooks = Hooks {
+        free_space: Some(said),
+        ..Hooks::default()
+    };
+    lab.config.space_reserve = RESERVE;
+    lab
+}
+
 #[tokio::test]
 async fn a_volume_too_full_for_the_file_stops_the_download_before_a_second_connection() {
     let content = Content::new(629, 1_000_000);
     let server = steady_server(content, 256 * KIB);
-    let mut lab = several(4);
-    // No volume has this much room beside the file.
-    lab.config.space_reserve = u64::MAX / 2;
+    // The volume has room for the file, and none for the reserve beside it: too little however
+    // much of the file the first connection has written by then.
+    let lab = on_a_volume_that_says(several(4), || Ok(Some(1_000_000)));
 
     let run = lab.fetch(&server.url("/no-room.bin")).await;
 
     let (kind, failure) = run.attention();
     assert_eq!(kind, AttentionKind::DiskFull);
     assert_eq!(failure.code, ErrorCode::DiskFull);
+    // The message names what the volume said.
+    assert!(failure.detail.contains("1000000 are free"), "{failure}");
     assert_eq!(server.connections(), 1);
     assert_eq!(run.report.most_connections, 1);
     // What the first connection had fetched by then, if anything, is kept for when there is room.
@@ -1002,10 +1020,75 @@ async fn a_volume_too_full_for_the_file_stops_the_download_before_a_second_conne
     assert_private(&run.report, &[&server]);
 
     // With one connection nothing is given a length in advance, and the same volume will do.
-    let mut lab = Lab::new();
-    lab.config.space_reserve = u64::MAX / 2;
+    let lab = on_a_volume_that_says(Lab::new(), || Ok(Some(1_000_000)));
     let run = lab.fetch(&server.url("/no-room.bin")).await;
     assert_file_is(&run.completed().path, content);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_volume_with_room_for_the_file_and_the_reserve_lets_the_download_go_on() {
+    let content = Content::new(638, 1_000_000);
+    let server = steady_server(content, 1024 * KIB);
+    // One byte more than the whole file and the reserve: enough whatever has been written.
+    let lab = on_a_volume_that_says(several(4), || Ok(Some(1_000_000 + RESERVE + 1)));
+
+    let run = lab.fetch(&server.url("/room.bin")).await;
+
+    assert_file_is(&run.completed().path, content);
+    assert_eq!(run.report.one_connection, None);
+    assert_eq!(server.peak_connections(), 4);
+    assert_private(&run.report, &[&server]);
+}
+
+/// A system that is not asked how much room a volume has says `None`: Linux and macOS, until
+/// their own calls are written (docs/phase-4b-plan.md, section 2). A system that is asked may
+/// refuse to answer. Neither holds a download up: there is nothing to compare with, and a volume
+/// that is full shows itself when a write to it fails.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_volume_that_does_not_say_how_much_room_it_has_does_not_hold_the_download_up() {
+    let content = Content::new(639, 1_000_000);
+    let silent: [fn() -> std::io::Result<Option<u64>>; 2] = [
+        || Ok(None),
+        || Err(std::io::Error::other("the volume was not there to be asked")),
+    ];
+    for says in silent {
+        let server = steady_server(content, 1024 * KIB);
+        let lab = on_a_volume_that_says(several(4), says);
+
+        let run = lab.fetch(&server.url("/unasked.bin")).await;
+
+        assert_file_is(&run.completed().path, content);
+        assert_eq!(run.report.one_connection, None);
+        assert_eq!(server.peak_connections(), 4);
+        assert_private(&run.report, &[&server]);
+    }
+}
+
+/// The same question to the volume of the tests itself, with nobody to answer in its place.
+/// Where the system says how much room a volume has, a reserve that no volume has beside a file
+/// stops the download as above. Where the system is not asked yet, the download goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_volume_of_the_tests_is_asked_how_much_room_it_has_where_the_system_says() {
+    let content = Content::new(640, 1_000_000);
+    let server = steady_server(content, 1024 * KIB);
+    let mut lab = several(4);
+    // No volume has this much room beside the file.
+    lab.config.space_reserve = u64::MAX / 2;
+    let the_system_says = platform_services::free_space(lab.path()).unwrap().is_some();
+
+    let run = lab.fetch(&server.url("/no-room.bin")).await;
+
+    if the_system_says {
+        let (kind, failure) = run.attention();
+        assert_eq!(kind, AttentionKind::DiskFull);
+        assert_eq!(failure.code, ErrorCode::DiskFull);
+        assert_eq!(server.connections(), 1);
+        assert_eq!(run.report.most_connections, 1);
+    } else {
+        println!("this system is not asked how much room a volume has: the download went on");
+        assert_file_is(&run.completed().path, content);
+    }
+    assert_private(&run.report, &[&server]);
 }
 
 // ---------------------------------------------------------------------------------------------
