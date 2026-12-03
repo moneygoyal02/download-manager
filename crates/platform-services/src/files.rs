@@ -25,8 +25,30 @@ impl PositionalFile {
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         exclusive_to_writers(&mut options);
+        let file = options.open(path)?;
+        // The new name is put on the disk where the system has a call for that. If the call
+        // fails the file is still there and still this download's; what a power cut could then
+        // take is its name, and a download that finds its file gone says so.
+        if let Some(folder) = path.parent() {
+            let _ = sync_folder(folder);
+        }
+        Ok(Self { file })
+    }
+
+    /// Opens a file that exists, to go on writing it at offsets and to read what it holds. The
+    /// name itself is opened, never what a link under that name points to: a file that is taken
+    /// up again was created by this application, and anything else under its name is refused.
+    /// As with [`PositionalFile::create_new`], nobody else can write the file meanwhile where
+    /// the system has a way to say so.
+    ///
+    /// # Errors
+    ///
+    /// `NotFound` if nothing has that name; `InvalidInput` if the name is a link or not a plain
+    /// file; otherwise what the operating system reports, which for a file that another program
+    /// holds open for writing is a refusal.
+    pub fn open_existing(path: &Path) -> io::Result<Self> {
         Ok(Self {
-            file: options.open(path)?,
+            file: open_without_following(path)?,
         })
     }
 
@@ -37,6 +59,17 @@ impl PositionalFile {
     /// What the operating system reports; `StorageFull` when the volume has no room.
     pub fn write_at(&self, offset: u64, data: &[u8]) -> io::Result<()> {
         write_all_at(&self.file, offset, data)
+    }
+
+    /// Fills `buffer` with the bytes of the file that start at `offset`. Only a file that was
+    /// opened with [`PositionalFile::open_existing`] can be read.
+    ///
+    /// # Errors
+    ///
+    /// `UnexpectedEof` if the file ends before the buffer is full; otherwise what the operating
+    /// system reports.
+    pub fn read_exact_at(&self, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+        read_exact_at(&self.file, offset, buffer)
     }
 
     /// Asks the operating system to put the file's data on the disk. Returns when it has.
@@ -117,6 +150,133 @@ fn exclusive_to_writers(options: &mut OpenOptions) {
 #[cfg(not(windows))]
 fn exclusive_to_writers(_options: &mut OpenOptions) {
     // Unix systems have no such mode for an open file; the name is exclusive, the content is not.
+}
+
+fn not_a_plain_file() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "the name is a link, or it is not a plain file",
+    )
+}
+
+/// Opens the file under `path` for reading and writing, and refuses a link under that name.
+///
+/// The entry under the name is held first, as itself and not as what it may point to, and
+/// looked at. While it is held it cannot be renamed, removed or replaced, so the file that is
+/// then opened by the same name for the work is the one that was looked at.
+#[cfg(windows)]
+fn open_without_following(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    /// `FILE_SHARE_READ | FILE_SHARE_WRITE`: holding the entry disturbs nobody who reads or
+    /// writes the file. Removing or renaming it is not shared.
+    const SHARE_READ_WRITE: u32 = 0x0000_0003;
+    /// `FILE_FLAG_OPEN_REPARSE_POINT`: a link is opened as the link it is.
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    /// `FILE_READ_ATTRIBUTES`: enough to ask what the entry is, and no access to its content.
+    const READ_ATTRIBUTES: u32 = 0x0000_0080;
+
+    let entry = OpenOptions::new()
+        .access_mode(READ_ATTRIBUTES)
+        .share_mode(SHARE_READ_WRITE)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(path)?;
+    // A link is neither a file nor a folder to the standard library, so this refuses both a
+    // folder and a link of any kind.
+    if !entry.metadata()?.file_type().is_file() {
+        return Err(not_a_plain_file());
+    }
+    let mut options = OpenOptions::new();
+    options.read(true).write(true);
+    exclusive_to_writers(&mut options);
+    let file = options.open(path)?;
+    drop(entry);
+    Ok(file)
+}
+
+/// Opens the file under `path` for reading and writing, and refuses a link under that name.
+///
+/// Opening follows a link. So the file that was opened is compared with the entry under the name
+/// itself before anything is done with it: if the name is a link, or was one a moment ago, the
+/// two are not the same file, and the handle is let go of unused.
+#[cfg(unix)]
+fn open_without_following(path: &Path) -> io::Result<File> {
+    use std::os::unix::fs::MetadataExt;
+
+    let file = OpenOptions::new().read(true).write(true).open(path)?;
+    let opened = file.metadata()?;
+    let named = std::fs::symlink_metadata(path)?;
+    if !named.file_type().is_file() || named.dev() != opened.dev() || named.ino() != opened.ino() {
+        return Err(not_a_plain_file());
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut offset: u64, mut buffer: &mut [u8]) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+
+    while !buffer.is_empty() {
+        let read = file.seek_read(buffer, offset)?;
+        if read == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "the file ends before the bytes that were asked for",
+            ));
+        }
+        buffer = &mut buffer[read..];
+        offset += read as u64;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &File, offset: u64, buffer: &mut [u8]) -> io::Result<()> {
+    use std::os::unix::fs::FileExt;
+
+    file.read_exact_at(buffer, offset)
+}
+
+/// The length of the file under `path` and the moment it was last written, as one text:
+/// `<length>:<nanoseconds since 1970>`. A download that stops in order notes it, and one that is
+/// taken up again compares: a file that was changed in between is not continued
+/// (docs/download-engine.md, section 10). The name itself is asked, not what a link under it
+/// points to.
+///
+/// # Errors
+///
+/// What the operating system reports; `NotFound` if nothing has that name.
+pub fn fingerprint(path: &Path) -> io::Result<String> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    let modified = metadata
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_nanos());
+    Ok(format!("{}:{modified}", metadata.len()))
+}
+
+/// Puts the names in `folder` on the disk: after a file was created in it, renamed or removed.
+///
+/// On Linux and macOS a file's data can be on the disk while its name is not, and the name is
+/// what a power cut would then take. Windows keeps a file's name with its own records, and has
+/// no such call for a folder.
+///
+/// # Errors
+///
+/// What the operating system reports.
+#[cfg(unix)]
+pub fn sync_folder(folder: &Path) -> io::Result<()> {
+    File::open(folder)?.sync_all()
+}
+
+/// See the Unix form: on Windows there is nothing to do.
+///
+/// # Errors
+///
+/// None on this system.
+#[cfg(windows)]
+pub fn sync_folder(_folder: &Path) -> io::Result<()> {
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -232,6 +392,138 @@ mod tests {
         file.write_at(0, b"again").unwrap();
         drop(file);
         assert_eq!(std::fs::read(&path).unwrap(), b"again");
+    }
+
+    #[test]
+    fn a_file_that_exists_is_opened_again_written_on_and_read() {
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("file.part");
+        let file = PositionalFile::create_new(&path).unwrap();
+        file.write_at(0, b"0123456789").unwrap();
+        file.sync_data().unwrap();
+        drop(file);
+
+        let file = PositionalFile::open_existing(&path).unwrap();
+        assert_eq!(file.len().unwrap(), 10);
+        // What is there can be read, wherever it lies.
+        let mut read = [0_u8; 4];
+        file.read_exact_at(3, &mut read).unwrap();
+        assert_eq!(&read, b"3456");
+        // And the file is written on, at offsets as before.
+        file.write_at(10, b"abc").unwrap();
+        file.write_at(0, b"X").unwrap();
+        let mut all = [0_u8; 13];
+        file.read_exact_at(0, &mut all).unwrap();
+        assert_eq!(&all, b"X123456789abc");
+
+        // Beyond the end there is nothing to read, and the buffer is not half filled in silence.
+        let mut beyond = [0_u8; 4];
+        let error = file.read_exact_at(11, &mut beyond).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        drop(file);
+        assert_eq!(std::fs::read(&path).unwrap(), b"X123456789abc");
+    }
+
+    #[test]
+    fn only_a_plain_file_that_is_there_is_opened_again() {
+        let folder = test_support::scratch_dir();
+
+        let missing = PositionalFile::open_existing(&folder.path().join("nothing.part")).unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+
+        // A folder under the name is refused, and nothing is created.
+        let directory = folder.path().join("folder.part");
+        std::fs::create_dir(&directory).unwrap();
+        assert!(PositionalFile::open_existing(&directory).is_err());
+        assert!(directory.is_dir());
+    }
+
+    /// A link under the name of a partial file is not followed. Making a symbolic link needs a
+    /// right that most Windows accounts lack; where this account lacks it the test says so and
+    /// shows nothing.
+    #[test]
+    fn a_link_under_the_name_is_refused_and_what_it_points_to_is_left_alone() {
+        let folder = test_support::scratch_dir();
+        let elsewhere = folder.path().join("elsewhere.txt");
+        std::fs::write(&elsewhere, b"must stay as it is").unwrap();
+        let link = folder.path().join("file.part");
+
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&elsewhere, &link);
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&elsewhere, &link);
+        if let Err(error) = made {
+            eprintln!("NOT RUN: this account may not make a symbolic link ({error})");
+            return;
+        }
+
+        let error = PositionalFile::open_existing(&link).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(std::fs::read(&elsewhere).unwrap(), b"must stay as it is");
+    }
+
+    #[test]
+    fn the_fingerprint_of_a_file_changes_when_the_file_does() {
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("file.part");
+        let file = PositionalFile::create_new(&path).unwrap();
+        file.write_at(0, &[1_u8; 1000]).unwrap();
+        file.sync_data().unwrap();
+        drop(file);
+
+        let noted = fingerprint(&path).unwrap();
+        let (length, moment) = noted.split_once(':').unwrap();
+        assert_eq!(length, "1000");
+        assert!(
+            moment.parse::<u128>().unwrap() > 1_700_000_000_000_000_000,
+            "{noted}"
+        );
+        // Asking again changes nothing, and neither does reading the file.
+        assert_eq!(std::fs::read(&path).unwrap().len(), 1000);
+        assert_eq!(fingerprint(&path).unwrap(), noted);
+
+        // Another length is another fingerprint.
+        let file = PositionalFile::open_existing(&path).unwrap();
+        file.write_at(1000, b"more").unwrap();
+        drop(file);
+        let longer = fingerprint(&path).unwrap();
+        assert!(longer.starts_with("1004:"), "{longer}");
+        assert_ne!(longer, noted);
+
+        // The same length written again later is another one too: the moment differs.
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        let file = PositionalFile::open_existing(&path).unwrap();
+        file.write_at(0, b"X").unwrap();
+        drop(file);
+        let rewritten = fingerprint(&path).unwrap();
+        assert!(rewritten.starts_with("1004:"), "{rewritten}");
+        assert_ne!(rewritten, longer);
+
+        assert_eq!(
+            fingerprint(&folder.path().join("nothing")).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
+        // On every system the call for a folder's names can be made after a file was created.
+        sync_folder(folder.path()).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_file_that_was_opened_again_is_as_closed_to_others_as_a_new_one() {
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("file.part");
+        std::fs::write(&path, b"partial").unwrap();
+        let file = PositionalFile::open_existing(&path).unwrap();
+
+        assert!(OpenOptions::new().write(true).open(&path).is_err());
+        assert!(PositionalFile::open_existing(&path).is_err());
+        assert!(std::fs::remove_file(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"partial");
+
+        drop(file);
+        // Once it is let go of, the next run can take it up.
+        drop(PositionalFile::open_existing(&path).unwrap());
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[cfg(windows)]

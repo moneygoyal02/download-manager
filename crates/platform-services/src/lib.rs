@@ -13,6 +13,7 @@
 pub mod cloud;
 pub mod files;
 mod identity;
+mod lock;
 pub mod moving;
 pub mod origin;
 pub mod paths;
@@ -23,7 +24,8 @@ mod windows;
 
 pub use files::PositionalFile;
 pub use identity::{AppIdentity, IdentityError};
-pub use moving::{MoveError, Moved, move_replacing, move_without_replacing};
+pub use lock::{FolderLock, LockError};
+pub use moving::{MoveError, Moved, move_replacing, move_without_replacing, staging_path};
 pub use origin::{OriginMark, mark_as_downloaded};
 pub use paths::{AppPaths, PathsError};
 pub use system::{ProcessorTime, SystemMemory, processor_time, system_memory};

@@ -8,12 +8,17 @@
 //!   removed afterwards. This is one atomic step and needs nothing but the standard library.
 //! - Where the filesystem has no hard links, the name is claimed with an empty file created
 //!   exclusively, and the partial file is renamed onto that claim.
-//! - Where the partial file had to live on another volume, the content is copied into the claim
-//!   and synced before the partial file is removed.
+//! - Where the partial file had to live on another volume, the content is copied into a file of
+//!   its own beside the destination, put on the disk, and given the final name only then. A stop
+//!   in the middle of the copy leaves the final name free, never half a file under it
+//!   (docs/download-engine.md, section 18).
+//!
+//! One limit: on a filesystem without hard links the final name is claimed with an empty file a
+//! moment before the file is renamed onto it, and a stop in that moment leaves the empty file.
 
 use std::fs::{File, OpenOptions};
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Why a file could not be moved into place.
 #[derive(Debug, thiserror::Error)]
@@ -101,6 +106,23 @@ pub struct SystemOperations;
 
 impl FileOperations for SystemOperations {}
 
+/// Where a move across volumes keeps its copy until the copy is complete: beside the destination,
+/// under the name of the partial file with `.copy` behind it. That name is the download's own,
+/// so a copy that a run left unfinished is found by it and removed.
+pub fn staging_path(from: &Path, to: &Path) -> PathBuf {
+    let mut name = from.file_name().unwrap_or_default().to_owned();
+    name.push(".copy");
+    to.with_file_name(name)
+}
+
+/// Puts the names in the two folders on the disk, where the system has a call for that. What it
+/// reports is not acted on: the move has been made, and nothing here could make it more so.
+fn names_on_disk(from: &Path, to: &Path) {
+    for folder in [to.parent(), from.parent()].into_iter().flatten() {
+        let _ = crate::files::sync_folder(folder);
+    }
+}
+
 /// Gives the file at `from` the name `to`, unless something of that name exists.
 ///
 /// # Errors
@@ -120,6 +142,12 @@ pub fn move_without_replacing_with(
     from: &Path,
     to: &Path,
 ) -> Result<Moved, MoveError> {
+    let moved = without_replacing(operations, from, to)?;
+    names_on_disk(from, to);
+    Ok(moved)
+}
+
+fn without_replacing(operations: &impl FileOperations, from: &Path, to: &Path) -> Result<Moved, MoveError> {
     match operations.hard_link(from, to) {
         Ok(()) => {
             // The file has its final name. Losing the old one is all that is left to do.
@@ -132,7 +160,10 @@ pub fn move_without_replacing_with(
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             return Err(MoveError::DestinationExists);
         }
-        // Another volume, or a filesystem without hard links: the name has to be claimed first.
+        Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
+            return copy_across(operations, from, to, false);
+        }
+        // A filesystem without hard links: the name has to be claimed first.
         Err(_) => {}
     }
 
@@ -150,21 +181,93 @@ pub fn move_without_replacing_with(
             source_remains: false,
         }),
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-            if let Err(error) = operations.copy_into(from, to) {
-                let _ = operations.remove(to);
-                return Err(MoveError::io("copying to the destination volume")(error));
-            }
-            let source_remains = operations.remove(from).is_err();
-            Ok(Moved {
-                copied: true,
-                source_remains,
-            })
+            // Two volumes after all. The claim is given up, so that the final name stays free
+            // until a complete file can take it.
+            let _ = operations.remove(to);
+            copy_across(operations, from, to, false)
         }
         Err(error) => {
             let _ = operations.remove(to);
             Err(MoveError::io("moving the file into place")(error))
         }
     }
+}
+
+/// Moves a file to a name on another volume: its content is copied into a file of its own
+/// beside the destination and put on the disk, and only the complete copy gets the final name.
+fn copy_across(
+    operations: &impl FileOperations,
+    from: &Path,
+    to: &Path,
+    replacing: bool,
+) -> Result<Moved, MoveError> {
+    let staging = staging_path(from, to);
+    match operations.claim(&staging) {
+        Ok(()) => {}
+        // A copy that an earlier run began and did not finish. Its name is this download's own.
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            operations
+                .remove(&staging)
+                .map_err(MoveError::io("removing an unfinished copy"))?;
+            operations
+                .claim(&staging)
+                .map_err(MoveError::io("claiming a name for the copy"))?;
+        }
+        Err(error) => return Err(MoveError::io("claiming a name for the copy")(error)),
+    }
+    if let Err(error) = operations.copy_into(from, &staging) {
+        let _ = operations.remove(&staging);
+        return Err(MoveError::io("copying to the destination volume")(error));
+    }
+
+    if replacing {
+        // The existing file is replaced in one step and never seen half written.
+        if let Err(error) = operations.rename(&staging, to) {
+            let _ = operations.remove(&staging);
+            return Err(MoveError::io("replacing the existing file")(error));
+        }
+    } else {
+        name_the_copy(operations, &staging, to)?;
+    }
+    let source_remains = operations.remove(from).is_err();
+    Ok(Moved {
+        copied: true,
+        source_remains,
+    })
+}
+
+/// Gives the complete copy at `staging` the name `to`, unless something of that name exists. The
+/// copy is gone afterwards, whatever the outcome.
+fn name_the_copy(operations: &impl FileOperations, staging: &Path, to: &Path) -> Result<(), MoveError> {
+    match operations.hard_link(staging, to) {
+        Ok(()) => {
+            let _ = operations.remove(staging);
+            return Ok(());
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            let _ = operations.remove(staging);
+            return Err(MoveError::DestinationExists);
+        }
+        // A filesystem without hard links: the name is claimed first, as for any other move.
+        Err(_) => {}
+    }
+    match operations.claim(to) {
+        Ok(()) => {}
+        Err(error) => {
+            let _ = operations.remove(staging);
+            return Err(if error.kind() == io::ErrorKind::AlreadyExists {
+                MoveError::DestinationExists
+            } else {
+                MoveError::io("claiming the final name")(error)
+            });
+        }
+    }
+    if let Err(error) = operations.rename(staging, to) {
+        let _ = operations.remove(to);
+        let _ = operations.remove(staging);
+        return Err(MoveError::io("moving the copy into place")(error));
+    }
+    Ok(())
 }
 
 /// Gives the file at `from` the name `to`, replacing whatever file has that name. Only for a user
@@ -187,40 +290,20 @@ pub fn move_replacing_with(
     from: &Path,
     to: &Path,
 ) -> Result<Moved, MoveError> {
-    match operations.rename(from, to) {
-        Ok(()) => Ok(Moved {
+    let moved = match operations.rename(from, to) {
+        Ok(()) => Moved {
             copied: false,
             source_remains: false,
-        }),
+        },
+        // Copied next to the destination first, so that the existing file is replaced in one
+        // step and never seen half written.
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-            // Copy next to the destination first, so that the existing file is replaced in one step
-            // and never seen half written.
-            let staging = staging_name(to);
-            operations
-                .claim(&staging)
-                .map_err(MoveError::io("claiming a staging name"))?;
-            if let Err(error) = operations.copy_into(from, &staging) {
-                let _ = operations.remove(&staging);
-                return Err(MoveError::io("copying to the destination volume")(error));
-            }
-            if let Err(error) = operations.rename(&staging, to) {
-                let _ = operations.remove(&staging);
-                return Err(MoveError::io("replacing the existing file")(error));
-            }
-            let source_remains = operations.remove(from).is_err();
-            Ok(Moved {
-                copied: true,
-                source_remains,
-            })
+            copy_across(operations, from, to, true)?
         }
-        Err(error) => Err(MoveError::io("replacing the existing file")(error)),
-    }
-}
-
-fn staging_name(to: &Path) -> std::path::PathBuf {
-    let mut name = to.file_name().unwrap_or_default().to_owned();
-    name.push(".replacing");
-    to.with_file_name(name)
+        Err(error) => return Err(MoveError::io("replacing the existing file")(error)),
+    };
+    names_on_disk(from, to);
+    Ok(moved)
 }
 
 #[cfg(test)]
@@ -264,19 +347,93 @@ mod tests {
         }
     }
 
-    /// Two names on different volumes: neither a link nor a rename can join them.
+    /// Whether `path` is the partial file, which the fixtures below place "on another volume".
+    fn is_elsewhere(path: &Path) -> bool {
+        path.extension().is_some_and(|extension| extension == "part")
+    }
+
+    /// Two names on different volumes: neither a link nor a rename can join them. Within the
+    /// destination folder both still work; only the partial file is elsewhere.
     struct OtherVolume;
     impl FileOperations for OtherVolume {
-        fn hard_link(&self, _from: &Path, _to: &Path) -> io::Result<()> {
-            Err(io::Error::from(io::ErrorKind::CrossesDevices))
+        fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+            if is_elsewhere(from) {
+                Err(io::Error::from(io::ErrorKind::CrossesDevices))
+            } else {
+                std::fs::hard_link(from, to)
+            }
         }
         fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-            // Renames within the destination folder still work; only the partial file is elsewhere.
-            if from.extension().is_some_and(|extension| extension == "part") {
+            if is_elsewhere(from) {
                 Err(io::Error::from(io::ErrorKind::CrossesDevices))
             } else {
                 std::fs::rename(from, to)
             }
+        }
+    }
+
+    /// The same, with a destination volume that has no hard links, and a system that finds out
+    /// about the two volumes only when it is asked to rename.
+    struct OtherVolumeWithoutHardLinks;
+    impl FileOperations for OtherVolumeWithoutHardLinks {
+        fn hard_link(&self, _from: &Path, _to: &Path) -> io::Result<()> {
+            Err(io::Error::new(io::ErrorKind::Unsupported, "no hard links here"))
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            if is_elsewhere(from) {
+                Err(io::Error::from(io::ErrorKind::CrossesDevices))
+            } else {
+                std::fs::rename(from, to)
+            }
+        }
+    }
+
+    /// File operations that stop after a number of them, as a program does that is ended by
+    /// force: from then on nothing is done, and nothing is cleaned up.
+    struct StoppingAfter<'inner, Inner> {
+        inner: &'inner Inner,
+        left: std::cell::Cell<usize>,
+    }
+
+    impl<'inner, Inner: FileOperations> StoppingAfter<'inner, Inner> {
+        fn new(inner: &'inner Inner, operations: usize) -> Self {
+            Self {
+                inner,
+                left: std::cell::Cell::new(operations),
+            }
+        }
+
+        fn step(&self) -> io::Result<()> {
+            match self.left.get() {
+                0 => Err(io::Error::other("the program was ended here")),
+                left => {
+                    self.left.set(left - 1);
+                    Ok(())
+                }
+            }
+        }
+    }
+
+    impl<Inner: FileOperations> FileOperations for StoppingAfter<'_, Inner> {
+        fn hard_link(&self, from: &Path, to: &Path) -> io::Result<()> {
+            self.step()?;
+            self.inner.hard_link(from, to)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            self.step()?;
+            self.inner.rename(from, to)
+        }
+        fn claim(&self, path: &Path) -> io::Result<()> {
+            self.step()?;
+            self.inner.claim(path)
+        }
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            self.step()?;
+            self.inner.remove(path)
+        }
+        fn copy_into(&self, from: &Path, to: &Path) -> io::Result<()> {
+            self.step()?;
+            self.inner.copy_into(from, to)
         }
     }
 
@@ -394,6 +551,152 @@ mod tests {
         );
         assert_eq!(std::fs::read(&fixture.to).unwrap(), b"downloaded content");
         assert_eq!(files_in(&fixture.to), ["download.bin"]);
+    }
+
+    #[test]
+    fn across_volumes_without_hard_links_the_copy_is_renamed_onto_a_claim() {
+        let fixture = fixture();
+        let moved =
+            move_without_replacing_with(&OtherVolumeWithoutHardLinks, &fixture.from, &fixture.to).unwrap();
+        assert!(moved.copied && !moved.source_remains);
+        assert_eq!(std::fs::read(&fixture.to).unwrap(), b"downloaded content");
+        assert_eq!(files_in(&fixture.to), ["download.bin"]);
+
+        // A name that is taken stays as it is, and neither the copy nor a claim is left behind.
+        let fixture = self::fixture();
+        std::fs::write(&fixture.to, b"someone else's").unwrap();
+        assert!(matches!(
+            move_without_replacing_with(&OtherVolumeWithoutHardLinks, &fixture.from, &fixture.to),
+            Err(MoveError::DestinationExists)
+        ));
+        assert!(matches!(
+            move_without_replacing_with(&OtherVolume, &fixture.from, &fixture.to),
+            Err(MoveError::DestinationExists)
+        ));
+        assert_eq!(std::fs::read(&fixture.to).unwrap(), b"someone else's");
+        assert_eq!(std::fs::read(&fixture.from).unwrap(), b"downloaded content");
+        assert_eq!(files_in(&fixture.to), ["download.bin", "download.part"]);
+    }
+
+    #[test]
+    fn the_copy_has_a_name_of_its_own_and_one_that_was_left_unfinished_is_replaced() {
+        let fixture = fixture();
+        let staging = staging_path(&fixture.from, &fixture.to);
+        assert_eq!(staging, fixture.to.with_file_name("download.part.copy"));
+        // A run that was ended in the middle of the copy left this behind.
+        std::fs::write(&staging, b"down").unwrap();
+
+        let moved = move_without_replacing_with(&OtherVolume, &fixture.from, &fixture.to).unwrap();
+        assert!(moved.copied);
+        assert_eq!(std::fs::read(&fixture.to).unwrap(), b"downloaded content");
+        assert_eq!(files_in(&fixture.to), ["download.bin"]);
+    }
+
+    /// What is in the folder of a fixture after a move that was ended somewhere.
+    fn left_behind(fixture: &Fixture) -> (Option<Vec<u8>>, Option<Vec<u8>>) {
+        (std::fs::read(&fixture.from).ok(), std::fs::read(&fixture.to).ok())
+    }
+
+    #[test]
+    fn a_move_that_is_ended_anywhere_leaves_the_final_name_free_or_whole() {
+        const WHOLE: &[u8] = b"downloaded content";
+        // More operations than any move makes: the last rounds are moves that were not ended.
+        for stop_after in 0..10 {
+            // On one volume, with hard links.
+            let fixture = fixture();
+            let _ = move_without_replacing_with(
+                &StoppingAfter::new(&SystemOperations, stop_after),
+                &fixture.from,
+                &fixture.to,
+            );
+            let (from, to) = left_behind(&fixture);
+            assert!(
+                to.is_none() || to.as_deref() == Some(WHOLE),
+                "one volume, {stop_after}: {to:?}"
+            );
+            assert!(
+                from.as_deref() == Some(WHOLE) || to.as_deref() == Some(WHOLE),
+                "one volume, {stop_after}"
+            );
+
+            // Across volumes, the destination with hard links.
+            let fixture = self::fixture();
+            let _ = move_without_replacing_with(
+                &StoppingAfter::new(&OtherVolume, stop_after),
+                &fixture.from,
+                &fixture.to,
+            );
+            let (from, to) = left_behind(&fixture);
+            assert!(
+                to.is_none() || to.as_deref() == Some(WHOLE),
+                "two volumes, {stop_after}: {to:?}"
+            );
+            assert!(
+                from.as_deref() == Some(WHOLE) || to.as_deref() == Some(WHOLE),
+                "two volumes, {stop_after}"
+            );
+
+            // Replacing a file across volumes: the old file, or the new one, never a mixture.
+            let fixture = self::fixture();
+            std::fs::write(&fixture.to, b"old").unwrap();
+            let _ = move_replacing_with(
+                &StoppingAfter::new(&OtherVolume, stop_after),
+                &fixture.from,
+                &fixture.to,
+            );
+            let (from, to) = left_behind(&fixture);
+            assert!(
+                to.as_deref() == Some(b"old".as_slice()) || to.as_deref() == Some(WHOLE),
+                "replacing, {stop_after}: {to:?}"
+            );
+            assert!(
+                from.as_deref() == Some(WHOLE) || to.as_deref() == Some(WHOLE),
+                "replacing, {stop_after}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_hard_links_a_move_that_is_ended_can_leave_the_empty_claim_and_nothing_worse() {
+        const WHOLE: &[u8] = b"downloaded content";
+        let mut claims_left = 0;
+        for stop_after in 0..10 {
+            for across in [false, true] {
+                let fixture = fixture();
+                let _ = if across {
+                    move_without_replacing_with(
+                        &StoppingAfter::new(&OtherVolumeWithoutHardLinks, stop_after),
+                        &fixture.from,
+                        &fixture.to,
+                    )
+                } else {
+                    move_without_replacing_with(
+                        &StoppingAfter::new(&NoHardLinks, stop_after),
+                        &fixture.from,
+                        &fixture.to,
+                    )
+                };
+                let (from, to) = left_behind(&fixture);
+                // The limit that is stated at the top of this file: the claim, which is empty.
+                // Never a part of the content.
+                let empty_claim = to.as_deref() == Some(b"".as_slice());
+                claims_left += usize::from(empty_claim);
+                assert!(
+                    to.is_none() || empty_claim || to.as_deref() == Some(WHOLE),
+                    "{stop_after}, across volumes: {across}: {to:?}"
+                );
+                // And the content is never lost: it is whole under one of its two names, or in
+                // the copy that was complete when the move was ended.
+                let copy = std::fs::read(staging_path(&fixture.from, &fixture.to)).ok();
+                assert!(
+                    from.as_deref() == Some(WHOLE)
+                        || to.as_deref() == Some(WHOLE)
+                        || copy.as_deref() == Some(WHOLE),
+                    "{stop_after}, across volumes: {across}"
+                );
+            }
+        }
+        assert!(claims_left > 0, "the limit is real: some stop leaves the claim");
     }
 
     #[test]
