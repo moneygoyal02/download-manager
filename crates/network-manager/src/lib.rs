@@ -17,6 +17,7 @@
 //! reach a host the rules refuse.
 
 mod address;
+mod bypass;
 mod checked_url;
 mod connection;
 mod decode;
@@ -25,6 +26,7 @@ mod gate;
 pub mod headers;
 mod log;
 mod manager;
+mod proxy;
 mod redirect;
 mod request;
 mod resolver;
@@ -37,6 +39,7 @@ mod validate;
 mod wire;
 
 pub use address::{AddressClass, AddressPolicy, Hop, Refusal, RequestOrigin, classify};
+pub use bypass::{BypassError, BypassList, MAX_BYPASS_BYTES, MAX_BYPASS_ENTRIES};
 pub use checked_url::{
     CheckedUrl, Credentials, MAX_URL_BYTES, Origin, ParsedUrl, Scheme, UrlError, parse as parse_url,
     percent_decode,
@@ -48,6 +51,7 @@ pub use manager::{
     Blocked, Ceilings, ConnectionCount, ConnectionManager, DownloadSlot, HostFacts, Limit, Permit,
     RangeTrust, share,
 };
+pub use proxy::{MAX_PROXY_BYTES, Proxy, ProxyError, ProxyKind, ProxyRules, ProxySetting};
 pub use redirect::{Fetched, MAX_REDIRECTS, fetch, fetch_on};
 pub use request::{ByteRange, Get, Head, Request};
 pub use resolver::{Resolver, Resolving, SystemResolver};

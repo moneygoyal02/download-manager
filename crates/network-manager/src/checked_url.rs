@@ -151,7 +151,7 @@ fn accept(mut parsed: url::Url) -> Result<ParsedUrl, UrlError> {
 }
 
 /// A bounded, printable form of text that came from outside, for error messages.
-fn shown(text: &str) -> String {
+pub(crate) fn shown(text: &str) -> String {
     text.chars()
         .filter(|character| !character.is_control())
         .take(32)
@@ -350,7 +350,7 @@ const fn hex_value(byte: u8) -> Option<u8> {
     }
 }
 
-fn decoded_text(encoded: &str) -> String {
+pub(crate) fn decoded_text(encoded: &str) -> String {
     String::from_utf8_lossy(&percent_decode(encoded.as_bytes())).into_owned()
 }
 
