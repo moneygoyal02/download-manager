@@ -1,13 +1,18 @@
 //! The one place in this workspace that starts another program.
 //!
 //! Product crates may not start programs at all (docs/architecture.md, section 4, rule 9). This
-//! development tool has to run cargo, git and pnpm, so it carries the single listed exception to
-//! the lint. The architecture check verifies that the exception appears nowhere else.
+//! development tool has to run cargo, git and pnpm, and in the kill loop the harness and the test
+//! server, so it carries the single listed exception to the lint. The architecture check verifies
+//! that the exception appears nowhere else.
 #![allow(clippy::disallowed_types)]
 
+use std::collections::VecDeque;
 use std::ffi::OsStr;
+use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 pub struct Finished {
     pub success: bool,
@@ -92,6 +97,159 @@ fn candidates(program: &str) -> Vec<String> {
         // with its extension. Trying both names avoids a platform condition here.
         "pnpm" => vec!["pnpm".to_owned(), "pnpm.cmd".to_owned()],
         other => vec![other.to_owned()],
+    }
+}
+
+/// A program that runs while this tool goes on with something else: the test server, and the
+/// harness in the kill loop. What it prints is read by threads of their own, line by line. It can
+/// be written to, and it can be ended by force.
+pub struct Running {
+    child: Child,
+    lines: mpsc::Receiver<String>,
+    input: Option<ChildStdin>,
+    errors: Arc<Mutex<VecDeque<String>>>,
+}
+
+/// How many of the last lines a program wrote to its standard error are kept.
+const ERROR_LINES_KEPT: usize = 40;
+
+/// Starts `program` in `directory`. Its standard output is read line by line; with `with_input`
+/// its standard input stays connected to this tool, and without it has none. Of what it writes to
+/// its standard error the last lines are kept, for whoever has to say what went wrong.
+pub fn start(
+    program: &Path,
+    arguments: &[String],
+    environment: &[(&str, &OsStr)],
+    directory: &Path,
+    with_input: bool,
+) -> Result<Running, String> {
+    let mut command = Command::new(program);
+    command
+        .args(arguments)
+        .current_dir(directory)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .stdin(if with_input { Stdio::piped() } else { Stdio::null() });
+    for (name, value) in environment {
+        command.env(name, value);
+    }
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("could not start {}: {error}", program.display()))?;
+    let (Some(output), Some(error_output)) = (child.stdout.take(), child.stderr.take()) else {
+        // Nothing reads what it would print, so it must not be left to run.
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(format!("{} was started without its outputs", program.display()));
+    };
+    let input = child.stdin.take();
+    let (sender, lines) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines() {
+            let Ok(line) = line else {
+                break;
+            };
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let errors = Arc::new(Mutex::new(VecDeque::new()));
+    let kept = Arc::clone(&errors);
+    std::thread::spawn(move || {
+        for line in BufReader::new(error_output).lines() {
+            let (Ok(line), Ok(mut kept)) = (line, kept.lock()) else {
+                break;
+            };
+            if kept.len() == ERROR_LINES_KEPT {
+                kept.pop_front();
+            }
+            kept.push_back(line);
+        }
+    });
+    Ok(Running {
+        child,
+        lines,
+        input,
+        errors,
+    })
+}
+
+impl Running {
+    /// The next line the program printed, if one is there within `patience`.
+    pub fn line(&mut self, patience: Duration) -> Option<String> {
+        self.lines.recv_timeout(patience).ok()
+    }
+
+    /// The last lines the program wrote to its standard error, as far as they have been read.
+    pub fn errors(&self) -> Vec<String> {
+        self.errors
+            .lock()
+            .map(|kept| kept.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Writes one line to the program's standard input.
+    pub fn say(&mut self, line: &str) -> Result<(), String> {
+        let input = self
+            .input
+            .as_mut()
+            .ok_or("the program was started without an input")?;
+        writeln!(input, "{line}")
+            .and_then(|()| input.flush())
+            .map_err(|error| format!("the program could not be told `{line}`: {error}"))
+    }
+
+    /// The exit code of the program, if it has ended. A program that was ended by a signal has
+    /// none of its own, and counts as -1.
+    pub fn ended(&mut self) -> Result<Option<i32>, String> {
+        self.child
+            .try_wait()
+            .map(|status| status.map(|status| status.code().unwrap_or(-1)))
+            .map_err(|error| format!("the program could not be asked whether it runs: {error}"))
+    }
+
+    /// Ends the program by force, at once: it runs no code of its own after this, closes
+    /// nothing and writes nothing. Returns when it is gone.
+    ///
+    /// A program that had ended by itself is not ended again: its exit code is returned, and
+    /// nothing for a program that this call ended.
+    pub fn end_by_force(&mut self) -> Result<Option<i32>, String> {
+        if let Some(code) = self.ended()? {
+            return Ok(Some(code));
+        }
+        // A program that ends by itself at this very moment cannot be ended again: that is no
+        // failure, and it is counted as ended by force a moment after its last instruction.
+        let _ = self.child.kill();
+        self.child
+            .wait()
+            .map(|_| None)
+            .map_err(|error| format!("the program did not end: {error}"))
+    }
+
+    /// Waits until the program has ended by itself, for `patience` at the most, and returns its
+    /// exit code if it did.
+    pub fn wait(&mut self, patience: Duration) -> Result<Option<i32>, String> {
+        let until = Instant::now() + patience;
+        loop {
+            if let Some(code) = self.ended()? {
+                return Ok(Some(code));
+            }
+            if Instant::now() >= until {
+                return Ok(None);
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // Whatever went wrong in this tool, no program it started is left behind.
+        if matches!(self.child.try_wait(), Ok(None)) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 

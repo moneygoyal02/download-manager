@@ -691,6 +691,8 @@ pub struct Account {
     pub connections: u64,
     /// The most that were open at the same moment.
     pub peak_connections: usize,
+    /// How many are open at this moment.
+    pub open_connections: usize,
     pub turned_away: u64,
     pub failed_handshakes: u64,
     /// Requests that were not a GET or a HEAD without a body.
@@ -709,10 +711,11 @@ impl Account {
     /// The account as one line of JSON.
     pub fn to_json(&self) -> String {
         format!(
-            "{{\"requests\":{},\"connections\":{},\"peak_connections\":{},\"turned_away\":{},\"failed_handshakes\":{},\"violations\":{},\"bytes_served\":{},\"served_exactly_once\":{},\"bytes_missing\":{},\"bytes_repeated\":{}}}",
+            "{{\"requests\":{},\"connections\":{},\"peak_connections\":{},\"open_connections\":{},\"turned_away\":{},\"failed_handshakes\":{},\"violations\":{},\"bytes_served\":{},\"served_exactly_once\":{},\"bytes_missing\":{},\"bytes_repeated\":{}}}",
             self.requests,
             self.connections,
             self.peak_connections,
+            self.open_connections,
             self.turned_away,
             self.failed_handshakes,
             self.violations,
@@ -1096,6 +1099,7 @@ impl TestServer {
             requests: self.requests().len(),
             connections: self.connections(),
             peak_connections: self.peak_connections(),
+            open_connections: self.open_connections(),
             turned_away: self.turned_away(),
             failed_handshakes: self.failed_handshakes(),
             violations: self.violations().len(),

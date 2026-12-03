@@ -197,7 +197,7 @@ fn the_account_counts_what_was_sent_however_often_it_was_sent() {
     let account = server.account(content.len());
     assert_eq!(account.requests, 3);
     assert_eq!(account.connections, 1);
-    assert_eq!(account.peak_connections, 1);
+    assert_eq!((account.peak_connections, account.open_connections), (1, 1));
     assert_eq!(account.bytes_served, 3_000);
     assert_eq!(account.bytes_repeated, 1_000);
     assert_eq!(account.bytes_missing, 2_000);
@@ -222,6 +222,7 @@ fn the_account_counts_what_was_sent_however_often_it_was_sent() {
         "\"requests\":4",
         "\"connections\":1",
         "\"peak_connections\":1",
+        "\"open_connections\":1",
         "\"turned_away\":0",
         "\"failed_handshakes\":0",
         "\"violations\":0",

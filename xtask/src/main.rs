@@ -4,6 +4,7 @@
 
 mod binary;
 mod graph;
+mod killloop;
 mod licences;
 mod listfile;
 mod process;
@@ -33,7 +34,11 @@ tasks:
   audit-binary <program> [--record]
                        compare what a built program imports with its reviewed baseline
   licenses [--inventory <file>] [--notices <file>]
-                       check every third-party licence against the policy";
+                       check every third-party licence against the policy
+  kill-loop [--rounds <letters>] [--kills <n>] [--seed <n>] [--skip-build] [--second-volume <folder>]
+            [--results <file>]
+                       end the harness by force again and again in the middle of downloads, and
+                       check that every file is complete and correct in the end";
 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
@@ -49,6 +54,7 @@ fn main() -> ExitCode {
         }
         Some("audit-binary") => binary::audit(&repository, options),
         Some("licenses") => licences::run(&repository, options),
+        Some("kill-loop") => killloop::run(&repository, options),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);

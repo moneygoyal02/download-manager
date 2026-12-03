@@ -12,19 +12,24 @@
 //!                     [--max-connections <n> [--beyond refused|reset|429|503]]
 //!                     [--delay-ms <n>] [--threads <n>]
 //! fault-server sha256 [--size <bytes>] [--seed <n>]
+//! fault-server check  --file <path> [--size <bytes>] [--seed <n>]
 //! fault-server drain  --address <ip:port> [--path <path>] [--authority-der-hex <hex>]
 //! ```
 //!
+//! `check` compares a file on the disk with the content a server of that size and seed serves:
+//! it prints the length and the SHA-256 of both, and ends with exit code 1 if they differ. The
+//! kill loop asks it, so that a download is judged by the program that generated its content and
+//! not by the one that fetched it.
+//!
 //! `serve` prints one line of JSON that says where it listens, waits for a line on its standard
-//! input, and then prints a second one with what it saw: requests, connections in all and the
-//! most at the same moment, the bytes of the file it sent, and whether they covered the file
-//! exactly once. The line `account` is answered with the same numbers as they stand, and the
-//! server goes on: a loop that ends its client by force again and again asks in between. Any other
-//! line, or the end of the input, ends the server. `--validators` says by what the file can be
-//! recognised later: a strong entity tag and a date, a weak tag and a date, the date alone, or
-//! nothing. With
-//! `--threads` above one it can feed several connections at full speed; the most connections at
-//! the same moment can then read one too many (see `src/server.rs`). Its paths:
+//! input, and then prints a second one with what it saw: requests, connections in all, the most
+//! at the same moment and those open now, the bytes of the file it sent, and whether they covered
+//! the file exactly once. The line `account` is answered with the same numbers as they stand, and
+//! the server goes on: a loop that ends its client by force again and again asks in between. Any
+//! other line, or the end of the input, ends the server. `--validators` says by what the file can
+//! be recognised later: a strong entity tag and a date, a weak tag and a date, the date alone, or
+//! nothing. With `--threads` above one it can feed several connections at full speed; the most
+//! connections at the same moment can then read one too many (see `src/server.rs`). Its paths:
 //!
 //! | Path | Answer |
 //! |---|---|
@@ -44,7 +49,7 @@ use std::time::Duration;
 use test_support::sockets::{RawClient, RawTlsClient};
 use test_support::{
     Beyond, Content, FileResource, Leaf, Limits, Options, Ranges, Reply, Request, TestAuthority, TestServer,
-    Then, TlsVersions, hex,
+    Then, TlsVersions, hex, sha256_of_file,
 };
 
 const DEFAULT_SIZE: u64 = 16 * 1024 * 1024;
@@ -55,10 +60,16 @@ fn main() -> ExitCode {
     let outcome = match words.first().map(String::as_str) {
         Some("serve") => serve(&words[1..]),
         Some("sha256") => sha256(&words[1..]),
+        Some("check") => match check(&words[1..]) {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::from(1),
+            Err(problem) => Err(problem),
+        },
         Some("drain") => drain(&words[1..]),
-        _ => {
-            Err("usage: fault-server serve|sha256|drain [options]; see the top of the source file".to_owned())
-        }
+        _ => Err(
+            "usage: fault-server serve|sha256|check|drain [options]; see the top of the source file"
+                .to_owned(),
+        ),
     };
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
@@ -236,6 +247,26 @@ fn sha256(words: &[String]) -> Result<(), String> {
     let content = content_of(words)?;
     say(&content.sha256_hex());
     Ok(())
+}
+
+/// Compares the file at `--file` with the content of that size and seed. Returns whether they
+/// are the same.
+fn check(words: &[String]) -> Result<bool, String> {
+    let content = content_of(words)?;
+    let path = std::path::PathBuf::from(option(words, "--file").ok_or("`--file <path>` is required")?);
+    let length = std::fs::metadata(&path)
+        .map_err(|error| format!("{} cannot be read: {error}", path.display()))?
+        .len();
+    let digest = sha256_of_file(&path)
+        .map(|digest| hex(&digest))
+        .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
+    let expected = content.sha256_hex();
+    let matches = length == content.len() && digest == expected;
+    say(&format!(
+        "{{\"matches\":{matches},\"length\":{length},\"sha256\":\"{digest}\",\"expected_length\":{},\"expected_sha256\":\"{expected}\"}}",
+        content.len()
+    ));
+    Ok(matches)
 }
 
 /// Reads a file from a running server through a socket and throws it away: how fast the server
