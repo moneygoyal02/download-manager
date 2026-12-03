@@ -23,7 +23,8 @@ use test_support::{
 };
 
 use crate::common::{
-    KIB, LOOPBACK, Lab, SPAN, assert_file_is, assert_headers_are_the_documented_ones, assert_private, names,
+    KIB, LOOPBACK, Lab, SPAN, assert_file_is, assert_headers_are_the_documented_ones, assert_private,
+    eventually, names,
 };
 
 /// The resolver of the lab, with a record of every name it was asked for.
@@ -173,9 +174,16 @@ fn assert_private_through(report: &Report, proxy: &TestProxy, servers: &[&TestSe
 // The same downloads through each kind of proxy
 // ---------------------------------------------------------------------------------------------
 
-/// A proxy of each kind the engine can speak to at this step of the phase.
-fn kinds() -> [ProxyOptions; 2] {
-    [ProxyOptions::http(), ProxyOptions::socks5()]
+/// A proxy of each kind the engine can be told to use: an HTTP proxy, a SOCKS5 proxy, and an
+/// HTTP proxy that is reached over TLS, with a certificate of `authority` for the loopback
+/// address. The lab of a test has to trust that authority.
+fn kinds(authority: &TestAuthority) -> [ProxyOptions; 3] {
+    let identity = authority.issue(&Leaf::for_names(&["proxy.test", "127.0.0.1"]));
+    [
+        ProxyOptions::http(),
+        ProxyOptions::socks5(),
+        ProxyOptions::https(&identity.tls(TlsVersions::Both)),
+    ]
 }
 
 /// How a proxy of that kind is asked for a source that is reached with or without TLS.
@@ -190,7 +198,7 @@ fn way_of(kind: ProxyKind, secure: bool) -> Way {
 #[tokio::test]
 async fn a_file_goes_through_a_proxy_on_one_connection_over_http_and_over_https() {
     let authority = TestAuthority::new("Trusted Test Authority");
-    for options in kinds() {
+    for options in kinds(&authority) {
         for secure in [false, true] {
             let content = Content::new(700 + u64::from(secure), 300_000);
             let server = source(content, secure.then_some(&authority), None);
@@ -262,7 +270,7 @@ async fn a_file_goes_through_a_proxy_on_one_connection_over_http_and_over_https(
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_file_goes_through_a_proxy_on_several_connections_over_http_and_over_https() {
     let authority = TestAuthority::new("Trusted Test Authority");
-    for options in kinds() {
+    for options in kinds(&authority) {
         for secure in [false, true] {
             for connections in [2_usize, 4, 8] {
                 let content = Content::new(710 + connections as u64 + 10 * u64::from(secure), 1_500_000);
@@ -314,7 +322,7 @@ async fn the_sign_in_of_a_proxy_reaches_the_proxy_with_every_connection_and_neve
     let authority = TestAuthority::new("Trusted Test Authority");
     // "downloader:open sesame", as it stands in a header.
     const SIGN_IN: &str = "ZG93bmxvYWRlcjpvcGVuIHNlc2FtZQ";
-    for options in kinds() {
+    for options in kinds(&authority) {
         for secure in [false, true] {
             let content = Content::new(730 + u64::from(secure), 800_000);
             let server = source(content, secure.then_some(&authority), Some(1024 * KIB));
@@ -390,7 +398,7 @@ async fn the_sign_in_of_a_proxy_reaches_the_proxy_with_every_connection_and_neve
 #[tokio::test]
 async fn a_proxy_that_wants_a_sign_in_leaves_the_download_waiting_for_the_user() {
     let authority = TestAuthority::new("Trusted Test Authority");
-    for options in kinds() {
+    for options in kinds(&authority) {
         for secure in [false, true] {
             let content = Content::new(740 + u64::from(secure), 100_000);
             let server = source(content, secure.then_some(&authority), None);
@@ -450,8 +458,9 @@ async fn a_proxy_that_wants_a_sign_in_leaves_the_download_waiting_for_the_user()
 
 #[tokio::test]
 async fn every_hop_of_a_redirect_goes_the_way_the_setting_says_for_its_own_address() {
+    let authority = TestAuthority::new("Trusted Test Authority");
     let content = Content::new(750, 200_000);
-    for options in kinds() {
+    for options in kinds(&authority) {
         let file = FileResource::new(content);
         let direct = TestServer::start(move |request| file.respond(request));
         let behind_the_proxy = {
@@ -468,7 +477,7 @@ async fn every_hop_of_a_redirect_goes_the_way_the_setting_says_for_its_own_addre
         // interface plays the internet here: a source that only the proxy can place counts as
         // a public host, and a public host may redirect to another one.
         let (lab, watched) = lab_with(Proxy::parse(&proxy.url()).unwrap(), "mirror.test");
-        let lab = lab.with_public_loopback();
+        let lab = lab.with_public_loopback().trusting(&authority);
 
         let run = lab
             .fetch(&behind_the_proxy.url_for_host("files.test", "/start"))
@@ -504,6 +513,49 @@ async fn every_hop_of_a_redirect_goes_the_way_the_setting_says_for_its_own_addre
             server.assert_downloads_only();
             assert_headers_are_the_documented_ones(server);
         }
+    }
+}
+
+#[tokio::test]
+async fn a_proxy_whose_certificate_does_not_check_ends_the_download_and_is_told_nothing() {
+    let trusted = TestAuthority::new("Trusted Test Authority");
+    let stranger = TestAuthority::new("Unknown Test Authority");
+    let content = Content::new(780, 100_000);
+    for secure in [false, true] {
+        let server = source(content, secure.then_some(&trusted), None);
+        // A proxy that is reached over TLS, with a certificate from an authority nobody trusts.
+        let identity = stranger.issue(&Leaf::for_names(&["proxy.test", "127.0.0.1"]));
+        let proxy = proxy_knowing_the_sources(
+            ProxyOptions::https(&identity.tls(TlsVersions::Both)).wanting("downloader", "open sesame"),
+        );
+        let setting = Proxy::parse(&proxy.url())
+            .unwrap()
+            .with_credentials(Credentials::new("downloader", "open sesame"));
+        let (lab, watched) = lab_with(setting, "");
+        let lab = lab.trusting(&trusted);
+
+        let run = lab.fetch(&server.url_for_host("files.test", "/file.bin")).await;
+
+        // For good, as a source's certificate that does not check ends a download: it is
+        // never tried again and never passed over.
+        let failure = run.failure();
+        assert_eq!(failure.code, ErrorCode::TlsError, "secure: {secure}");
+        assert_eq!(
+            failure.detail,
+            format!(
+                "the proxy {}: its certificate was not issued by a trusted authority",
+                proxy.url()
+            )
+        );
+        assert_eq!(run.report.state, DownloadState::Failed);
+        assert!(run.retries().is_empty(), "{:?}", run.retries());
+        // The proxy was told nothing: not which source was wanted, and not its sign-in.
+        assert!(eventually(|| proxy.failed_handshakes() == 1).await);
+        assert!(proxy.passages().is_empty(), "{:?}", proxy.passages());
+        assert_eq!(server.connections(), 0);
+        assert_eq!(watched.asked(), Vec::<String>::new());
+        assert_eq!(lab.files(), Vec::<String>::new());
+        proxy.assert_downloads_only();
     }
 }
 

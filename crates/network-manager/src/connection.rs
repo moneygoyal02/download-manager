@@ -23,6 +23,10 @@
 //!
 //! A SOCKS5 proxy is asked to connect to the source, whatever the source is (`socks.rs`). What
 //! follows on the connection is what would be sent to the source without a proxy.
+//!
+//! An HTTPS proxy is an HTTP proxy that is reached over TLS. The proxy proves who it is first,
+//! as a source does and against the same authorities, and what an HTTP proxy is asked and told
+//! is then said under that TLS. TLS to an `https` source runs inside it, in the tunnel.
 
 use std::future::Future;
 use std::net::SocketAddr;
@@ -157,18 +161,22 @@ impl Dialer {
                     Scheme::Https => self.secured(socket, url).await?,
                 }
             }
-            // What is said to a proxy that is reached over TLS is built in the step that follows
-            // this one (docs/phase-4d-plan.md, section 5, step 6). Until then nothing is sent on
-            // the socket: it is closed here, and the permit is given back after it.
-            (ProxyKind::Https, _) => {
-                drop(socket);
-                drop(permit);
-                return Err(NetworkError::permanent(
-                    ErrorCode::Internal,
-                    format!(
-                        "{url} was to be asked for through the proxy {proxy}: this build cannot speak to an HTTPS proxy yet"
-                    ),
-                ));
+            (ProxyKind::Https, scheme) => {
+                // The proxy proves who it is before it is told anything, the name of the source
+                // and its own user and password included.
+                let mut stream = self.secured_to_the_proxy(socket, proxy).await?;
+                match scheme {
+                    Scheme::Http => stream,
+                    Scheme::Https => {
+                        tunnel::open(&mut stream, proxy, &tunnel::destination(url), &self.user_agent).await?;
+                        past_the_proxy.store(true, Ordering::Relaxed);
+                        let name = server_name_of(url)?;
+                        self.connector
+                            .secure_within(stream, name)
+                            .await
+                            .map_err(|error| transport_error(&error, Phase::BeforeHeaders))?
+                    }
+                }
             }
         };
         let (sender, driver) = wire::handshake(stream)
@@ -193,16 +201,30 @@ impl Dialer {
     /// Adds TLS to a socket that leads to the origin of `url`, directly or through a tunnel:
     /// the handshake, and the check of the certificate against the host of `url`.
     async fn secured(&self, socket: Socket, url: &CheckedUrl) -> Result<Stream, NetworkError> {
-        let name = ServerName::try_from(url.host()).map_err(|_| {
-            NetworkError::permanent(
-                ErrorCode::UrlInvalid,
-                format!("{url} names a host no certificate can be checked against"),
-            )
-        })?;
         self.connector
-            .secure(socket, name)
+            .secure(socket, server_name_of(url)?)
             .await
             .map_err(|error| transport_error(&error, Phase::BeforeHeaders))
+    }
+
+    /// Adds TLS to a socket that leads to a proxy: the handshake, and the check of the proxy's
+    /// certificate against the host the setting names, by the authorities a source is checked
+    /// by. A proxy whose certificate does not check is told nothing.
+    async fn secured_to_the_proxy(&self, socket: Socket, proxy: &Proxy) -> Result<Stream, NetworkError> {
+        let name = ServerName::try_from(proxy.host().to_owned()).map_err(|_| {
+            NetworkError::permanent(
+                ErrorCode::TlsError,
+                format!("the proxy {proxy} names a host no certificate can be checked against"),
+            )
+        })?;
+        self.connector.secure(socket, name).await.map_err(|error| {
+            let mut failure = at_the_proxy(proxy, transport_error(&error, Phase::BeforeHeaders));
+            // The certificate that was refused is the proxy's own.
+            failure.detail = failure
+                .detail
+                .replace("the server's certificate", "its certificate");
+            failure
+        })
     }
 
     async fn open_untimed(
@@ -256,6 +278,16 @@ impl Dialer {
             _permit: permit,
         })
     }
+}
+
+/// The name a certificate for the origin of `url` has to be for.
+fn server_name_of(url: &CheckedUrl) -> Result<ServerName<'static>, NetworkError> {
+    ServerName::try_from(url.host()).map_err(|_| {
+        NetworkError::permanent(
+            ErrorCode::UrlInvalid,
+            format!("{url} names a host no certificate can be checked against"),
+        )
+    })
 }
 
 /// One connection to a server, speaking HTTP/1.1. Dropping it closes it.

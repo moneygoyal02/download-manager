@@ -96,6 +96,14 @@ impl Connector {
         let stream = self.tls.connect(name, socket.0).await?;
         Ok(Stream::Secured(Box::new(stream)))
     }
+
+    /// Adds TLS to a connection that is itself carried by TLS: to a source, through the tunnel
+    /// of a proxy that is reached over TLS. The handshake and the check of the certificate
+    /// against `name` are the same, with the same authorities; only what carries them differs.
+    pub(crate) async fn secure_within(&self, outer: Stream, name: ServerName<'static>) -> io::Result<Stream> {
+        let stream = self.tls.connect(name, outer).await?;
+        Ok(Stream::Within(Box::new(stream)))
+    }
 }
 
 /// The library's opener of sockets, with `resolver` as the only way from a name to an address.
@@ -129,10 +137,13 @@ impl Socket {
     }
 }
 
-/// The bytes of a connection, with or without TLS.
+/// The bytes of a connection: as they are, under TLS, or under TLS that is itself carried by
+/// a connection under TLS.
 pub(crate) enum Stream {
     Plain(TcpStream),
     Secured(Box<TlsStream<TcpStream>>),
+    /// TLS to a source inside the tunnel of a proxy that is reached over TLS.
+    Within(Box<TlsStream<Stream>>),
 }
 
 impl AsyncRead for Stream {
@@ -144,6 +155,7 @@ impl AsyncRead for Stream {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_read(context, buffer),
             Self::Secured(stream) => Pin::new(stream).poll_read(context, buffer),
+            Self::Within(stream) => Pin::new(stream).poll_read(context, buffer),
         }
     }
 }
@@ -153,6 +165,7 @@ impl AsyncWrite for Stream {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_write(context, bytes),
             Self::Secured(stream) => Pin::new(stream).poll_write(context, bytes),
+            Self::Within(stream) => Pin::new(stream).poll_write(context, bytes),
         }
     }
 
@@ -160,6 +173,7 @@ impl AsyncWrite for Stream {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_flush(context),
             Self::Secured(stream) => Pin::new(stream).poll_flush(context),
+            Self::Within(stream) => Pin::new(stream).poll_flush(context),
         }
     }
 
@@ -167,6 +181,7 @@ impl AsyncWrite for Stream {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_shutdown(context),
             Self::Secured(stream) => Pin::new(stream).poll_shutdown(context),
+            Self::Within(stream) => Pin::new(stream).poll_shutdown(context),
         }
     }
 
@@ -178,6 +193,7 @@ impl AsyncWrite for Stream {
         match self.get_mut() {
             Self::Plain(stream) => Pin::new(stream).poll_write_vectored(context, slices),
             Self::Secured(stream) => Pin::new(stream).poll_write_vectored(context, slices),
+            Self::Within(stream) => Pin::new(stream).poll_write_vectored(context, slices),
         }
     }
 
@@ -185,6 +201,7 @@ impl AsyncWrite for Stream {
         match self {
             Self::Plain(stream) => stream.is_write_vectored(),
             Self::Secured(stream) => stream.is_write_vectored(),
+            Self::Within(stream) => stream.is_write_vectored(),
         }
     }
 }
