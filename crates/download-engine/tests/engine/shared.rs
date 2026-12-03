@@ -334,7 +334,13 @@ report: {report:#?}"
             }
         }
         if report.mode != Some(TransferMode::Ranged) {
-            assert_eq!(record.bytes, 0, "bytes of a stream on record{}", said());
+            // Nothing, until all of it is on the disk: from then on the record holds the
+            // whole file, and the download is finished from it without a request.
+            assert!(
+                record.bytes == 0 || record.total == Some(record.bytes),
+                "a part of a stream on record{}",
+                said()
+            );
         }
     }
     // Credentials are never on record: an address on record has no user in it.

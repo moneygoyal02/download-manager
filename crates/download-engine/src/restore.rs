@@ -9,9 +9,9 @@
 //! Everything here blocks. The coordinator calls it on the runtime's blocking threads.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use ipc_protocol::IdentityStrength;
+use ipc_protocol::{IdentityStrength, IntegrityLevel};
 use segment_manager::{PartialFile, held_ranges};
 
 use crate::naming::numbered;
@@ -153,6 +153,87 @@ pub(crate) fn look(record: &Record) -> Found {
         }
     }
     Found::Held { partial, overlaps }
+}
+
+/// Whether a record holds the whole file of its download: every byte of a file whose size is
+/// known. Such a download has nothing left to fetch. Its file is finished, or was being finished
+/// when the run before ended (docs/download-engine.md, section 18).
+pub(crate) fn holds_the_whole_file(record: &Record) -> bool {
+    record.partial_path.is_some()
+        && !record.file_name.is_empty()
+        && record.total.is_some_and(|total| record.bytes == total)
+}
+
+/// Where the file of a download is whose record holds all of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Whole {
+    /// Not under its final name, as far as this download can tell: the file is finished from its
+    /// checks, if its partial file is what the record says.
+    NotMoved,
+    /// Under its final name: the run before had moved it. Its partial name is gone, unless it
+    /// is there still and could not be removed.
+    InPlace { path: PathBuf, partial_remains: bool },
+}
+
+/// Whether the record says that the file passed its checks. A run gives a file its final name
+/// only after that, so a file under the final name of a download whose record does not say so
+/// is somebody else's.
+fn passed_its_checks(record: &Record) -> bool {
+    match record.expected_sha256 {
+        Some(expected) => record.integrity == IntegrityLevel::HashVerified && record.sha256 == Some(expected),
+        None => matches!(
+            record.integrity,
+            IntegrityLevel::SizeVerified | IntegrityLevel::Unverified
+        ),
+    }
+}
+
+/// Finds the file of a download whose record holds all of it
+/// (docs/download-engine.md, section 18): what a run that was ended while it finished the file
+/// has left is one of four things.
+///
+/// - The partial file, and nothing under the final name: the file was not moved.
+/// - A file of the right size under the final name, and no partial file: it was moved.
+/// - Both, with the same content: the file had both names when the run ended. The partial name is
+///   removed here.
+/// - Both, with different content: the name was taken by something else. The file was not moved,
+///   and the conflict policy decides when it is.
+///
+/// A copy that a move across volumes left unfinished beside the destination is removed first:
+/// its name is the download's own. Two files are read and compared only in the third and the
+/// fourth case.
+pub(crate) fn whereabouts(record: &Record) -> Whole {
+    let (Some(partial), Some(total)) = (record.partial_path.as_deref().map(Path::new), record.total) else {
+        return Whole::NotMoved;
+    };
+    let final_path = Path::new(&record.destination).join(&record.file_name);
+    let _ = std::fs::remove_file(platform_services::staging_path(partial, &final_path));
+    if !passed_its_checks(record) {
+        return Whole::NotMoved;
+    }
+    // Asked of the names themselves: a link under either of them is never followed.
+    let in_place = std::fs::symlink_metadata(&final_path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() == total);
+    if !in_place {
+        return Whole::NotMoved;
+    }
+    match std::fs::symlink_metadata(partial) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Whole::InPlace {
+            path: final_path,
+            partial_remains: false,
+        },
+        Ok(metadata)
+            if metadata.is_file()
+                && platform_services::files::same_content(partial, &final_path).unwrap_or(false) =>
+        {
+            Whole::InPlace {
+                partial_remains: std::fs::remove_file(partial).is_err(),
+                path: final_path,
+            }
+        }
+        // Another file has the name, or what is under the partial name cannot be told.
+        Ok(_) | Err(_) => Whole::NotMoved,
+    }
 }
 
 /// The number in the name of a file, given the name it had before a number was added: zero for
@@ -395,6 +476,155 @@ mod tests {
         record.parts.clear();
         record.bytes = 0;
         assert!(matches!(look(&record), Found::NothingClaimed(None)));
+    }
+
+    /// The record of a download whose file was being finished: every byte on record, the file
+    /// closed, and its checks passed.
+    fn finishing(folder: &Path) -> Record {
+        let mut record = on_disk(folder, 300_000, &[(0, 300_000)], Some(300_000));
+        record.file_name = "file.bin".to_owned();
+        record.base_name = Some("file.bin".to_owned());
+        record.state = ipc_protocol::DownloadState::Verifying;
+        record.integrity = IntegrityLevel::SizeVerified;
+        record.clean_stop = false;
+        record.fingerprint = None;
+        record
+    }
+
+    #[test]
+    fn a_record_holds_the_whole_file_when_it_holds_every_byte_of_a_known_size() {
+        let folder = scratch_dir();
+        let whole = finishing(folder.path());
+        assert!(holds_the_whole_file(&whole));
+
+        let other_folder = scratch_dir();
+        let part = on_disk(other_folder.path(), 300_000, &[(0, 100_000)], Some(300_000));
+        assert!(!holds_the_whole_file(&part));
+        // A file whose size no answer has stated may have more to come.
+        let mut open = whole.clone();
+        open.total = None;
+        assert!(!holds_the_whole_file(&open));
+        // And a record that names no file holds none.
+        let mut unnamed = whole;
+        unnamed.partial_path = None;
+        assert!(!holds_the_whole_file(&unnamed));
+    }
+
+    #[test]
+    fn a_file_that_was_not_moved_is_found_under_its_partial_name() {
+        let folder = scratch_dir();
+        let record = finishing(folder.path());
+        assert_eq!(whereabouts(&record), Whole::NotMoved);
+        // Nothing was touched.
+        assert!(Path::new(record.partial_path.as_deref().unwrap()).exists());
+        assert!(!folder.path().join("file.bin").exists());
+    }
+
+    #[test]
+    fn a_file_that_was_moved_is_found_under_its_final_name() {
+        let folder = scratch_dir();
+        let record = finishing(folder.path());
+        let partial = PathBuf::from(record.partial_path.clone().unwrap());
+        let final_path = folder.path().join("file.bin");
+        std::fs::rename(&partial, &final_path).unwrap();
+        assert_eq!(
+            whereabouts(&record),
+            Whole::InPlace {
+                path: final_path.clone(),
+                partial_remains: false
+            }
+        );
+
+        // A file of another size under that name is not the download's.
+        std::fs::write(&final_path, b"something else").unwrap();
+        assert_eq!(whereabouts(&record), Whole::NotMoved);
+        // Neither is a folder of that name.
+        std::fs::remove_file(&final_path).unwrap();
+        std::fs::create_dir(&final_path).unwrap();
+        assert_eq!(whereabouts(&record), Whole::NotMoved);
+    }
+
+    #[test]
+    fn a_file_that_has_both_names_loses_the_partial_one() {
+        let folder = scratch_dir();
+        let record = finishing(folder.path());
+        let partial = PathBuf::from(record.partial_path.clone().unwrap());
+        let final_path = folder.path().join("file.bin");
+        // The run was ended between the two halves of the move.
+        std::fs::hard_link(&partial, &final_path).unwrap();
+
+        assert_eq!(
+            whereabouts(&record),
+            Whole::InPlace {
+                path: final_path.clone(),
+                partial_remains: false
+            }
+        );
+        assert!(!partial.exists());
+        assert_eq!(std::fs::read(&final_path).unwrap(), bytes_at(0, 300_000));
+    }
+
+    #[test]
+    fn another_file_under_the_final_name_is_left_to_the_policy() {
+        let folder = scratch_dir();
+        let record = finishing(folder.path());
+        let partial = PathBuf::from(record.partial_path.clone().unwrap());
+        let final_path = folder.path().join("file.bin");
+        // The same size, and one byte that differs.
+        let mut other = bytes_at(0, 300_000);
+        other[299_999] ^= 0x01;
+        std::fs::write(&final_path, &other).unwrap();
+
+        assert_eq!(whereabouts(&record), Whole::NotMoved);
+        // Both are as they were.
+        assert_eq!(std::fs::read(&partial).unwrap(), bytes_at(0, 300_000));
+        assert_eq!(std::fs::read(&final_path).unwrap(), other);
+    }
+
+    #[test]
+    fn a_file_under_the_final_name_is_the_downloads_only_if_its_checks_had_passed() {
+        let folder = scratch_dir();
+        let mut record = finishing(folder.path());
+        let partial = PathBuf::from(record.partial_path.clone().unwrap());
+        let final_path = folder.path().join("file.bin");
+        std::fs::copy(&partial, &final_path).unwrap();
+        let digest = segment_manager::Sha256Digest::of_file(&partial).unwrap();
+
+        // The record does not say that the size was checked: no run of this download moved it.
+        record.integrity = IntegrityLevel::Pending;
+        assert_eq!(whereabouts(&record), Whole::NotMoved);
+        // A digest was to be compared, and the record does not say that it was.
+        record.integrity = IntegrityLevel::SizeVerified;
+        record.expected_sha256 = Some(digest);
+        assert_eq!(whereabouts(&record), Whole::NotMoved);
+        assert!(partial.exists());
+
+        // It was compared, and it was the one.
+        record.integrity = IntegrityLevel::HashVerified;
+        record.sha256 = Some(digest);
+        assert_eq!(
+            whereabouts(&record),
+            Whole::InPlace {
+                path: final_path,
+                partial_remains: false
+            }
+        );
+        assert!(!partial.exists());
+    }
+
+    #[test]
+    fn a_copy_that_a_move_left_unfinished_is_removed() {
+        let folder = scratch_dir();
+        let record = finishing(folder.path());
+        let partial = PathBuf::from(record.partial_path.clone().unwrap());
+        let final_path = folder.path().join("file.bin");
+        let copy = platform_services::staging_path(&partial, &final_path);
+        std::fs::write(&copy, b"half of the file").unwrap();
+
+        assert_eq!(whereabouts(&record), Whole::NotMoved);
+        assert!(!copy.exists());
+        assert!(partial.exists());
+        assert!(!final_path.exists());
     }
 
     #[test]

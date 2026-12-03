@@ -16,6 +16,7 @@
 mod common;
 mod pausing;
 mod records;
+mod recovering;
 mod resuming;
 #[path = "../engine/shared.rs"]
 mod shared;

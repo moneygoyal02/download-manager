@@ -219,6 +219,24 @@ pub mod testing {
         Arc::new(|sink| Box::new(segment_manager::testing::Faulty::around(sink).keeping_nothing()))
     }
 
+    /// A step of finishing a file that has just been done (docs/download-engine.md, section 18).
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Step {
+        /// Every byte is on the disk, the file is closed, and the record says that it holds the
+        /// whole file.
+        OnRecord,
+        /// The size, the cover and, if a digest was given, the digest have been checked, and
+        /// the record says so.
+        Checked,
+        /// The file has its final name.
+        Moved,
+        /// The file is marked as downloaded. The record does not say `completed` yet.
+        Marked,
+    }
+
+    /// Says at which step of finishing a download stays where it is.
+    pub type StaysAt = Arc<dyn Fn(Step) -> bool + Send + Sync>;
+
     #[derive(Clone, Default)]
     pub struct Hooks {
         /// Certificate authorities to trust besides the system's and the built-in list.
@@ -235,6 +253,22 @@ pub mod testing {
         pub narrate_decisions: bool,
         /// The hash of the finished file takes this much longer, as that of a large file does.
         pub hashing_takes: Option<Duration>,
+        /// Asked after each step of finishing a file. Where it says `true` the download stays
+        /// for ever, with that step done and the next not begun. A test then ends it as a
+        /// program is ended by force, with [`Download::abandon`](crate::Download::abandon), and
+        /// looks at what the next start makes of what is left.
+        pub stays_at: Option<StaysAt>,
+    }
+
+    impl Hooks {
+        /// Returns at once, unless a test wants the download to stay where it is.
+        pub(crate) async fn done(&self, step: Step) {
+            if let Some(stays) = &self.stays_at
+                && stays(step)
+            {
+                std::future::pending::<()>().await;
+            }
+        }
     }
 
     /// A clock that does not wait: it writes down every wait it was asked for and returns at once.

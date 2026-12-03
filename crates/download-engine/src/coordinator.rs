@@ -38,7 +38,9 @@ use tokio::task::JoinSet;
 use crate::board::Board;
 use crate::checkpoints::{Checkpoints, Recorder, parts_field};
 use crate::config::{EngineConfig, Environment};
-use crate::files::{Destination, checked_destination, claim_announced, discard, file_halt, move_into_place};
+use crate::files::{
+    Destination, checked_destination, claim_announced, discard, file_halt, move_into_place_announced,
+};
 use crate::naming::{NameSources, choose_file_name, hides_an_executable, sanitise};
 use crate::placement::Placement;
 use crate::pump::{BodyEnd, Pump};
@@ -48,7 +50,7 @@ use crate::ranged::{
 use crate::records::{
     Change, DownloadId, Durability, Field, NewRecord, Record, TEXT_LIMITS, fitting, shortened,
 };
-use crate::restore::{Found, compares, look, number_in};
+use crate::restore::{Found, Whole, compares, holds_the_whole_file, look, number_in, whereabouts};
 use crate::running::{Asked, Ending, Place};
 use crate::types::{
     Completed, DownloadRequest, Event, Failure, Finished, OneConnection, Outcome, Progress, Report, Resume,
@@ -258,6 +260,21 @@ struct File {
     in_place: bool,
     /// The file is in place, and the partial name could not be removed.
     partial_remains: bool,
+}
+
+/// What is left to do for a download that is taken up again with a record that holds the whole
+/// file (docs/download-engine.md, section 18). No server is asked for anything.
+enum Finishing {
+    /// The partial file holds the whole file: it is finished from its checks.
+    FromTheChecks,
+    /// The file is under its final name: the run before had moved it, after its checks. What is
+    /// left is the mark, and the record. `integrity` and `sha256` are what that run had put on
+    /// record of the checks.
+    InPlace {
+        path: PathBuf,
+        integrity: IntegrityLevel,
+        sha256: Option<Sha256Digest>,
+    },
 }
 
 /// What the first request of a generation led to.
@@ -527,6 +544,8 @@ pub(crate) struct Coordinator {
     resumption: Option<Resumption>,
     /// What a download that is taken up again goes on from, in place of a first answer.
     restored: Option<Restored>,
+    /// What is left to do for one that is taken up again with every byte of its file.
+    finishing: Option<Finishing>,
     /// The record is to be told when the first answer of this run has been accepted.
     awaiting_first_answer: bool,
     /// The media type of the file, as the first answer or the record gave it.
@@ -659,6 +678,7 @@ impl Coordinator {
             secrets: membership.secrets,
             resumption: membership.resumption,
             restored: None,
+            finishing: None,
             awaiting_first_answer: false,
             media_type,
             due: None,
@@ -698,22 +718,35 @@ impl Coordinator {
     /// and one that is taken up again looks at what it has on the disk.
     async fn begin(&mut self, net: &Arc<Net>) -> Result<(), Halt> {
         let Some(Resumption { record, how }) = self.resumption.take() else {
-            return self.begin_work(None).await;
+            return self.begin_work(None, false).await;
         };
         if how.by_itself {
             self.wait_until_due(&record).await?;
         }
-        self.begin_work(how.conflict).await?;
+        // A download that holds every byte of its file has nobody to connect to.
+        let finishing = holds_the_whole_file(&record) && record.bytes > 0;
+        self.begin_work(how.conflict, finishing).await?;
         self.restore(net, record, how).await
     }
 
     /// The record says that the download is at work, and that it has not stopped in order,
     /// before the download touches anything: whatever the record said of its partial file as a
     /// file that was closed in order is no longer true from here on. `conflict` is another
-    /// policy for a file of the same name than the record has, if one was given.
-    async fn begin_work(&mut self, conflict: Option<ipc_protocol::ConflictPolicy>) -> Result<(), Halt> {
+    /// policy for a file of the same name than the record has, if one was given. `finishing`
+    /// says that the record holds the whole file: the download is then at work on finishing it,
+    /// and on record as that.
+    async fn begin_work(
+        &mut self,
+        conflict: Option<ipc_protocol::ConflictPolicy>,
+        finishing: bool,
+    ) -> Result<(), Halt> {
+        let state = if finishing {
+            DownloadState::Verifying
+        } else {
+            DownloadState::Connecting
+        };
         let mut change = Change::new()
-            .with(Field::State(DownloadState::Connecting))
+            .with(Field::State(state))
             .with(Field::CleanStop {
                 clean: false,
                 fingerprint: None,
@@ -772,6 +805,24 @@ impl Coordinator {
     /// from the parts its file holds, or begins as a new one does: with a file that holds
     /// nothing, or with none.
     async fn restore(&mut self, net: &Arc<Net>, record: Record, how: Resume) -> Result<(), Halt> {
+        // A record that holds the whole file: its file was finished, or was being finished when
+        // the run before ended. If that run had moved it, it is under its final name.
+        let whole = holds_the_whole_file(&record);
+        if whole {
+            let found = {
+                let record = record.clone();
+                blocking(move || whereabouts(&record)).await?
+            };
+            if let Whole::InPlace {
+                path,
+                partial_remains,
+            } = found
+            {
+                self.take_as_placed(net, &record, path, partial_remains);
+                return Ok(());
+            }
+        }
+
         let ledger = ledger_on_record(&record, self.fence);
         let (found, stale) = {
             let record = record.clone();
@@ -854,16 +905,8 @@ impl Coordinator {
                     total: record.total,
                 };
                 self.cursor = record.bytes;
-                self.range_support = RangeSupport::Yes;
                 self.board.set_total(record.total);
                 self.board.set_bytes(record.bytes);
-                if let Some(recorder) = self.recorder.as_mut()
-                    && let Some(writer) = self.file.as_ref().and_then(|file| file.writer.clone())
-                {
-                    // The record says of the file what the file holds: the timer has nothing
-                    // to tell until something is written.
-                    recorder.follow(writer, record.total);
-                }
                 tracing::info!(held = record.bytes, total = ?record.total, identity = %record.identity, "download taken up");
                 self.board.emit(Event::Resumed {
                     file_name: record.file_name.clone(),
@@ -871,6 +914,27 @@ impl Coordinator {
                     held: record.bytes,
                     identity: record.identity,
                 });
+                if whole {
+                    // Nothing is missing, so nothing is asked of any server: the file is
+                    // finished from its checks. Whether its size was one a server had stated
+                    // is on record from the run that saw its last byte arrive; a file that is
+                    // whole without that was fetched in spans up to the size that was stated.
+                    self.integrity = match record.integrity {
+                        IntegrityLevel::Unverified => IntegrityLevel::Unverified,
+                        _ => IntegrityLevel::SizeVerified,
+                    };
+                    self.finishing = Some(Finishing::FromTheChecks);
+                    return Ok(());
+                }
+                // Bytes that are held with others still missing were fetched in spans.
+                self.range_support = RangeSupport::Yes;
+                if let Some(recorder) = self.recorder.as_mut()
+                    && let Some(writer) = self.file.as_ref().and_then(|file| file.writer.clone())
+                {
+                    // The record says of the file what the file holds: the timer has nothing
+                    // to tell until something is written.
+                    recorder.follow(writer, record.total);
+                }
                 // Compared at once where the file cannot be told by a strong tag, or its
                 // volume could not sync. Otherwise only if the tag on record turns out not to
                 // be the server's.
@@ -915,6 +979,53 @@ impl Coordinator {
             // starts over, as it does when its source has changed.
             Start::GiveUp(Some(reason)) => self.start_over(reason).await,
         }
+    }
+
+    /// The file of a download that is taken up again is under its final name already: the
+    /// run before had moved it and ended before its record said so
+    /// (docs/download-engine.md, section 18).
+    fn take_as_placed(&mut self, net: &Arc<Net>, record: &Record, path: PathBuf, partial_remains: bool) {
+        let base_name = record
+            .base_name
+            .clone()
+            .unwrap_or_else(|| record.file_name.clone());
+        let partial_path = record.partial_path.clone().map(PathBuf::from).unwrap_or_default();
+        self.file = Some(File {
+            number: number_in(&record.file_name, &base_name),
+            base_name,
+            name: record.file_name.clone(),
+            placement: Placement {
+                final_path: path.clone(),
+                partial_is_elsewhere: partial_path.parent() != Some(net.destination.as_path()),
+                partial_path,
+            },
+            writer: None,
+            closed: true,
+            in_place: true,
+            partial_remains,
+        });
+        self.source.total = record.total;
+        self.cursor = record.bytes;
+        self.board.set_total(record.total);
+        self.board.set_bytes(record.bytes);
+        tracing::info!(held = record.bytes, "download taken up with its file in place");
+        self.board.emit(Event::Resumed {
+            file_name: record.file_name.clone(),
+            total: record.total,
+            held: record.bytes,
+            identity: record.identity,
+        });
+        self.board
+            .note("the file has its final name already: the run before had moved it");
+        if partial_remains {
+            self.board
+                .note("the file is in place, but its partial name could not be removed");
+        }
+        self.finishing = Some(Finishing::InPlace {
+            path,
+            integrity: record.integrity,
+            sha256: record.sha256,
+        });
     }
 
     /// Checks what the download was given, before anything is sent anywhere.
@@ -1017,9 +1128,21 @@ impl Coordinator {
     /// up again goes on from what it holds instead, and its first request asks for what is
     /// missing.
     async fn attempt(&mut self, net: &Arc<Net>) -> Result<Completed, Stop> {
-        match self.restored.take() {
-            Some(restored) => self.ranged_again(net, restored).await?,
-            None => match self.open(net).await? {
+        match (self.finishing.take(), self.restored.take()) {
+            (
+                Some(Finishing::InPlace {
+                    path,
+                    integrity,
+                    sha256,
+                }),
+                _,
+            ) => {
+                return self.complete_in_place(path, integrity, sha256).await;
+            }
+            // Every byte is there: what follows is the end of any download.
+            (Some(Finishing::FromTheChecks), _) => {}
+            (None, Some(restored)) => self.ranged_again(net, restored).await?,
+            (None, None) => match self.open(net).await? {
                 Opened::Complete => {}
                 Opened::Ranged(first) => self.ranged(net, *first).await?,
             },
@@ -1137,7 +1260,10 @@ impl Coordinator {
         self.allocated = false;
         self.validators = Validators::default();
         self.restored = None;
+        self.finishing = None;
+        // The download asks anew: its record says so, whatever it said the download was doing.
         let mut change = Change::new()
+            .with(Field::State(DownloadState::Connecting))
             .with(Field::Generation(self.fence))
             .with(Field::Parts {
                 parts: Vec::new(),
@@ -2109,7 +2235,9 @@ impl Coordinator {
         pump.run(body, start, None, &mut handed_over).await
     }
 
-    /// Section 18: sync, verify, move into place, mark.
+    /// Section 18: sync, verify, move into place, mark. After each step the disk and the record
+    /// are such that a run which is ended there can be told from what it left, and the file be
+    /// finished by the next (the tables of section 18; `restore::whereabouts`).
     async fn finalise(&mut self, net: &Net) -> Result<Completed, Stop> {
         if self.stop.is_raised() {
             return Err(Stop::Halt(Halt::Stopped));
@@ -2141,13 +2269,20 @@ impl Coordinator {
                 format!("the file of {written} bytes is not covered exactly once: {covered:?}"),
             )));
         }
-        // The file is on the disk, so the record may say that all of it is there, and that it
-        // is being finished. A file that arrived as one stream is on record from here on, and
-        // one whose size no server stated has the size it turned out to have.
+        // What the end of the transfer showed of the size of the file.
+        let reached = match self.integrity {
+            IntegrityLevel::SizeVerified => IntegrityLevel::SizeVerified,
+            _ => IntegrityLevel::Unverified,
+        };
+        // The file is on the disk, so the record may say that all of it is there, that its size
+        // was checked, and that it is being finished. A file that arrived as one stream is on
+        // record from here on, and one whose size no server stated has the size it turned out
+        // to have.
         let mut whole_file = Change::new()
             .with(Field::State(DownloadState::Verifying))
             .with(Field::Total(Some(written)))
-            .with(parts_field(covered, Some(written)));
+            .with(parts_field(covered, Some(written)))
+            .with(Field::Integrity(reached));
         if !durable.synced {
             whole_file = whole_file.with(Field::VolumeSyncs(false));
         }
@@ -2168,13 +2303,15 @@ impl Coordinator {
         }
         let partial = file.placement.partial_path.clone();
         let (base_name, name, number) = (file.base_name.clone(), file.name.clone(), file.number);
+        #[cfg(feature = "testing")]
+        self.environment
+            .hooks
+            .done(crate::config::testing::Step::OnRecord)
+            .await;
 
         // 2. The digest, if the user gave one to compare with. Hashing reads the whole file and
         //    runs on a blocking thread, never in the path of the network.
-        let mut integrity = match self.integrity {
-            IntegrityLevel::SizeVerified => IntegrityLevel::SizeVerified,
-            _ => IntegrityLevel::Unverified,
-        };
+        let mut integrity = reached;
         let mut sha256 = None;
         if let Some(expected) = self.request.expected_sha256 {
             let path = partial.clone();
@@ -2201,15 +2338,56 @@ impl Coordinator {
             }
             integrity = IntegrityLevel::HashVerified;
             sha256 = Some(computed);
+            // On record before the file is given its name: a file under its final name is one
+            // whose record says that it was the file that was asked for.
+            self.record(
+                Change::new()
+                    .with(Field::Integrity(integrity))
+                    .with(Field::Sha256(sha256)),
+                Durability::Full,
+            )
+            .await?;
         }
+        #[cfg(feature = "testing")]
+        self.environment
+            .hooks
+            .done(crate::config::testing::Step::Checked)
+            .await;
 
         // 3. Into place. From here on the download is not interrupted: the file either has its
-        //    final name or it does not.
+        //    final name or it does not. The record names the file before the file has the name;
+        //    it does already, unless a file took the name meanwhile and another one is tried.
         let folder = net.destination.clone();
         let conflict = self.request.conflict;
-        let placed =
-            blocking(move || move_into_place(&partial, &folder, &base_name, &name, number, conflict))
-                .await??;
+        let pen = self.recorder.as_ref().map(Recorder::pen);
+        let placed = blocking(move || {
+            let mut on_record = name.clone();
+            let recorded_base = base_name.clone();
+            move_into_place_announced(
+                &partial,
+                &folder,
+                &base_name,
+                &name,
+                number,
+                conflict,
+                &mut |candidate| {
+                    let Some(pen) = &pen else {
+                        return Ok(());
+                    };
+                    if candidate == on_record {
+                        return Ok(());
+                    }
+                    let renamed = Change::new().with(Field::Names {
+                        name: candidate.to_owned(),
+                        base_name: recorded_base.clone(),
+                    });
+                    pen.write(&renamed, Durability::Full).map_err(Halt::Failed)?;
+                    candidate.clone_into(&mut on_record);
+                    Ok(())
+                },
+            )
+        })
+        .await??;
         if let Some(file) = self.file.as_mut() {
             file.in_place = true;
             file.partial_remains = placed.moved.source_remains;
@@ -2221,14 +2399,19 @@ impl Coordinator {
             self.board
                 .note("the file is in place, but its partial name could not be removed");
         }
+        #[cfg(feature = "testing")]
+        self.environment
+            .hooks
+            .done(crate::config::testing::Step::Moved)
+            .await;
 
         // 4. The mark that tells the operating system where the file came from.
-        let path = placed.path.clone();
-        let origin_mark = blocking(move || mark_as_downloaded(&path)).await?;
-        if let OriginMark::NotApplied { reason } = &origin_mark {
-            self.board
-                .note(format!("the file is not marked as downloaded: {reason}"));
-        }
+        let origin_mark = self.mark(placed.path.clone()).await?;
+        #[cfg(feature = "testing")]
+        self.environment
+            .hooks
+            .done(crate::config::testing::Step::Marked)
+            .await;
 
         Ok(Completed {
             path: placed.path,
@@ -2237,6 +2420,42 @@ impl Coordinator {
             sha256,
             origin_mark,
         })
+    }
+
+    /// Completes a download whose file the run before had moved into place: what is left of
+    /// section 18 is the mark, which is applied again, and the record. Neither waits for
+    /// anything, and the download is not interrupted between them.
+    async fn complete_in_place(
+        &self,
+        path: PathBuf,
+        integrity: IntegrityLevel,
+        sha256: Option<Sha256Digest>,
+    ) -> Result<Completed, Stop> {
+        self.board.enter(DownloadState::Verifying);
+        let origin_mark = self.mark(path.clone()).await?;
+        #[cfg(feature = "testing")]
+        self.environment
+            .hooks
+            .done(crate::config::testing::Step::Marked)
+            .await;
+        Ok(Completed {
+            path,
+            bytes: self.cursor,
+            integrity,
+            sha256,
+            origin_mark,
+        })
+    }
+
+    /// Marks the file as one that was downloaded, for the operating system to tell where it
+    /// came from. A file that cannot be marked is complete all the same, and the user is told.
+    async fn mark(&self, path: PathBuf) -> Result<OriginMark, Stop> {
+        let origin_mark = blocking(move || mark_as_downloaded(&path)).await?;
+        if let OriginMark::NotApplied { reason } = &origin_mark {
+            self.board
+                .note(format!("the file is not marked as downloaded: {reason}"));
+        }
+        Ok(origin_mark)
     }
 
     /// Closes what is open, decides what becomes of the partial file, puts the end on record,
@@ -2254,11 +2473,14 @@ impl Coordinator {
         // the disk and closed. Of one that could, the record keeps the length and the time.
         let mut clean = true;
         let mut fingerprint = None;
+        // The file was closed to be finished: every byte of it is on the disk and on record.
+        let mut whole_on_record = false;
 
         if let Some(mut file) = self.file.take() {
             // A download that was told to end while its file was being finished has closed it
             // already, with every byte on the disk and on record.
             let mut closed_in_order = file.closed;
+            whole_on_record = file.closed;
             if let Some(writer) = file.writer.take() {
                 // The engine's timer lets go of the file first: this is the last checkpoint, and
                 // whoever closes the file has to be the only one to hold its writer.
@@ -2290,9 +2512,10 @@ impl Coordinator {
             file_name = Some(file.name.clone());
             let partial = file.placement.partial_path;
             if file.in_place {
+                // The record names the partial file until it says that the download is
+                // complete: a run that ends between the two finds the file by it.
                 partial_path = file.partial_remains.then_some(partial);
                 placed_as = Some((file.name, file.base_name));
-                last_word = last_word.with(Field::PartialPath(None));
             } else if bytes > 0 {
                 if closed_in_order && self.recorder.is_some() {
                     // The file was put on the disk and closed: how long it is and when it was
@@ -2336,6 +2559,7 @@ impl Coordinator {
         if matches!(outcome, Outcome::Stopped | Outcome::Paused | Outcome::Requeued)
             && self.source.mode == Some(TransferMode::Sequential)
             && bytes > 0
+            && !whole_on_record
         {
             // Said when it happens, so that nobody waits for a file to go on from where it was.
             self.board.note(
@@ -2398,12 +2622,21 @@ impl Coordinator {
                         ))));
                     if let Some((name, base_name)) = placed_as {
                         // The name the file got in the end, which a file that took its name
-                        // meanwhile may have changed.
-                        change = change.with(Field::Names { name, base_name });
+                        // meanwhile may have changed. The partial name is gone.
+                        change = change
+                            .with(Field::Names { name, base_name })
+                            .with(Field::PartialPath(None));
                     }
                     change
                 }
-                Outcome::Failed(failure) => change.with(stopped_for(failure)).with(Field::Attention(None)),
+                Outcome::Failed(failure) => {
+                    let mut change = change.with(stopped_for(failure)).with(Field::Attention(None));
+                    if failure.code == ErrorCode::HashMismatch {
+                        // The file is whole and is not the one that was asked for.
+                        change = change.with(Field::Integrity(IntegrityLevel::Mismatch));
+                    }
+                    change
+                }
                 Outcome::NeedsAttention { kind, failure } => change
                     .with(stopped_for(failure))
                     .with(Field::Attention(Some(*kind))),

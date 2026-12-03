@@ -355,6 +355,17 @@ impl Change {
     }
 }
 
+/// What the start of an engine found of the run before it (docs/download-engine.md, section 9).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Recovered {
+    /// Downloads that were at work when the run before ended without warning. They are `queued`
+    /// now and marked as not stopped in order. An attempt that was not due yet stays not due.
+    pub interrupted: Vec<DownloadId>,
+    /// Downloads whose file was being finished. Their records are as they were: what becomes of
+    /// each is decided by what is on the disk, when it is taken up.
+    pub verifying: Vec<DownloadId>,
+}
+
 /// The place an engine keeps its records in.
 ///
 /// Every call blocks until it is done; the engine makes them on threads that may block. A call
@@ -390,6 +401,18 @@ pub trait Records: Send + Sync + 'static {
     ///
     /// If the record cannot be read.
     fn load(&self, id: DownloadId) -> Result<Option<Record>, RecordError>;
+
+    /// What the start of an engine does with the records of the run before it. Every download
+    /// that is on record as at work (`connecting`, `downloading`, `waiting_retry`) becomes
+    /// `queued` and is marked as not stopped in order, so that the length and the time of its
+    /// partial file no longer count; when its next attempt is due stays as it is. Those that are
+    /// `verifying` are named and left as they are. One transaction, on the disk before this
+    /// returns. A second call finds nothing more to change.
+    ///
+    /// # Errors
+    ///
+    /// If the records cannot be written. None of them is changed then.
+    fn recover(&self) -> Result<Recovered, RecordError>;
 }
 
 /// Records in memory, for tests. The module exists only when the crate is built with its
@@ -399,7 +422,9 @@ pub mod memory {
     use std::collections::BTreeMap;
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-    use super::{Change, DownloadId, Durability, NewRecord, Record, RecordError, Records};
+    use ipc_protocol::DownloadState;
+
+    use super::{Change, DownloadId, Durability, NewRecord, Record, RecordError, Records, Recovered};
 
     /// One write to the records, as [`MemoryRecords::writes`] tells it.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -415,6 +440,8 @@ pub mod memory {
         /// The checkpoints of several downloads in one transaction, and for each whether it was
         /// applied.
         Checkpoint(Vec<(DownloadId, Change, bool)>),
+        /// The start of an engine sorted what the run before had left.
+        Recovered(Recovered),
     }
 
     /// What one write with ordinary durability changed: one transaction, which a power cut takes
@@ -436,6 +463,8 @@ pub mod memory {
         watchers: Vec<Watcher>,
         /// Every write fails with this text.
         broken: Option<String>,
+        /// A write during which the records broke reports the failure too.
+        broken_in_the_act: bool,
     }
 
     /// Records in memory that behave as the database does: ids that count up, a change that is
@@ -499,14 +528,29 @@ pub mod memory {
             self.inner().watchers.push(Arc::new(watcher));
         }
 
-        /// From now on every write fails, with `reason` as its text. Reading still works.
+        /// From now on every write fails, with `reason` as its text. Reading still works. A
+        /// write that a watcher is being told of at this moment was made, and says so.
         pub fn break_with(&self, reason: &str) {
             self.inner().broken = Some(reason.to_owned());
         }
 
+        /// As [`MemoryRecords::break_with`], and the write that a watcher is being told of at
+        /// this moment reports the failure too, although it was applied: as a database does
+        /// that has put a transaction on the disk when its program is ended before it could say
+        /// so. A test ends a program at a certain write that way. The write is on record,
+        /// nothing after it is, and whoever made it does not go on as one who was told that it
+        /// is.
+        pub fn break_in_the_act(&self, reason: &str) {
+            let mut inner = self.inner();
+            inner.broken = Some(reason.to_owned());
+            inner.broken_in_the_act = true;
+        }
+
         /// Writes work again.
         pub fn mend(&self) {
-            self.inner().broken = None;
+            let mut inner = self.inner();
+            inner.broken = None;
+            inner.broken_in_the_act = false;
         }
 
         /// How many writes were made with ordinary durability since the last one with full
@@ -534,12 +578,24 @@ pub mod memory {
             inner.since.clear();
         }
 
-        fn tell(&self, ids: &[DownloadId]) {
+        /// Tells the watchers of a write that was made.
+        ///
+        /// # Errors
+        ///
+        /// If the records were broken in the act ([`MemoryRecords::break_in_the_act`]): the
+        /// write is applied, and whoever made it is told that it failed.
+        fn tell(&self, ids: &[DownloadId]) -> Result<(), RecordError> {
             let watchers: Vec<Watcher> = self.inner().watchers.clone();
             for watcher in watchers {
                 for id in ids {
                     watcher(*id);
                 }
+            }
+            let inner = self.inner();
+            if inner.broken_in_the_act {
+                Self::refuse_if_broken(&inner)
+            } else {
+                Ok(())
             }
         }
 
@@ -565,7 +621,7 @@ pub mod memory {
                 inner.writes.push(Write::Added(id));
                 id
             };
-            self.tell(&[id]);
+            self.tell(&[id])?;
             Ok(id)
         }
 
@@ -600,7 +656,7 @@ pub mod memory {
                 });
                 applied
             };
-            self.tell(&[id]);
+            self.tell(&[id])?;
             Ok(applied)
         }
 
@@ -629,12 +685,47 @@ pub mod memory {
                 inner.writes.push(Write::Checkpoint(outcome));
                 applied
             };
-            self.tell(&told);
+            self.tell(&told)?;
             Ok(applied)
         }
 
         fn load(&self, id: DownloadId) -> Result<Option<Record>, RecordError> {
             Ok(self.inner().records.get(&id.get()).cloned())
+        }
+
+        fn recover(&self) -> Result<Recovered, RecordError> {
+            let recovered = {
+                let mut inner = self.inner();
+                Self::refuse_if_broken(&inner)?;
+                let mut recovered = Recovered::default();
+                for record in inner.records.values_mut() {
+                    match record.state {
+                        DownloadState::Connecting
+                        | DownloadState::Downloading
+                        | DownloadState::WaitingRetry => {
+                            record.state = DownloadState::Queued;
+                            record.clean_stop = false;
+                            record.fingerprint = None;
+                            recovered.interrupted.push(record.id);
+                        }
+                        DownloadState::Verifying => recovered.verifying.push(record.id),
+                        DownloadState::Queued
+                        | DownloadState::NeedsAttention
+                        | DownloadState::Paused
+                        | DownloadState::Stopped
+                        | DownloadState::Processing
+                        | DownloadState::Completed
+                        | DownloadState::Failed => {}
+                    }
+                }
+                // Full durability: everything written so far is on the disk with it.
+                inner.on_disk = inner.records.clone();
+                inner.since.clear();
+                inner.writes.push(Write::Recovered(recovered.clone()));
+                recovered
+            };
+            self.tell(&recovered.interrupted)?;
+            Ok(recovered)
         }
     }
 }
@@ -865,6 +956,150 @@ mod tests {
             ])
             .unwrap();
         assert_eq!(*seen.lock().unwrap(), [(1, 0), (2, 0), (1, 4), (1, 6), (2, 8)]);
+    }
+
+    #[test]
+    fn a_write_during_which_the_records_break_is_applied_and_reports_the_failure() {
+        use std::sync::Arc;
+
+        let records = Arc::new(MemoryRecords::new());
+        let id = records.add(&asked()).unwrap();
+        // The program is ended the moment the record says that the file is being finished.
+        records.watch({
+            let records = Arc::downgrade(&records);
+            move |id| {
+                let records = records.upgrade().expect("the records are there");
+                if records.get(id).state == DownloadState::Verifying {
+                    records.break_in_the_act("the program was ended");
+                }
+            }
+        });
+
+        let downloading = Change::new().with(Field::State(DownloadState::Downloading));
+        assert!(records.update(id, &downloading, Durability::Full).unwrap());
+        let verifying = Change::new().with(Field::State(DownloadState::Verifying));
+        let told = records.update(id, &verifying, Durability::Full).unwrap_err();
+        assert_eq!(told.to_string(), "the program was ended");
+        // The write is on record, and nothing after it is.
+        assert_eq!(records.get(id).state, DownloadState::Verifying);
+        let completed = Change::new().with(Field::State(DownloadState::Completed));
+        assert!(records.update(id, &completed, Durability::Full).is_err());
+        assert_eq!(records.get(id).state, DownloadState::Verifying);
+        // It was written with full durability: a power cut takes none of it.
+        records.cut_power(usize::MAX);
+        assert_eq!(records.get(id).state, DownloadState::Verifying);
+        // Mended, the records take writes again and say so.
+        records.mend();
+        assert!(records.update(id, &completed, Durability::Full).unwrap());
+
+        // Records that a watcher breaks in the ordinary way fail from the next write on: the
+        // one it was told of was made, and says so.
+        let records = Arc::new(MemoryRecords::new());
+        let id = records.add(&asked()).unwrap();
+        records.watch({
+            let records = Arc::downgrade(&records);
+            move |id| {
+                let records = records.upgrade().expect("the records are there");
+                if records.get(id).state == DownloadState::Verifying {
+                    records.break_with("the disk of the records is full");
+                }
+            }
+        });
+        assert!(records.update(id, &verifying, Durability::Full).unwrap());
+        assert!(records.update(id, &completed, Durability::Full).is_err());
+        assert_eq!(records.get(id).state, DownloadState::Verifying);
+    }
+
+    #[test]
+    fn the_start_of_an_engine_sorts_what_the_run_before_left() {
+        let records = MemoryRecords::new();
+        // One download in every state, each with a wait that is not over and a file that was
+        // closed in order.
+        let mut by_state = Vec::new();
+        for state in DownloadState::ALL {
+            let id = records.add(&asked()).unwrap();
+            let change = Change::new()
+                .with(Field::State(*state))
+                .with(Field::Retry {
+                    failures: 2,
+                    next_at: Some(1_796_300_000),
+                })
+                .with(Field::CleanStop {
+                    clean: true,
+                    fingerprint: Some("123:456".to_owned()),
+                });
+            assert!(records.update(id, &change, Durability::Full).unwrap());
+            by_state.push((*state, id));
+        }
+        let id_of = |wanted: DownloadState| {
+            by_state
+                .iter()
+                .find(|(state, _)| *state == wanted)
+                .map(|(_, id)| *id)
+                .unwrap()
+        };
+        // A checkpoint that is not on the disk for sure when the engine starts.
+        records
+            .checkpoint(&[(id_of(DownloadState::Paused), parts(&[held(0, 999, 400)]))])
+            .unwrap();
+        assert_eq!(records.at_risk(), 1);
+
+        let recovered = records.recover().unwrap();
+        assert_eq!(
+            recovered,
+            Recovered {
+                interrupted: vec![
+                    id_of(DownloadState::Connecting),
+                    id_of(DownloadState::Downloading),
+                    id_of(DownloadState::WaitingRetry),
+                ],
+                verifying: vec![id_of(DownloadState::Verifying)],
+            }
+        );
+        assert_eq!(records.writes().last(), Some(&Write::Recovered(recovered)));
+        // On the disk before the call returned, with everything that was written before it.
+        assert_eq!(records.at_risk(), 0);
+
+        for (state, id) in &by_state {
+            let record = records.get(*id);
+            match state {
+                DownloadState::Connecting | DownloadState::Downloading | DownloadState::WaitingRetry => {
+                    assert_eq!(record.state, DownloadState::Queued, "{state}");
+                    // It did not stop in order, so what was noted of its partial file at a stop
+                    // in order no longer counts. An attempt that was not due yet stays not due.
+                    assert!(!record.clean_stop, "{state}");
+                    assert_eq!(record.fingerprint, None, "{state}");
+                    assert_eq!(
+                        (record.failures, record.next_retry_at),
+                        (2, Some(1_796_300_000)),
+                        "{state}"
+                    );
+                }
+                _ => {
+                    assert_eq!(record.state, *state, "{state}");
+                    assert!(record.clean_stop, "{state}");
+                    assert_eq!(record.fingerprint.as_deref(), Some("123:456"), "{state}");
+                }
+            }
+        }
+
+        // A second start finds nothing more to sort, and the download that was being finished is
+        // named until its engine has dealt with it.
+        let again = records.recover().unwrap();
+        assert_eq!(again.interrupted, Vec::new());
+        assert_eq!(again.verifying, vec![id_of(DownloadState::Verifying)]);
+
+        // Records that cannot be written are not sorted, and none is changed.
+        let connecting = Change::new().with(Field::State(DownloadState::Connecting));
+        records
+            .update(id_of(DownloadState::Paused), &connecting, Durability::Full)
+            .unwrap();
+        records.break_with("the disk of the records is full");
+        assert!(records.recover().is_err());
+        assert_eq!(
+            records.get(id_of(DownloadState::Paused)).state,
+            DownloadState::Connecting
+        );
     }
 
     #[test]

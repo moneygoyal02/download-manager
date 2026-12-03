@@ -411,7 +411,7 @@ async fn while_a_download_runs_its_record_follows_what_is_on_the_disk() {
         Write::Checkpoint(batch) => batch
             .iter()
             .all(|(_, change, _)| change.required_generation() == Some(0)),
-        Write::Added(_) => true,
+        Write::Added(_) | Write::Recovered(_) => true,
     });
     assert!(of_the_timer_only, "{:#?}", records.writes());
 

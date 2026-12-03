@@ -52,14 +52,14 @@ pub use network_manager::{
 };
 pub use placement::PARTIAL_EXTENSION;
 pub use platform_services::OriginMark;
-pub use records::{DownloadId, Records};
+pub use records::{DownloadId, Records, Recovered};
 pub use resource_manager::{Mode, ModeSettings, Tuning, UnknownMode};
 pub use retry::Backoff;
 use segment_manager::BufferPool;
 pub use segment_manager::{PoolStatistics, Sha256Digest, SpanLimits, StoredPart};
 pub use types::{
-    Activity, Completed, DownloadRequest, Event, Failure, Finished, OneConnection, Outcome, Progress, Report,
-    Resume, ResumeError, TransferMode,
+    Activity, Completed, DownloadRequest, Event, Failure, Finished, OneConnection, Outcome, Progress,
+    RecoverError, Report, Resume, ResumeError, TransferMode,
 };
 
 use checkpoints::Checkpoints;
@@ -166,6 +166,32 @@ impl Engine {
         self.running.end_all().await;
     }
 
+    /// What the start of an engine does with the records of the run before it
+    /// (docs/download-engine.md, section 9): to be called once, before anything is started or
+    /// taken up.
+    ///
+    /// A download that is on record as at work was at work when that run ended without warning.
+    /// It is queued again and marked as not stopped in order, so that its partial file is not
+    /// taken for one that was closed in order; a wait before its next attempt that is not over
+    /// stays on record. A download whose file was being finished is named and left as it is:
+    /// when it is taken up, what is on the disk decides whether the file is finished from its
+    /// checks or is in place already. Nothing else is touched, and no partial file is.
+    ///
+    /// # Errors
+    ///
+    /// If the engine keeps no records, if a download of it is at work, or if the records cannot
+    /// be written; nothing is changed then.
+    pub async fn recover(&self) -> Result<Recovered, RecoverError> {
+        let Some(checkpoints) = &self.checkpoints else {
+            return Err(RecoverError::NoRecords);
+        };
+        let at_work = self.running.count();
+        if at_work > 0 {
+            return Err(RecoverError::AtWork(at_work));
+        }
+        checkpoints.recover().await.map_err(RecoverError::Records)
+    }
+
     /// Starts a download. It runs as a task of the tokio runtime this is called in, so it goes on
     /// whatever the caller does next.
     ///
@@ -223,6 +249,11 @@ impl Engine {
     /// that are missing; with a strong entity tag it is conditional on it, and without one the
     /// last bytes that are held are fetched again and compared before anything is added. A file
     /// that is the same goes on from where it was. One that has changed starts over.
+    ///
+    /// A download whose record holds the whole file asks no server for anything: its file is
+    /// finished from its checks. If the run before had given the file its final name already
+    /// and ended before its record said so, the file is found there, and what was left to do
+    /// is done (docs/download-engine.md, section 18).
     ///
     /// Credentials that were written into the address are not on record. A download continues
     /// with them in the engine that started it; in another one, a server that asks for them
@@ -379,6 +410,22 @@ impl Download {
     pub fn pause(&self) {
         self.asked.say(Ending::Pause);
         self.stop.send_replace(true);
+    }
+
+    /// Ends the download as a program that is ended by force ends it: at once and wherever it
+    /// is, with nothing closed in order and nothing more put on record. For tests of what the
+    /// next start makes of what is left.
+    ///
+    /// What the download had handed to the writer of its file is still written, as bytes are
+    /// that the system has taken from a program before it is ended; the file is closed a moment
+    /// after this returns.
+    #[cfg(feature = "testing")]
+    pub async fn abandon(self) {
+        let Self { task, stop, .. } = self;
+        task.abort();
+        // The task has ended when this returns, and everything it held is let go of.
+        let _ = task.await;
+        drop(stop);
     }
 
     /// Waits for the download to end and returns its outcome and the facts about it.

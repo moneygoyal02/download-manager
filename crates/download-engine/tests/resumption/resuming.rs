@@ -21,7 +21,7 @@ use download_engine::{
 use segment_manager::testing::Faulty;
 use test_support::{Content, FileResource, Limits, Options, Ranges, Reply, Request, TestServer};
 
-use crate::common::{KIB, Lab, Run, SPAN, assert_file_is, assert_record_agrees, eventually};
+use crate::common::{KIB, Lab, Run, SPAN, assert_file_is, eventually, resumed};
 
 /// How many bytes before the end of a part are fetched again and compared, at the most.
 const OVERLAP: u64 = 64 * KIB;
@@ -112,29 +112,6 @@ async fn paused_at(engine: &Engine, request: DownloadRequest, at: u64) -> (Downl
     let (id, finished) = run_until(engine, request, at, Download::pause).await;
     assert_eq!(finished.outcome, Outcome::Paused);
     (id, finished)
-}
-
-/// Takes a download up again and runs it to its end.
-async fn resumed(lab: &Lab, engine: &Engine, id: DownloadId, how: Resume) -> Run {
-    let mut download = engine
-        .resume(id, how)
-        .await
-        .expect("the download can be taken up");
-    assert_eq!(download.id(), Some(id));
-    let mut events = Vec::new();
-    while let Some(event) = download.next_event().await {
-        events.push(event);
-    }
-    let Finished { outcome, report } = download.finished().await;
-    let record = lab.records.as_ref().unwrap().get(id);
-    assert_record_agrees(&record, &outcome, &report);
-    lab.witness.as_ref().unwrap().assert_no_record_was_ahead();
-    Run {
-        outcome,
-        report,
-        events,
-        record: Some(record),
-    }
 }
 
 /// The ranges of the file a record holds: first byte and the byte after the last.

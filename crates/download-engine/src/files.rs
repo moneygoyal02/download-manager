@@ -212,6 +212,7 @@ pub(crate) struct Placed {
 ///
 /// `fs_exists`, waiting for the user's decision, or why the move failed. The partial file is still
 /// there in every such case.
+#[cfg(test)]
 pub(crate) fn move_into_place(
     partial: &Path,
     folder: &Path,
@@ -220,10 +221,40 @@ pub(crate) fn move_into_place(
     number: u32,
     conflict: ConflictPolicy,
 ) -> Result<Placed, Halt> {
+    move_into_place_announced(
+        partial,
+        folder,
+        base_name,
+        name,
+        number,
+        conflict,
+        &mut |_| Ok(()),
+    )
+}
+
+/// As [`move_into_place`], and `announce` is told each name before the file is given it: the
+/// one the download has, and every numbered one that is tried after it. A download that keeps a
+/// record writes the name down there, so that a run that is ended in the middle of the move leaves
+/// a record that says where the file is, if it is not under its partial name any more
+/// (docs/download-engine.md, section 18).
+///
+/// # Errors
+///
+/// As [`move_into_place`], and what `announce` returns; the file is not given that name then.
+pub(crate) fn move_into_place_announced(
+    partial: &Path,
+    folder: &Path,
+    base_name: &str,
+    name: &str,
+    number: u32,
+    conflict: ConflictPolicy,
+    announce: &mut dyn FnMut(&str) -> Result<(), Halt>,
+) -> Result<Placed, Halt> {
     let mut name = name.to_owned();
     let mut number = number;
     loop {
         let target = folder.join(&name);
+        announce(&name)?;
         let outcome = if conflict == ConflictPolicy::Overwrite {
             move_replacing(partial, &target)
         } else {
@@ -524,6 +555,77 @@ mod tests {
         )
         .unwrap();
         assert_eq!(placed.path, scratch.path().join("file (4).bin"));
+    }
+
+    #[test]
+    fn each_name_is_announced_before_the_file_is_given_it() {
+        let scratch = scratch_dir();
+        let folder = scratch.path();
+        let partial = folder.join("file.bin.0a1b2c3d.dlmpart");
+        std::fs::write(&partial, b"downloaded").unwrap();
+        std::fs::write(folder.join("file.bin"), b"taken meanwhile").unwrap();
+
+        // What was in the folder at the moment each name was announced.
+        let mut announced = Vec::new();
+        let placed = move_into_place_announced(
+            &partial,
+            folder,
+            "file.bin",
+            "file.bin",
+            0,
+            ConflictPolicy::Rename,
+            &mut |name| {
+                announced.push((name.to_owned(), folder.join("file (1).bin").exists()));
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(placed.path, folder.join("file (1).bin"));
+        // The name it had, which was taken; then the next one, before anything had that name.
+        assert_eq!(
+            announced,
+            [("file.bin".to_owned(), false), ("file (1).bin".to_owned(), false)]
+        );
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_announced_is_not_taken() {
+        let scratch = scratch_dir();
+        let folder = scratch.path();
+        let partial = folder.join("file.bin.0a1b2c3d.dlmpart");
+        std::fs::write(&partial, b"downloaded").unwrap();
+        std::fs::write(folder.join("file.bin"), b"taken meanwhile").unwrap();
+
+        // The first name can be announced, the second cannot: the record could not be written.
+        let outcome = move_into_place_announced(
+            &partial,
+            folder,
+            "file.bin",
+            "file.bin",
+            0,
+            ConflictPolicy::Rename,
+            &mut |name| {
+                if name == "file.bin" {
+                    Ok(())
+                } else {
+                    Err(Halt::Failed(Failure::new(
+                        ErrorCode::Internal,
+                        "the record cannot be written",
+                    )))
+                }
+            },
+        );
+        assert!(
+            matches!(&outcome, Err(Halt::Failed(failure)) if failure.code == ErrorCode::Internal),
+            "{outcome:?}"
+        );
+        // Nothing was moved, and nothing has the name that was not announced.
+        assert_eq!(names_in(folder), ["file.bin", "file.bin.0a1b2c3d.dlmpart"]);
+        assert_eq!(std::fs::read(&partial).unwrap(), b"downloaded");
+        assert_eq!(
+            std::fs::read(folder.join("file.bin")).unwrap(),
+            b"taken meanwhile"
+        );
     }
 
     #[test]

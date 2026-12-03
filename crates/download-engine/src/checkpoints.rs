@@ -20,7 +20,9 @@ use tokio::sync::{Notify, OwnedMutexGuard};
 use tokio::task::JoinSet;
 
 use crate::coordinator::blocking;
-use crate::records::{Change, DownloadId, Durability, Field, NewRecord, Record, RecordError, Records};
+use crate::records::{
+    Change, DownloadId, Durability, Field, NewRecord, Record, RecordError, Records, Recovered,
+};
 use crate::types::Failure;
 
 /// A timer that is always due would leave no turn for anything else.
@@ -103,6 +105,15 @@ impl Checkpoints {
         let records = Arc::clone(&self.records);
         match blocking(move || records.load(id)).await {
             Ok(loaded) => loaded,
+            Err(failure) => Err(RecordError(failure.detail)),
+        }
+    }
+
+    /// Sorts what the run before left on record.
+    pub(crate) async fn recover(&self) -> Result<Recovered, RecordError> {
+        let records = Arc::clone(&self.records);
+        match blocking(move || records.recover()).await {
+            Ok(recovered) => recovered,
             Err(failure) => Err(RecordError(failure.detail)),
         }
     }

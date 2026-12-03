@@ -255,6 +255,54 @@ pub fn fingerprint(path: &Path) -> io::Result<String> {
     Ok(format!("{}:{modified}", metadata.len()))
 }
 
+/// How many bytes of each file [`same_content`] holds at a time.
+const COMPARED_AT_ONCE: usize = 64 * 1024;
+
+/// Whether the plain files under two names hold the same bytes. Both are read once, side by side,
+/// with one buffer of 64 KiB for each. Nothing is read through a name that is not a plain file: with
+/// a link or a folder under either name the answer is no.
+///
+/// A download whose run was ended while its file was given its final name uses it to tell its own
+/// file under that name from somebody else's (docs/download-engine.md, section 18).
+///
+/// # Errors
+///
+/// What the operating system reports; `NotFound` if nothing has one of the names.
+pub fn same_content(one: &Path, other: &Path) -> io::Result<bool> {
+    use std::io::Read;
+
+    /// Fills `buffer` as far as the file reaches, and says how far that was.
+    fn fill(file: &mut File, buffer: &mut [u8]) -> io::Result<usize> {
+        let mut filled = 0;
+        while filled < buffer.len() {
+            match file.read(&mut buffer[filled..]) {
+                Ok(0) => break,
+                Ok(count) => filled += count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(filled)
+    }
+
+    let (first, second) = (std::fs::symlink_metadata(one)?, std::fs::symlink_metadata(other)?);
+    if !first.is_file() || !second.is_file() || first.len() != second.len() {
+        return Ok(false);
+    }
+    let (mut first, mut second) = (File::open(one)?, File::open(other)?);
+    let mut left = vec![0_u8; COMPARED_AT_ONCE];
+    let mut right = vec![0_u8; COMPARED_AT_ONCE];
+    loop {
+        let count = fill(&mut first, &mut left)?;
+        if fill(&mut second, &mut right)? != count || left[..count] != right[..count] {
+            return Ok(false);
+        }
+        if count == 0 {
+            return Ok(true);
+        }
+    }
+}
+
 /// Puts the names in `folder` on the disk: after a file was created in it, renamed or removed.
 ///
 /// On Linux and macOS a file's data can be on the disk while its name is not, and the name is
@@ -505,6 +553,52 @@ mod tests {
         );
         // On every system the call for a folder's names can be made after a file was created.
         sync_folder(folder.path()).unwrap();
+    }
+
+    #[test]
+    fn two_files_are_the_same_only_if_every_byte_is() {
+        let folder = test_support::scratch_dir();
+        let path = |name: &str| folder.path().join(name);
+        // Longer than three buffers, and not a whole number of them.
+        let content: Vec<u8> = (0..3 * COMPARED_AT_ONCE + 1_234)
+            .map(|index| (index * 31 % 251) as u8)
+            .collect();
+        std::fs::write(path("one"), &content).unwrap();
+        std::fs::write(path("copy"), &content).unwrap();
+        assert!(same_content(&path("one"), &path("copy")).unwrap());
+        // A second name of the same file is the same file.
+        std::fs::hard_link(path("one"), path("link")).unwrap();
+        assert!(same_content(&path("one"), &path("link")).unwrap());
+
+        // One byte differs: the first, one in the middle of the second buffer, the last.
+        for position in [0, COMPARED_AT_ONCE + 77, content.len() - 1] {
+            let mut other = content.clone();
+            other[position] ^= 0x01;
+            std::fs::write(path("other"), &other).unwrap();
+            assert!(
+                !same_content(&path("one"), &path("other")).unwrap(),
+                "byte {position}"
+            );
+        }
+        // The same beginning and another length.
+        std::fs::write(path("shorter"), &content[..content.len() - 1]).unwrap();
+        assert!(!same_content(&path("one"), &path("shorter")).unwrap());
+        assert!(!same_content(&path("shorter"), &path("one")).unwrap());
+
+        // Two files that hold nothing hold the same.
+        std::fs::write(path("empty"), b"").unwrap();
+        std::fs::write(path("nothing"), b"").unwrap();
+        assert!(same_content(&path("empty"), &path("nothing")).unwrap());
+        assert!(!same_content(&path("empty"), &path("one")).unwrap());
+
+        // A folder is no file, and a name nothing has is an error.
+        std::fs::create_dir(path("folder")).unwrap();
+        assert!(!same_content(&path("one"), &path("folder")).unwrap());
+        assert!(!same_content(&path("folder"), &path("folder")).unwrap());
+        assert_eq!(
+            same_content(&path("one"), &path("gone")).unwrap_err().kind(),
+            io::ErrorKind::NotFound
+        );
     }
 
     #[cfg(windows)]

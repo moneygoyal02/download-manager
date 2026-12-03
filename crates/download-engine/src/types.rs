@@ -82,6 +82,17 @@ pub enum ResumeError {
     Records(crate::records::RecordError),
 }
 
+/// Why what the run before left could not be sorted.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RecoverError {
+    #[error("this engine keeps no records, so there is nothing of a run before it")]
+    NoRecords,
+    #[error("{0} downloads are at work: what a run left is sorted before anything is started")]
+    AtWork(usize),
+    #[error("the records could not be sorted: {0}")]
+    Records(crate::records::RecordError),
+}
+
 /// Why a download stopped, in the terms of docs/download-engine.md, section 15.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{code}: {detail}")]
