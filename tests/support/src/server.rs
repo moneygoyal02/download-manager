@@ -244,6 +244,13 @@ impl Reply {
         Self::empty(status).with_header("Location", location)
     }
 
+    /// A web page that says `words`. An address that has expired is sometimes answered with one,
+    /// under a status that says all is well, in place of a refusal.
+    pub fn web_page(status: u16, words: &str) -> Self {
+        let page = format!("<!doctype html>\n<html><body><p>{words}</p></body></html>\n");
+        Self::bytes(status, page.into_bytes()).with_header("Content-Type", "text/html; charset=utf-8")
+    }
+
     /// Appends a header line.
     #[must_use]
     pub fn with_header(mut self, name: &str, value: &str) -> Self {
@@ -387,6 +394,47 @@ impl FileResource {
         }
     }
 
+    /// The same file from a server that knows it by a weak entity tag and its date: enough to
+    /// see that a file has changed, not enough to ask for a part of it on condition.
+    #[must_use]
+    pub fn with_weak_tag(mut self) -> Self {
+        self.etag = Some(format!(
+            "W/\"{:x}-{:x}\"",
+            self.content.seed(),
+            self.content.len()
+        ));
+        self
+    }
+
+    /// The same file from a server that sends its modification date and no entity tag.
+    #[must_use]
+    pub fn with_date_only(mut self) -> Self {
+        self.etag = None;
+        self
+    }
+
+    /// The same file from a server that says nothing by which it could be recognised later.
+    #[must_use]
+    pub fn without_validators(mut self) -> Self {
+        self.etag = None;
+        self.last_modified = None;
+        self
+    }
+
+    /// Whether `condition`, the value of an `If-Range` header, names the file as it is now. A
+    /// strong entity tag does if it is this file's, and so does this file's date, letter for
+    /// letter. A weak tag never does (RFC 9110, section 13.1.5): a client that sends one is
+    /// answered with the whole file.
+    fn is_still(&self, condition: &str) -> bool {
+        if condition.starts_with("W/") {
+            false
+        } else if condition.starts_with('"') {
+            self.etag.as_deref() == Some(condition)
+        } else {
+            self.last_modified.as_deref() == Some(condition)
+        }
+    }
+
     /// The headers that describe the file whichever part of it is sent.
     fn describe(&self, mut reply: Reply) -> Reply {
         if let Some(etag) = &self.etag {
@@ -456,7 +504,7 @@ impl FileResource {
         }
         // `If-Range` asks for the part only if the file is still the one the client knows.
         if let Some(condition) = request.header("if-range")
-            && self.etag.as_deref() != Some(condition)
+            && !self.is_still(condition)
         {
             return self.whole();
         }
@@ -631,6 +679,48 @@ impl Served {
     pub fn content(&self) -> Option<Range<u64>> {
         let offset = self.content_offset?;
         ((200..300).contains(&self.status) && self.sent > 0).then(|| offset..offset + self.sent)
+    }
+}
+
+/// What a server has seen so far, in numbers: for a caller in another process, which cannot ask
+/// the server itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Account {
+    pub requests: usize,
+    /// Connections that were accepted.
+    pub connections: u64,
+    /// The most that were open at the same moment.
+    pub peak_connections: usize,
+    pub turned_away: u64,
+    pub failed_handshakes: u64,
+    /// Requests that were not a GET or a HEAD without a body.
+    pub violations: usize,
+    /// Bytes of the file that were handed to a socket with a success status, counted as often
+    /// as they were sent. A client that went away in the middle of an answer received fewer.
+    pub bytes_served: u64,
+    /// Whether those bytes lie over the file exactly once.
+    pub served_exactly_once: bool,
+    pub bytes_missing: u64,
+    /// Bytes of the file that were sent more than once, counted once.
+    pub bytes_repeated: u64,
+}
+
+impl Account {
+    /// The account as one line of JSON.
+    pub fn to_json(&self) -> String {
+        format!(
+            "{{\"requests\":{},\"connections\":{},\"peak_connections\":{},\"turned_away\":{},\"failed_handshakes\":{},\"violations\":{},\"bytes_served\":{},\"served_exactly_once\":{},\"bytes_missing\":{},\"bytes_repeated\":{}}}",
+            self.requests,
+            self.connections,
+            self.peak_connections,
+            self.turned_away,
+            self.failed_handshakes,
+            self.violations,
+            self.bytes_served,
+            self.served_exactly_once,
+            self.bytes_missing,
+            self.bytes_repeated,
+        )
     }
 }
 
@@ -990,6 +1080,30 @@ impl TestServer {
     /// How many TLS handshakes failed, which is what a client that rejects the certificate causes.
     pub fn failed_handshakes(&self) -> u64 {
         self.record().failed_handshakes
+    }
+
+    /// Everything the server has seen so far, in numbers, for a file of `length` bytes. Taking
+    /// the account reads the list of violations, as [`TestServer::violations`] does.
+    pub fn account(&self, length: u64) -> Account {
+        let coverage = self.content_coverage(length);
+        let bytes_served = self
+            .served()
+            .iter()
+            .filter_map(Served::content)
+            .map(|range| range.end - range.start)
+            .sum();
+        Account {
+            requests: self.requests().len(),
+            connections: self.connections(),
+            peak_connections: self.peak_connections(),
+            turned_away: self.turned_away(),
+            failed_handshakes: self.failed_handshakes(),
+            violations: self.violations().len(),
+            bytes_served,
+            served_exactly_once: coverage.is_exact(),
+            bytes_missing: coverage.bytes_missing(),
+            bytes_repeated: coverage.bytes_repeated(),
+        }
     }
 
     /// Every request that was not a GET or a HEAD without a body. Reading the list takes over the

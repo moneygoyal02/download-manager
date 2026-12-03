@@ -7,6 +7,7 @@
 //!
 //! ```text
 //! fault-server serve  [--size <bytes>] [--seed <n>] [--ranges honoured|without-total|ignored] [--tls]
+//!                     [--validators strong|weak|date|none]
 //!                     [--rate-per-connection <bytes per second>] [--rate-total <bytes per second>]
 //!                     [--max-connections <n> [--beyond refused|reset|429|503]]
 //!                     [--delay-ms <n>] [--threads <n>]
@@ -16,7 +17,12 @@
 //!
 //! `serve` prints one line of JSON that says where it listens, waits for a line on its standard
 //! input, and then prints a second one with what it saw: requests, connections in all and the
-//! most at the same moment, and whether the bytes it sent covered the file exactly once. With
+//! most at the same moment, the bytes of the file it sent, and whether they covered the file
+//! exactly once. The line `account` is answered with the same numbers as they stand, and the
+//! server goes on: a loop that ends its client by force again and again asks in between. Any other
+//! line, or the end of the input, ends the server. `--validators` says by what the file can be
+//! recognised later: a strong entity tag and a date, a weak tag and a date, the date alone, or
+//! nothing. With
 //! `--threads` above one it can feed several connections at full speed; the most connections at
 //! the same moment can then read one too many (see `src/server.rs`). Its paths:
 //!
@@ -167,6 +173,13 @@ fn serve(words: &[String]) -> Result<(), String> {
         Some("ignored") => Ranges::Ignored,
         Some(other) => return Err(format!("`--ranges {other}`: honoured, without-total or ignored")),
     };
+    file = match option(words, "--validators") {
+        None | Some("strong") => file,
+        Some("weak") => file.with_weak_tag(),
+        Some("date") => file.with_date_only(),
+        Some("none") => file.without_validators(),
+        Some(other) => return Err(format!("`--validators {other}`: strong, weak, date or none")),
+    };
 
     // With `--tls` the server gets a certificate from an authority that exists only in this
     // process. Its certificate, never its key, is printed, so that a measurement build of the
@@ -197,24 +210,19 @@ fn serve(words: &[String]) -> Result<(), String> {
         content.seed(),
     ));
 
-    // The server runs until a line arrives or the input closes.
-    let mut line = String::new();
-    let _ = std::io::stdin().lock().read_line(&mut line);
+    // The server runs until a line other than `account` arrives or the input closes.
+    let mut input = std::io::stdin().lock();
+    loop {
+        let mut line = String::new();
+        let read = input.read_line(&mut line).unwrap_or(0);
+        if read == 0 || line.trim() != "account" {
+            break;
+        }
+        say(&server.account(content.len()).to_json());
+    }
 
+    say(&server.account(content.len()).to_json());
     let violations = server.violations();
-    let coverage = server.content_coverage(content.len());
-    say(&format!(
-        "{{\"requests\":{},\"connections\":{},\"peak_connections\":{},\"turned_away\":{},\"failed_handshakes\":{},\"violations\":{},\"served_exactly_once\":{},\"bytes_missing\":{},\"bytes_repeated\":{}}}",
-        server.requests().len(),
-        server.connections(),
-        server.peak_connections(),
-        server.turned_away(),
-        server.failed_handshakes(),
-        violations.len(),
-        coverage.is_exact(),
-        coverage.bytes_missing(),
-        coverage.bytes_repeated(),
-    ));
     if violations.is_empty() {
         Ok(())
     } else {

@@ -23,8 +23,8 @@ pub use catchall::{Capture, CatchAll};
 pub use content::{Content, hex, sha256_of, sha256_of_file};
 pub use coverage::Coverage;
 pub use server::{
-    Beyond, ConnectionCap, ConnectionSeen, FileResource, Framing, Limits, Options, Payload, Ranges, Reply,
-    Request, Served, TestServer, Then,
+    Account, Beyond, ConnectionCap, ConnectionSeen, FileResource, Framing, Limits, Options, Payload, Ranges,
+    Reply, Request, Served, TestServer, Then,
 };
 pub use sockets::unused_port;
 pub use tempfile::TempDir;
