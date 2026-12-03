@@ -79,20 +79,42 @@ function Start-Program {
     }
 }
 
+# How many times as long as on a developer's machine every wait of a script may last. The waits
+# were chosen on such a machine, where the program shows its page half a second after it was
+# started. A runner of the workflow needs many times that, most of all the first time it starts
+# the system WebView, so a script takes the factor from its -Patience parameter (Set-Patience).
+$script:Patience = 1.0
+
+function Set-Patience {
+    param([Parameter(Mandatory)][double]$Factor)
+    if ($Factor -lt 1 -or $Factor -gt 60) {
+        throw "-Patience is a number from 1 to 60: how many times as long every wait may last."
+    }
+    $script:Patience = $Factor
+}
+
+# A number of milliseconds as this run waits them: that many times the patience of the run.
+function Get-Patient {
+    param([Parameter(Mandatory)][int]$Milliseconds)
+    return [int][Math]::Ceiling($Milliseconds * $script:Patience)
+}
+
 # Repeats a check until it returns something, or the time runs out. Returns the result or $null.
+# The time is the one given times the patience of the run.
 function Wait-Until {
     param(
         [Parameter(Mandatory)][scriptblock]$Condition,
         [int]$TimeoutMilliseconds = 10000,
         [int]$IntervalMilliseconds = 50
     )
+    $limit = Get-Patient $TimeoutMilliseconds
     $watch = [Diagnostics.Stopwatch]::StartNew()
     while ($true) {
         $result = & $Condition
         if ($result) {
             return $result
         }
-        if ($watch.ElapsedMilliseconds -ge $TimeoutMilliseconds) {
+        if ($watch.ElapsedMilliseconds -ge $limit) {
             return $null
         }
         Start-Sleep -Milliseconds $IntervalMilliseconds
@@ -444,8 +466,9 @@ function Read-NetworkLog {
 # code of the request itself.
 function Request-ProgramQuit {
     $request = Start-Program -Arguments @("--quit")
-    if (-not $request.WaitForExit(10000)) {
-        throw "The quit request did not finish within 10 s."
+    $limit = Get-Patient 10000
+    if (-not $request.WaitForExit($limit)) {
+        throw "The quit request did not finish within $($limit / 1000) s."
     }
     return $request.ExitCode
 }
@@ -463,6 +486,119 @@ function Stop-ProgramQuietly {
     $gone = Wait-Until -TimeoutMilliseconds 10000 -Condition { @(Get-RunningPrograms).Count -eq 0 }
     if (-not $gone) {
         Write-Warning "$script:ProgramName is still running."
+    }
+}
+
+# --- What a run that failed can say about the program -----------------------------------------------
+#
+# A script that reads the window sees only what UI Automation shows it. When that is nothing, the
+# reason may lie with the program, with the system WebView or with UI Automation on that machine,
+# and a log that says "no button named ..." does not tell which. These functions put what can be
+# known from outside into the log: they read, and change nothing.
+
+# What UI Automation shows below a window: the kind, the class and the name of its first elements,
+# in the order of the tree.
+function Get-WindowOutline {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [int]$Most = 40
+    )
+    $lines = New-Object System.Collections.Generic.List[string]
+    try {
+        $all = $Window.FindAll(
+            [System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.Condition]::TrueCondition)
+        foreach ($element in $all) {
+            if ($lines.Count -ge $Most) {
+                $lines.Add("... and $($all.Count - $Most) more")
+                break
+            }
+            $kind = $element.Current.ControlType.ProgrammaticName -replace "^ControlType\.", ""
+            # A name may run over several lines, and may be long: one line of it is enough here.
+            $name = ("$($element.Current.Name)" -replace "\s+", " ").Trim()
+            if ($name.Length -gt 80) {
+                $name = $name.Substring(0, 80) + "..."
+            }
+            $lines.Add(("{0} [{1}] '{2}'" -f $kind, $element.Current.ClassName, $name))
+        }
+    } catch {
+        $lines.Add("the window could not be read: $_")
+    }
+    if ($lines.Count -eq 0) {
+        $lines.Add("nothing at all")
+    }
+    return $lines.ToArray()
+}
+
+# The lines the program wrote to its own log since a moment, the newest last. The log says when
+# the engine was ready, when the window existed, when the page had loaded and when the interface
+# had connected, and it names what went wrong on the program's side.
+function Get-ProgramLogSince {
+    param(
+        [Parameter(Mandatory)][DateTime]$Since,
+        [int]$Most = 60
+    )
+    $file = Join-Path (Get-ApplicationFolder) "logs\dlm.log"
+    if (-not (Test-Path -LiteralPath $file)) {
+        return @("(the program wrote no log: $file is not there)")
+    }
+    $from = $Since.ToUniversalTime()
+    $styles = [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal
+    $kept = New-Object System.Collections.Generic.List[string]
+    foreach ($line in @(Get-Content -LiteralPath $file -Tail 400)) {
+        # Every line begins with the moment it was written, in universal time.
+        $moment = [DateTime]::MinValue
+        $first = ("$line" -split "\s+", 2)[0]
+        $read = [DateTime]::TryParse($first, [Globalization.CultureInfo]::InvariantCulture, $styles, [ref]$moment)
+        if ($read -and $moment -ge $from) {
+            $kept.Add("$line")
+        }
+    }
+    if ($kept.Count -eq 0) {
+        return @("(the program wrote nothing to its log in this time)")
+    }
+    if ($kept.Count -gt $Most) {
+        return @("... $($kept.Count - $Most) earlier lines not shown") + @($kept.ToArray() | Select-Object -Last $Most)
+    }
+    return $kept.ToArray()
+}
+
+# Says what is known about a program whose page could not be read: whether it still runs, which
+# processes its WebView has, and what UI Automation shows below its window.
+function Write-PageDiagnostics {
+    param($Program, $Window)
+    Write-Host "        what is known from outside about a page that could not be read:"
+    $state = "not started"
+    if ($null -ne $Program) {
+        $Program.Refresh()
+        $state = "running"
+        if ($Program.HasExited) {
+            $state = "over, with exit code $($Program.ExitCode)"
+        }
+    }
+    Write-Host "          the program is $state"
+    $kinds = @(Get-WebViewProcesses | ForEach-Object { Get-ProcessKind -Process $_ } | Group-Object |
+        ForEach-Object { "$($_.Count) x $($_.Name)" })
+    if ($kinds.Count -eq 0) {
+        $kinds = @("none")
+    }
+    Write-Host "          the processes of its WebView: $($kinds -join ', ')"
+    if ($null -eq $Window) {
+        Write-Host "          it has no window"
+        return
+    }
+    Write-Host "          what UI Automation shows below its window:"
+    foreach ($line in (Get-WindowOutline -Window $Window)) {
+        Write-Host "            $line"
+    }
+}
+
+# Prints what the program wrote to its own log since a moment, under a run that failed.
+function Write-ProgramLog {
+    param([Parameter(Mandatory)][DateTime]$Since)
+    Write-Host "what the program wrote to its own log during this run:"
+    foreach ($line in (Get-ProgramLogSince -Since $Since)) {
+        Write-Host "    $line"
     }
 }
 

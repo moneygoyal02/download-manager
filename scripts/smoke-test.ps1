@@ -12,14 +12,32 @@
 
     What it cannot check: that the tray icon is visible, and how the themes look.
 
+    The waits of the test were chosen on a developer's machine, where the page is there half a
+    second after the program was started. -Patience makes every one of them that many times as
+    long, for a machine that is slower: the workflow passes it, because a runner starts the system
+    WebView for the first time in its life and takes many times as long over it. A check that names
+    a time, such as how long quitting may take, names the time this run allowed.
+
+    When a check fails, the test says what it can find out from outside: whether the program still
+    runs, the processes of its WebView, what UI Automation shows below the window, and, at the end,
+    what the program wrote to its own log during the run.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\smoke-test.ps1
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File scripts\smoke-test.ps1 -Patience 8
 #>
 [CmdletBinding()]
-param()
+param(
+    # How many times as long as on a developer's machine every wait may last.
+    [ValidateRange(1, 60)][double]$Patience = 1
+)
 
 . (Join-Path $PSScriptRoot "common.ps1")
+Set-Patience $Patience
 
+$startedAt = [DateTime]::UtcNow
 $checks = New-CheckList
 $configuration = Get-ShellConfiguration
 $databaseFile = Join-Path (Get-ApplicationFolder) "data\dlm.sqlite3"
@@ -52,6 +70,9 @@ function Close-Settings {
 }
 
 Assert-ProgramNotRunning
+# Named before anything can fail, for what is said about a run that stopped early.
+$program = $null
+$window = $null
 try {
     # --- Start -------------------------------------------------------------------------------
     $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -64,7 +85,14 @@ try {
     Add-Check $checks "the window carries the configured name" ($window.Current.Name -eq $configuration.productName) $window.Current.Name
 
     $status = Wait-EngineStatus -Window $window
-    Add-Check $checks "the interface connects to the engine" ([bool]$status) "$status"
+    $said = "nothing"
+    if ($status) {
+        $said = "$status"
+    }
+    Add-Check $checks "the interface connects to the engine" ([bool]$status) "$said, $($watch.ElapsedMilliseconds) ms after the start"
+    if (-not $status) {
+        Write-PageDiagnostics -Program $program -Window $window
+    }
     $texts = Get-PageTexts -Window $window
     Add-Check $checks "the page says there is no download engine yet" ($texts -contains "No downloads yet")
 
@@ -91,7 +119,7 @@ try {
     # --- Close to the tray -------------------------------------------------------------------
     Close-Window -Window $window
     $windowGone = Wait-Until -TimeoutMilliseconds 5000 -Condition { -not (Get-MainWindow -ProcessId $program.Id) }
-    Start-Sleep -Milliseconds 1500
+    Start-Sleep -Milliseconds (Get-Patient 1500)
     $program.Refresh()
     Add-Check $checks "closing the window leaves the program running" (-not $program.HasExited)
     Add-Check $checks "the window is gone" ([bool]$windowGone)
@@ -100,7 +128,7 @@ try {
 
     # --- A second launch ---------------------------------------------------------------------
     $second = Start-Program
-    $secondExited = $second.WaitForExit(10000)
+    $secondExited = $second.WaitForExit((Get-Patient 10000))
     Add-Check $checks "a second launch exits by itself" ($secondExited -and $second.ExitCode -eq 0) "exit code $($second.ExitCode)"
     $window = Wait-MainWindow -ProcessId $program.Id -TimeoutMilliseconds 10000
     Add-Check $checks "the second launch brings the window back in the first instance" ($null -ne $window)
@@ -121,7 +149,7 @@ try {
     Close-Settings -Window $window
 
     Close-Window -Window $window
-    $quitOnClose = $program.WaitForExit(10000)
+    $quitOnClose = $program.WaitForExit((Get-Patient 10000))
     Add-Check $checks "with the close button set to quit, closing the window quits the program" $quitOnClose
     if ($quitOnClose) {
         Add-Check $checks "it exits with code 0" ($program.ExitCode -eq 0) "exit code $($program.ExitCode)"
@@ -155,8 +183,9 @@ try {
     # --- Quit --------------------------------------------------------------------------------
     $watch.Restart()
     $requestCode = Request-ProgramQuit
-    $quit = $program.WaitForExit(5000)
-    Add-Check $checks "--quit ends the program within 5 s" $quit "$($watch.ElapsedMilliseconds) ms"
+    $quitWithin = Get-Patient 5000
+    $quit = $program.WaitForExit($quitWithin)
+    Add-Check $checks "--quit ends the program within $($quitWithin / 1000) s" $quit "$($watch.ElapsedMilliseconds) ms"
     Add-Check $checks "the quit request and the program both exit with code 0" ($quit -and $requestCode -eq 0 -and $program.ExitCode -eq 0)
     $nothingLeft = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 200 -Condition {
         @(Get-RunningPrograms).Count -eq 0 -and @(Get-WebViewProcesses).Count -eq 0
@@ -166,14 +195,24 @@ try {
 
     # --- Quit with nothing running -----------------------------------------------------------
     $lonely = Start-Program -Arguments @("--quit")
-    $lonelyExited = $lonely.WaitForExit(10000)
-    Start-Sleep -Milliseconds 500
+    $lonelyExited = $lonely.WaitForExit((Get-Patient 10000))
+    Start-Sleep -Milliseconds (Get-Patient 500)
     Add-Check $checks "--quit with nothing running exits at once and starts nothing" (
         $lonelyExited -and $lonely.ExitCode -eq 0 -and @(Get-RunningPrograms).Count -eq 0)
 } catch {
     Add-Check $checks "the test ran to its end" $false "$_"
+    # Where the test stopped, the window may show why.
+    $shown = $null
+    if ($null -ne $program -and -not $program.HasExited) {
+        $shown = Get-MainWindow -ProcessId $program.Id
+    }
+    Write-PageDiagnostics -Program $program -Window $shown
 } finally {
     Stop-ProgramQuietly
 }
 
-exit (Complete-CheckList $checks "smoke test")
+$exitCode = Complete-CheckList $checks "smoke test"
+if ($exitCode -ne 0) {
+    Write-ProgramLog -Since $startedAt
+}
+exit $exitCode
