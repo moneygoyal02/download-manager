@@ -1,5 +1,8 @@
-# Builds and tests on every push. The repository has a remote since 2026-12-03; what the first
-# run showed has not been read yet (docs/roadmap.md, section 2.1).
+# Builds and tests on every push. The repository has a remote since 2026-12-03. The first run
+# failed in all three jobs while their tools were set up, before anything was compiled
+# (docs/roadmap.md, D39): Corepack could not start pnpm 12, and the macOS image the job named had
+# been retired. This is the workflow after that repair. No job has passed yet, and what a job
+# finds once it gets as far as building is not known.
 #
 # A system counts as supported only when its job has passed, including the audit of the built
 # program and, where it exists for that system, the page isolation self-test.
@@ -41,19 +44,31 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
         with:
           node-version: 22.14.0
+          # Nothing of a run is kept for the next one.
+          package-manager-cache: false
       - name: Tools
         shell: pwsh
         run: |
-          corepack enable
+          $PSNativeCommandUseErrorActionPreference = $true
+          # pnpm in the version package.json names, installed with npm as on the development
+          # machine. The Corepack that comes with this Node cannot start pnpm 12: it looks for
+          # `bin/pnpm.cjs`, which pnpm no longer ships.
+          npm install --global (node -p "require('./package.json').packageManager")
+          pnpm --version
+          # The toolchain rust-toolchain.toml names. rustup no longer installs it by itself.
+          rustup toolchain install --no-self-update
           rustup show
           pnpm install --frozen-lockfile
+      # In a step for PowerShell only the last program's exit code fails the step, unless the
+      # first line below is there: with it, the first program that fails ends the step.
       - name: Interface checks
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           pnpm typecheck
           pnpm lint
           pnpm format:check
@@ -64,6 +79,7 @@ jobs:
       - name: Rust checks
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
           cargo test --workspace
@@ -82,6 +98,7 @@ jobs:
       - name: Project rules
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           cargo xtask check-types
           cargo xtask check-architecture
           cargo xtask licenses
@@ -105,10 +122,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
         with:
           node-version: 22.14.0
+          # Nothing of a run is kept for the next one.
+          package-manager-cache: false
       - name: System libraries for the WebView and the tray icon
         run: |
           sudo apt-get update
@@ -117,7 +136,10 @@ jobs:
             librsvg2-dev libxdo-dev libssl-dev
       - name: Tools
         run: |
-          corepack enable
+          # pnpm and the toolchain as in the Windows job.
+          npm install --global "$(node -p "require('./package.json').packageManager")"
+          pnpm --version
+          rustup toolchain install --no-self-update
           rustup show
           pnpm install --frozen-lockfile
       - name: Interface checks
@@ -162,16 +184,22 @@ jobs:
   macos:
     # Fewer runs: this runner is the expensive one.
     if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
-    runs-on: macos-14
+    # macOS 15 on Apple silicon. The image of macOS 14 was retired on 2026-11-02.
+    runs-on: macos-15
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v6
         with:
           node-version: 22.14.0
+          # Nothing of a run is kept for the next one.
+          package-manager-cache: false
       - name: Tools
         run: |
-          corepack enable
+          # pnpm and the toolchain as in the Windows job.
+          npm install --global "$(node -p "require('./package.json').packageManager")"
+          pnpm --version
+          rustup toolchain install --no-self-update
           rustup show
           pnpm install --frozen-lockfile
       - name: Interface checks
@@ -239,15 +267,17 @@ jobs:
           - os: ubuntu-24.04
             # Memory mounted as a file system: another volume than the checkout's.
             second_volume: "/dev/shm/dlm-kill-loop"
-          - os: macos-14
+          - os: macos-15
             second_volume: ""
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Tools
         shell: bash
-        run: rustup show
+        run: |
+          rustup toolchain install --no-self-update
+          rustup show
       - name: Engine tests with a checkpoint every 25 ms
         shell: bash
         run: |
