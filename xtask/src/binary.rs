@@ -157,10 +157,23 @@ pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
     }
 
     if !baseline_path.is_file() {
-        return Err(format!(
+        // On a system where nobody runs this tool by hand, a runner of the workflow, the log of
+        // the audit is all a reviewer has. So an audit without a baseline shows what it would
+        // record, says whether a library is linked that no baseline may hold, and fails.
+        println!("{}", unrecorded(name, &platform, &baseline_relative, &imports));
+        let mut report = Report::new();
+        report.add(refused);
+        let what_can_be_said = report.finish(&format!(
+            "what can be checked of {name} ({platform}) without a baseline"
+        ));
+        let missing = format!(
             "no baseline is recorded for {name} on {platform} ({baseline_relative}).\n\
              Run `cargo xtask audit-binary {name} --record`, review the file and commit it."
-        ));
+        );
+        return Err(match what_can_be_said {
+            Ok(()) => missing,
+            Err(refused) => format!("{refused}\n{missing}"),
+        });
     }
     let baseline = listfile::read(&baseline_path)?;
     let mut report = Report::new();
@@ -580,6 +593,19 @@ fn compare(found: &Imports, baseline: &[Entry], baseline_file: &str) -> Check {
     check
 }
 
+/// What an audit prints when no baseline is recorded for its system: the file `--record` would
+/// write, between two lines that mark where it begins and ends.
+fn unrecorded(program: &str, platform: &str, baseline_file: &str, imports: &Imports) -> String {
+    format!(
+        "no baseline is recorded for {program} on {platform}. `--record` would write this to {baseline_file}:\n\
+         {UNRECORDED_BEGINS}\n{}\n{UNRECORDED_ENDS}",
+        render_baseline(program, platform, imports, &[]).trim_end()
+    )
+}
+
+const UNRECORDED_BEGINS: &str = "----- the baseline as it would be recorded -----";
+const UNRECORDED_ENDS: &str = "----- end of the baseline -----";
+
 fn summarise(items: &BTreeSet<String>) -> String {
     match items.len() {
         0 => "none".to_owned(),
@@ -639,12 +665,88 @@ mod tests {
         items.iter().map(|item| (*item).to_owned()).collect()
     }
 
+    /// The socket functions the standard library needs on Linux to start a program: the child
+    /// hands a descriptor to its parent over a pair of sockets that exists inside the two
+    /// processes and nowhere else. With these alone nothing can be opened to another machine,
+    /// no port can be listened on and no name can be looked up.
+    const BETWEEN_A_PARENT_AND_ITS_CHILD: [&str; 4] = ["recv", "recvmsg", "sendmsg", "socketpair"];
+
     #[test]
-    fn this_test_program_can_be_read_and_uses_no_networking() {
+    fn this_test_program_can_be_read_and_has_no_way_to_reach_out() {
         let program = std::env::current_exe().unwrap();
         let imports = read_imports(&program).unwrap();
         assert!(!imports.libraries.is_empty());
-        assert_eq!(imports.network, BTreeSet::new(), "{imports:?}");
+        // This tool starts programs, and that is found in what it imports.
+        assert!(!imports.process.is_empty(), "{imports:?}");
+        // It opens no connection. On Windows it imports nothing from a networking library at
+        // all; on Linux the four functions above come with starting a program, and nothing else
+        // of the socket functions may be there: not `socket`, not `connect`, not `bind`, not a
+        // function that looks up a name.
+        let beyond: Vec<&String> = imports
+            .network
+            .iter()
+            .filter(|entry| {
+                let function = entry.rsplit('!').next().unwrap_or(entry.as_str());
+                !BETWEEN_A_PARENT_AND_ITS_CHILD.contains(&function)
+            })
+            .collect();
+        assert!(beyond.is_empty(), "{beyond:?} in {imports:?}");
+    }
+
+    #[test]
+    fn a_program_that_could_reach_out_is_not_taken_for_one_that_only_starts_programs() {
+        // What the test above lets pass is those four functions and no fifth.
+        for reaches_out in [
+            "socket",
+            "connect",
+            "bind",
+            "listen",
+            "accept",
+            "getaddrinfo",
+            "sendto",
+            "send",
+        ] {
+            assert!(NETWORK_FUNCTIONS.contains(&reaches_out), "{reaches_out}");
+            assert!(
+                !BETWEEN_A_PARENT_AND_ITS_CHILD.contains(&reaches_out),
+                "{reaches_out}"
+            );
+        }
+        for local in BETWEEN_A_PARENT_AND_ITS_CHILD {
+            assert!(NETWORK_FUNCTIONS.contains(&local), "{local}");
+        }
+    }
+
+    #[test]
+    fn an_audit_without_a_baseline_shows_the_file_it_would_record() {
+        let found = Imports {
+            libraries: set(&["libc.so.6", "libgcc_s.so.1"]),
+            network: set(&["libc.so.6!connect", "libc.so.6!socket"]),
+            certificates: BTreeSet::new(),
+            process: BTreeSet::new(),
+            dynamic: set(&["libc.so.6!dlsym"]),
+        };
+        let file = "xtask/baselines/imports/engine.linux-x86_64.txt";
+        let shown = unrecorded("engine", "linux-x86_64", file, &found);
+
+        let first = shown.lines().next().unwrap();
+        assert!(
+            first.starts_with("no baseline is recorded for engine on linux-x86_64."),
+            "{first}"
+        );
+        assert!(first.ends_with(&format!("{file}:")), "{first}");
+        // What stands between the two marks is the file itself: read back, it is what was found.
+        let begins = shown.find(UNRECORDED_BEGINS).unwrap() + UNRECORDED_BEGINS.len();
+        let ends = shown.find(UNRECORDED_ENDS).unwrap();
+        assert!(shown.ends_with(UNRECORDED_ENDS));
+        let recorded = listfile::parse(&shown[begins..ends]).unwrap();
+        for (name, items) in found.sections() {
+            let keys: BTreeSet<String> = listfile::section(&recorded, name)
+                .keys()
+                .map(|key| (*key).to_owned())
+                .collect();
+            assert_eq!(&keys, items, "[{name}]");
+        }
     }
 
     fn words(line: &str) -> Vec<String> {
