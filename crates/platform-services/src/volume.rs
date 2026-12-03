@@ -133,13 +133,7 @@ fn free(folder: &Path) -> io::Result<Option<u64>> {
 
 #[cfg(test)]
 mod tests {
-    use std::io::{Read, Seek, SeekFrom, Write};
-    use std::time::{Duration, Instant};
-
     use super::*;
-
-    const MIB: u64 = 1024 * 1024;
-    const GIB: u64 = 1024 * MIB;
 
     #[test]
     fn only_the_fat_family_has_a_limit_a_download_can_reach() {
@@ -169,9 +163,16 @@ mod tests {
     /// development machine that is drive C:, an NTFS volume.
     #[cfg(windows)]
     mod on_windows {
+        // Everything these tests need and the tests for every system do not is named here: on
+        // another system this module does not exist, and what only it uses would be unused.
+        use std::io::{Read, Seek, SeekFrom, Write};
         use std::os::windows::fs::MetadataExt;
+        use std::time::{Duration, Instant};
 
         use super::*;
+
+        const MIB: u64 = 1024 * 1024;
+        const GIB: u64 = 1024 * MIB;
 
         /// The attribute Windows shows on a file that is marked sparse (`winnt.h`).
         const FILE_ATTRIBUTE_SPARSE_FILE: u32 = 0x200;
