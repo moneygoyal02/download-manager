@@ -90,8 +90,38 @@ function ConvertTo-QuotedArgument {
     return '"' + $escaped + '"'
 }
 
+# Makes sure that a program this script starts finds on its standard input what the script
+# writes there, and nothing in front of it.
+#
+# In Windows PowerShell, .NET gives the writer for a program's standard input the encoding of the
+# console, and has it write the byte-order mark of that encoding the moment the program is
+# started. Where the console's code page is UTF-8 (65001), three bytes that nobody wrote stand in
+# front of the first line: a harness that is told `pause` reads a word it does not know and goes
+# on to the end of its download. This was met on a runner of GitHub Actions, and `chcp 65001`
+# before a script shows it on any machine; the usual console of a Windows in English has code page
+# 437, which has no such mark and hides it. PowerShell 7 never writes the mark.
+#
+# The console is given the same encoding without the mark: its code page stays what it was. The
+# two programs of this repository skip the mark as well, for a caller that does not do this.
+function Set-InputEncodingWithoutMark {
+    $encoding = [Console]::InputEncoding
+    if ($encoding.GetPreamble().Length -eq 0) {
+        return
+    }
+    if ($encoding.CodePage -ne 65001) {
+        Write-Host "  the console's encoding, $($encoding.WebName), writes a byte-order mark and is left as it is"
+        return
+    }
+    try {
+        [Console]::InputEncoding = New-Object System.Text.UTF8Encoding $false
+    } catch {
+        Write-Host "  the console's encoding could not be replaced by one without a byte-order mark: $($_.Exception.Message)"
+    }
+}
+
 # Starts a program without a window, with its output captured. With -KeepInputOpen the program's
-# standard input stays connected, so that closing it can tell the program to end.
+# standard input stays connected: Send-ProgramLine writes a line to it, and closing it can tell
+# the program to end.
 function Start-CapturedProgram {
     param(
         [Parameter(Mandatory)][string]$Path,
@@ -108,10 +138,34 @@ function Start-CapturedProgram {
     $start.RedirectStandardOutput = $true
     $start.RedirectStandardError = [bool]$CaptureErrors
     $start.RedirectStandardInput = [bool]$KeepInputOpen
+    # The programs of this repository print UTF-8. Left to itself, .NET reads what a program prints
+    # in the code page of the console, which is not the same on every machine.
+    $start.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    if ($CaptureErrors) {
+        $start.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    }
+    if ($KeepInputOpen) {
+        Set-InputEncodingWithoutMark
+    }
     $process = [System.Diagnostics.Process]::Start($start)
     # Reading the handle now is what keeps the process's counters readable after it has ended.
     $null = $process.Handle
     return $process
+}
+
+# Writes one line to the standard input of a program that Start-CapturedProgram started with
+# -KeepInputOpen. Every word the programs understand is plain ASCII, so the bytes are the same in
+# every code page; anything else is refused instead of being sent in the encoding of the day.
+function Send-ProgramLine {
+    param(
+        [Parameter(Mandatory)][System.Diagnostics.Process]$Process,
+        [Parameter(Mandatory)][string]$Line
+    )
+    if ($Line -notmatch '^[\x20-\x7E]+$') {
+        throw "Only a line of printable ASCII is written to a program's standard input: '$Line'"
+    }
+    $Process.StandardInput.Write($Line + "`n")
+    $Process.StandardInput.Flush()
 }
 
 # Starts the test server and returns it together with what it said about itself: its address, the
@@ -136,7 +190,7 @@ function Stop-FaultServer {
     $process = $Server.Process
     $summary = $null
     if (-not $process.HasExited) {
-        $process.StandardInput.WriteLine("stop")
+        Send-ProgramLine -Process $process -Line "stop"
         $process.StandardInput.Close()
         $line = $process.StandardOutput.ReadLine()
         if ($line) {
@@ -147,6 +201,48 @@ function Stop-FaultServer {
         }
     }
     return $summary
+}
+
+# One line to the test server's standard input, and the line it answers with: `account`, `log`
+# or `served` (see the top of tests\support\examples\fault-server.rs).
+function Send-ServerLine {
+    param([Parameter(Mandatory)]$Server, [Parameter(Mandatory)][ValidateSet("account", "log", "served")][string]$Line)
+    Send-ProgramLine -Process $Server.Process -Line $Line
+    return $Server.Process.StandardOutput.ReadLine()
+}
+
+# The bytes of the file the test server has handed to its sockets so far.
+function Get-ServedBytes {
+    param([Parameter(Mandatory)]$Server)
+    $line = Send-ServerLine -Server $Server -Line "served"
+    if ($line -match '"bytes_served":(\d+)') {
+        return [long]$Matches[1]
+    }
+    throw "The server did not say what it has served: $line"
+}
+
+# Waits until the test server has sent `Bytes` of its file, or until `Process`, the program that
+# fetches the file, has ended. Returns what the server had sent when the wait was over. A script
+# that wants its download to be at a certain point asks this instead of waiting a number of
+# seconds: how long a program takes to get there is not the same on every machine.
+function Wait-ForServedBytes {
+    param(
+        [Parameter(Mandatory)]$Server,
+        [Parameter(Mandatory)][long]$Bytes,
+        [Parameter(Mandatory)][System.Diagnostics.Process]$Process,
+        [int]$TimeoutSeconds = 120
+    )
+    $limit = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $served = Get-ServedBytes -Server $Server
+        if ($served -ge $Bytes -or $Process.HasExited) {
+            return $served
+        }
+        if ($limit.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+            throw "The test server had sent $served of the $Bytes bytes waited for after $TimeoutSeconds seconds."
+        }
+        Start-Sleep -Milliseconds 20
+    }
 }
 
 # Starts the harness and returns at once, so that several can run at the same time. Wait-Harness
@@ -175,8 +271,12 @@ function Send-HarnessWord {
         [Parameter(Mandatory)]$Started,
         [Parameter(Mandatory)][ValidateSet("pause", "stop", "quit")][string]$Word
     )
-    $Started.Process.StandardInput.WriteLine($Word)
-    $Started.Process.StandardInput.Flush()
+    try {
+        Send-ProgramLine -Process $Started.Process -Line $Word
+    } catch [System.IO.IOException] {
+        # The harness has ended and hears nothing. What the caller checks next says how it ended.
+        Write-Host "  the harness had ended before it could be told '$Word'"
+    }
 }
 
 # Ends a harness that Start-Harness started as the system ends a program by force: it runs no code

@@ -439,6 +439,23 @@ async fn follow_one(
     let _ = said.send((index, Said::Ended(Box::new(ended))));
 }
 
+/// The first line of standard input as the one who wrote it meant it: without the byte-order
+/// mark that may stand in front of it. Nobody types that mark. A program that Windows PowerShell
+/// starts on a console in UTF-8 is sent it by .NET before anything else, and would otherwise not
+/// know the first word it is told.
+fn without_mark(first_line: &str) -> &str {
+    first_line.strip_prefix('\u{feff}').unwrap_or(first_line)
+}
+
+/// What the run says of a line that is no word of [`Word`]. The line is shown with what cannot
+/// be seen in it written out, so that the one who sent it finds what was wrong with it.
+fn not_a_word(line: &str) -> String {
+    format!(
+        "dlm-engine: a run understands pause, stop and quit, and not \"{}\"",
+        line.trim().escape_debug()
+    )
+}
+
 /// Reads standard input on a thread of its own, line by line, for as long as there is something
 /// to read: each line that is a word of [`Word`] is passed on.
 fn words_from_standard_input() -> mpsc::UnboundedReceiver<Word> {
@@ -446,20 +463,25 @@ fn words_from_standard_input() -> mpsc::UnboundedReceiver<Word> {
     let reading = std::thread::Builder::new()
         .name("dlm-stdin".to_owned())
         .spawn(move || {
-            for line in std::io::stdin().lines() {
+            for (number, line) in std::io::stdin().lines().enumerate() {
                 let Ok(line) = line else {
                     break;
                 };
+                let line = if number == 0 {
+                    without_mark(&line)
+                } else {
+                    line.as_str()
+                };
                 #[cfg(feature = "measurement")]
                 crate::timings::a_line_arrived();
-                match Word::read(&line) {
+                match Word::read(line) {
                     Some(word) => {
                         if sender.send(word).is_err() {
                             break;
                         }
                     }
                     None if line.trim().is_empty() => {}
-                    None => eprintln!("dlm-engine: the words a run understands are pause, stop and quit"),
+                    None => eprintln!("{}", not_a_word(line)),
                 }
             }
         });
@@ -1658,6 +1680,25 @@ mod tests {
         assert_eq!(Word::read("stop"), Some(Word::Stop));
         assert_eq!(Word::read("QUIT"), Some(Word::Quit));
         assert_eq!(Word::read("resume"), None);
+    }
+
+    #[test]
+    fn a_byte_order_mark_in_front_of_the_first_word_is_not_part_of_the_word() {
+        // What Windows PowerShell sends a program it starts on a console in UTF-8: the mark, and
+        // then the line the script wrote.
+        let sent = "\u{feff}pause\r";
+        assert_eq!(Word::read(sent), None);
+        assert_eq!(Word::read(without_mark(sent)), Some(Word::Pause));
+        // A line without the mark is left as it is, and so is a mark that is not at the start.
+        assert_eq!(without_mark("stop"), "stop");
+        assert_eq!(without_mark("st\u{feff}op"), "st\u{feff}op");
+        // The mark alone, as it arrives when the input is closed without a line, is an empty line.
+        assert!(without_mark("\u{feff}").trim().is_empty());
+        // A line that is no word is shown with what cannot be seen in it.
+        assert_eq!(
+            not_a_word("\u{feff}pause\r"),
+            "dlm-engine: a run understands pause, stop and quit, and not \"\\u{feff}pause\""
+        );
     }
 
     #[tokio::test]
