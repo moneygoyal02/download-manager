@@ -1,0 +1,24 @@
+The power-cut test of docs/phase-4c-plan.md, section 7.4, run with 2,000 cuts asked for (2026-12-03, Windows 11, debug build):
+`DLM_TESTS_POWER_CUTS=2000 cargo test -p download-engine --test resumption -- recovering::power_cuts --nocapture`
+
+Each of the four tests downloads one file after another and cuts the power at steps a seeded generator picks.
+After every cut: the record claims nothing the disk does not hold for sure; what it claims is the content,
+byte for byte; the download goes on without starting over and ends with the right file.
+
+test recovering::power_cuts_with_one_connection_and_a_strong_tag ... ok
+test recovering::power_cuts_with_several_connections_and_a_strong_tag ... ok
+test recovering::power_cuts_with_one_connection_and_no_validator ... ok
+test recovering::power_cuts_with_several_connections_and_a_weak_tag ... ok
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 73 filtered out; finished in 116.75s
+
+power cuts, seed 41, 1 connection(s): Met { cuts: 500, files: 377, bytes_on_record: 367, took_from_the_file: 344, took_from_the_records: 264, record_behind_the_disk: 353, while_finishing: 24, with_the_last_write: 7 }
+power cuts, seed 42, 4 connection(s): Met { cuts: 501, files: 381, bytes_on_record: 354, took_from_the_file: 340, took_from_the_records: 250, record_behind_the_disk: 339, while_finishing: 21, with_the_last_write: 11 }
+power cuts, seed 43, 1 connection(s): Met { cuts: 501, files: 432, bytes_on_record: 362, took_from_the_file: 318, took_from_the_records: 245, record_behind_the_disk: 333, while_finishing: 34, with_the_last_write: 10 }
+power cuts, seed 44, 4 connection(s): Met { cuts: 504, files: 375, bytes_on_record: 383, took_from_the_file: 320, took_from_the_records: 256, record_behind_the_disk: 360, while_finishing: 31, with_the_last_write: 11 }
+
+cuts: power cuts made; files: files downloaded; bytes_on_record: cuts that met a record with bytes in it;
+took_from_the_file: cuts that took something of the file that was written and not synced;
+took_from_the_records: cuts that took writes to the records that were not on the disk for sure;
+record_behind_the_disk: cuts after which the disk held more for sure than the record claimed;
+while_finishing: cuts that met a file that was being finished; with_the_last_write: cuts that came with
+the write that says the download is complete.

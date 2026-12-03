@@ -1,0 +1,69 @@
+{"number":1,"command":"download https://cdimage.ubuntu.com/ubuntu-mini-iso/releases/noble/release/ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso --dir C:\\download-manager\\target\\tmp\\decision-e --mode balanced --max-connections 4 --sha256 d528bd5a55e287430cf2848a3e2a1799fb4c9737e1b2737c0d55913b65cda3cb --control stdin --data-dir C:\\download-manager\\target\\tmp\\decision-e-data --events json","event":"run"}
+{"at_ms":195,"event":"recorded","id":1}
+{"at_ms":195,"event":"state","id":1,"state":"connecting"}
+{"at_ms":1983,"event":"started","file_name":"ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso","hides_an_executable":false,"id":1,"identity":"strong","media_type":"application/x-iso9660-image","mode":"ranged","total":102651904}
+{"at_ms":1983,"event":"state","id":1,"state":"downloading"}
+{"at_ms":2184,"bytes":0,"bytes_per_second":0,"connections":1,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":3189,"bytes":65536,"bytes_per_second":28590,"connections":1,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":4183,"bytes":294912,"bytes_per_second":159695,"connections":1,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":4990,"event":"connections","id":1,"target":2,"why":"more connections are tried"}
+{"at_ms":5183,"bytes":1474560,"bytes_per_second":907063,"connections":2,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":6184,"bytes":3578944,"bytes_per_second":1969273,"connections":2,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":7184,"bytes":5051056,"bytes_per_second":1528531,"connections":2,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":8184,"bytes":6627056,"bytes_per_second":1436587,"connections":2,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":9184,"bytes":8621168,"bytes_per_second":1827615,"connections":2,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":10184,"bytes":9493168,"bytes_per_second":1128630,"connections":2,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":10990,"event":"connections","id":1,"target":4,"why":"more connections are tried"}
+{"at_ms":11184,"bytes":11011632,"bytes_per_second":1307817,"connections":4,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":12189,"bytes":13253168,"bytes_per_second":1950115,"connections":4,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":13189,"bytes":15133168,"bytes_per_second":1962722,"connections":4,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":14184,"bytes":18443632,"bytes_per_second":2796404,"connections":4,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":15189,"bytes":22468208,"bytes_per_second":3701292,"connections":4,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":16184,"bytes":25332208,"bytes_per_second":3215444,"connections":4,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":17183,"bytes":30228784,"bytes_per_second":5125137,"connections":4,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":18184,"bytes":44500784,"bytes_per_second":10558931,"connections":4,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"after_ms":18214,"event":"script","did":"wrote the word pause"}
+{"at_ms":18263,"event":"state","id":1,"state":"paused"}
+{"async_threads":1,"bytes":46956784,"bytes_at_start":0,"connected":["185.125.190.37:443"],"connections_opened":4,"elapsed_ms":18263,"event":"finished","exit_code":5,"file_name":"ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso","final_url":"https://cdimage.ubuntu.com/ubuntu-mini-iso/releases/noble/release/ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso","fixed_connections":null,"generation":0,"id":1,"identity":"strong","max_connections":4,"mode":"ranged","most_connections":4,"one_connection":null,"opened":["185.125.190.37:443"],"outcome":"paused","partial_path":"C:\\download-manager\\target\\tmp\\decision-e\\ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso.ba7ee08b.dlmpart","pool":{"allocated":5,"block_size":1048576,"capacity":16,"most_in_use":5},"range_support":"yes","requested":["cdimage.ubuntu.com:443"],"requests":9,"resolved":[["cdimage.ubuntu.com","185.125.190.37"],["cdimage.ubuntu.com","91.189.91.124"],["cdimage.ubuntu.com","185.125.190.40"]],"resource_mode":"balanced","retries":0,"state":"paused","total":102651904,"trust":{"added_by_test":0,"built_in":112,"from_system":47,"system_ignored":0,"system_problem":null}}
+{"exit_code":5,"standard_error":"","after_ms":18302,"event":"script","did":"the program ended"}
+{"number":2,"command":"resume --all --control stdin --data-dir C:\\download-manager\\target\\tmp\\decision-e-data --events json","event":"run"}
+{"at_ms":28,"event":"recorded","id":1}
+{"at_ms":28,"event":"resumed","file_name":"ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso","held":46956784,"id":1,"identity":"strong","total":102651904}
+{"at_ms":28,"event":"state","id":1,"state":"connecting"}
+{"at_ms":635,"event":"state","id":1,"state":"downloading"}
+{"at_ms":1021,"bytes":46988784,"bytes_per_second":12541,"connections":1,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":2022,"bytes":47404784,"bytes_per_second":214586,"connections":1,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":3021,"bytes":48677360,"bytes_per_second":849189,"connections":1,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":3034,"event":"connections","id":1,"target":2,"why":"more connections are tried"}
+{"at_ms":4021,"bytes":51829360,"bytes_per_second":2590339,"connections":2,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":5020,"bytes":61541360,"bytes_per_second":7520760,"connections":2,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":6016,"bytes":69221227,"bytes_per_second":7181330,"connections":2,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"after_ms":6051,"event":"script","did":"ended the program by force"}
+{"exit_code":-1,"standard_error":"","after_ms":6069,"event":"script","did":"the program ended"}
+{"number":3,"command":"resume --all --control stdin --data-dir C:\\download-manager\\target\\tmp\\decision-e-data --events json","event":"run"}
+{"at_ms":35,"event":"note","text":"the run before did not close the database: it was checked, and it is in order"}
+{"at_ms":41,"event":"note","text":"at work when the run before ended without warning, and queued again: download 1"}
+{"at_ms":56,"event":"recorded","id":1}
+{"at_ms":56,"event":"resumed","file_name":"ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso","held":46956784,"id":1,"identity":"strong","total":102651904}
+{"at_ms":56,"event":"state","id":1,"state":"connecting"}
+{"at_ms":603,"event":"state","id":1,"state":"downloading"}
+{"at_ms":1048,"bytes":46996784,"bytes_per_second":30982,"connections":1,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":2049,"bytes":47660784,"bytes_per_second":622445,"connections":1,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":3049,"bytes":49517360,"bytes_per_second":1664764,"connections":1,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":3063,"event":"connections","id":1,"target":2,"why":"more connections are tried"}
+{"at_ms":4047,"bytes":53245360,"bytes_per_second":2623448,"connections":2,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":5049,"bytes":56213360,"bytes_per_second":3341557,"connections":2,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":6049,"bytes":61469936,"bytes_per_second":4799364,"connections":2,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":7049,"bytes":75021936,"bytes_per_second":9642503,"connections":2,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":8046,"bytes":79131314,"bytes_per_second":7859413,"connections":2,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":9042,"bytes":87605913,"bytes_per_second":8167535,"connections":2,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":10047,"bytes":97413913,"bytes_per_second":11734628,"connections":2,"event":"progress","id":1,"state":"downloading","total":102651904}
+{"at_ms":10925,"event":"state","id":1,"state":"verifying"}
+{"at_ms":11040,"event":"state","id":1,"state":"completed"}
+{"async_threads":1,"bytes":102651904,"bytes_at_start":46956784,"connected":["185.125.190.37:443"],"connections_opened":2,"elapsed_ms":11040,"event":"finished","exit_code":0,"file_name":"ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso","final_url":"https://cdimage.ubuntu.com/ubuntu-mini-iso/releases/noble/release/ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso","fixed_connections":null,"generation":0,"id":1,"identity":"strong","integrity":"hash_verified","max_connections":null,"mode":"ranged","most_connections":2,"one_connection":null,"opened":["185.125.190.37:443"],"origin_mark":"applied","origin_mark_reason":null,"outcome":"completed","partial_path":null,"path":"C:\\download-manager\\target\\tmp\\decision-e\\ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso","pool":{"allocated":4,"block_size":1048576,"capacity":16,"most_in_use":4},"range_support":"yes","requested":["cdimage.ubuntu.com:443"],"requests":8,"resolved":[["cdimage.ubuntu.com","185.125.190.37"],["cdimage.ubuntu.com","91.189.91.124"],["cdimage.ubuntu.com","185.125.190.40"]],"resource_mode":"balanced","retries":0,"sha256":"d528bd5a55e287430cf2848a3e2a1799fb4c9737e1b2737c0d55913b65cda3cb","state":"completed","total":102651904,"trust":{"added_by_test":0,"built_in":112,"from_system":47,"system_ignored":0,"system_problem":null}}
+{"exit_code":0,"standard_error":"","after_ms":11094,"event":"script","did":"the program ended"}
+{"number":4,"command":"list --data-dir ... --events json","event":"run"}
+{"attention":null,"bytes":102651904,"clean_stop":true,"destination":"C:\\download-manager\\target\\tmp\\decision-e","error":null,"event":"download","file_name":"ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso","generation":0,"id":1,"integrity":"hash_verified","partial_path":null,"state":"completed","total":102651904}
+{"downloads":1,"event":"listed"}
+{"data_folder":{"dlm.sqlite3":40960,"engine.lock":0},"destination_folder":["ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso"],"did":"looked at what the three runs left","event":"script","file_bytes":102651904,"left_by_the_forced_end":{"data_folder":["dlm.sqlite3","dlm.sqlite3-shm","dlm.sqlite3-wal","engine.lock"],"destination_folder":{"ubuntu-mini-iso-24.04.5-mini-iso-amd64.iso.ba7ee08b.dlmpart":102651904}},"sha256_by_get_filehash":"d528bd5a55e287430cf2848a3e2a1799fb4c9737e1b2737c0d55913b65cda3cb","zone_mark":"[ZoneTransfer] ZoneId=3"}
+{"did":"looked for the file in the database: every 16 bytes of the database at a multiple of 8, in the whole file","event":"script","of_those_found_in_the_file":0,"others_found_in_the_file":[{"bytes":"00000001000000020000000000000000","database_offset":56,"times":1552},{"bytes":"00000000000000000000000100000002","database_offset":48,"times":904},{"bytes":"00000000000000000000000000000002","database_offset":80,"times":214},{"bytes":"00000000000000000000000000000903","database_offset":24552,"times":1}],"stretches_looked_for":806,"stretches_with_six_or_more_different_bytes":743}
