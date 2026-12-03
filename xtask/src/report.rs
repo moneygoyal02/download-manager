@@ -50,7 +50,8 @@ impl Report {
         self.checks.push(check);
     }
 
-    /// Prints every check and fails if any of them found a problem.
+    /// Prints every check and fails if any of them found a problem. The failure names the
+    /// checks that failed, so that the end of a long log says where to look.
     pub fn finish(self, what: &str) -> Result<(), String> {
         let mut failed = 0;
         for check in &self.checks {
@@ -72,7 +73,17 @@ impl Report {
             println!("{what}: passed ({count} {noun})");
             Ok(())
         } else {
-            Err(format!("{what}: {failed} of {} checks failed", self.checks.len()))
+            let names: Vec<&str> = self
+                .checks
+                .iter()
+                .filter(|check| !check.passed())
+                .map(|check| check.name.as_str())
+                .collect();
+            Err(format!(
+                "{what}: {failed} of {} checks failed: {}",
+                self.checks.len(),
+                names.join("; ")
+            ))
         }
     }
 }

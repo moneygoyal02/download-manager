@@ -36,6 +36,10 @@ pub fn run(
                 command.env_remove(&name);
             }
         }
+        // What the program prints is read by this tool and not by a person. Whoever starts the
+        // tool may have asked cargo for colour, as the workflow does for its log; cargo would
+        // then put the marks of a terminal into what is parsed here.
+        command.env("CARGO_TERM_COLOR", "never");
         for (name, value) in environment {
             command.env(name, value);
         }
