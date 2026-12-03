@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use download_engine::{
     Download, DownloadId, DownloadRequest, DownloadState, Engine, EngineConfig, Environment, ErrorCode,
-    Event, Finished, Mode, Outcome, Progress, RequestOrigin, Resume, ResumeError,
+    Event, Finished, Mode, Outcome, Progress, Records, RequestOrigin, Resume, ResumeError,
 };
 use platform_services::{AppIdentity, AppPaths, FolderLock};
 use storage::Database;
@@ -127,7 +127,8 @@ fn application_partials_folder() -> Option<PathBuf> {
 
 /// What a build for measurements adds to the surroundings of an engine: the certificate
 /// authorities of `--trust-root`, the slow or absent disk of `--hold-writes` and `--writes none`,
-/// and every decision about connections as a note, for a run that prints its events as JSON.
+/// every decision about connections as a note, for a run that prints its events as JSON, and
+/// the clock of `--timings` on every partial file.
 #[cfg(feature = "measurement")]
 fn for_measurement(
     mut environment: Environment,
@@ -135,6 +136,7 @@ fn for_measurement(
     trust_roots: &[Vec<u8>],
     hold_writes: Option<Duration>,
     keep_nothing: bool,
+    watch: &Watch,
 ) -> Environment {
     environment.hooks.roots = trust_roots.to_vec();
     environment.hooks.sink = if keep_nothing {
@@ -142,6 +144,7 @@ fn for_measurement(
     } else {
         hold_writes.map(download_engine::testing::held_back_by)
     };
+    environment.hooks.sink_of = watch.timings().map(crate::timings::Timings::sink_hook);
     // A measurement that reads the events wants every decision about connections, also
     // those that changed nothing.
     environment.hooks.narrate_decisions = events == EventFormat::Json;
@@ -156,8 +159,93 @@ fn for_measurement(
     _: &[Vec<u8>],
     _: Option<Duration>,
     _: bool,
+    _: &Watch,
 ) -> Environment {
     environment
+}
+
+/// The clock of a run that a build for measurements was told to time with `--timings`
+/// (src/timings.rs): how long every sync of a partial file and every write to the records took,
+/// and when the run was told a word. It is written to the file the option names when the run ends.
+#[cfg(feature = "measurement")]
+struct Watch(Option<(Arc<crate::timings::Timings>, PathBuf)>);
+
+#[cfg(feature = "measurement")]
+impl Watch {
+    /// The clock of the run whose printer this is, if the run was told to write its times to
+    /// `file`. It counts from the moment the printer does.
+    fn of(file: Option<&Path>, printer: &Printer<impl Write>) -> Self {
+        Self(file.map(|file| (crate::timings::Timings::new(printer.began()), file.to_path_buf())))
+    }
+
+    fn timings(&self) -> Option<&Arc<crate::timings::Timings>> {
+        self.0.as_ref().map(|(timings, _)| timings)
+    }
+
+    /// The records as the engine is given them: with every call timed, if the run is.
+    fn around(&self, records: Arc<SqliteRecords>) -> Arc<dyn Records> {
+        match self.timings() {
+            Some(timings) => timings.records(records),
+            None => records,
+        }
+    }
+
+    /// The run was told a word.
+    fn told(&self, word: Word) {
+        if let Some(timings) = self.timings() {
+            timings.told(match word {
+                Word::Pause => "pause",
+                Word::Stop => "stop",
+                Word::Quit => "quit",
+            });
+        }
+    }
+
+    /// Waits for the database to be closed, and notes how long that took.
+    async fn closing(&self, close: impl Future<Output = ()>) {
+        let began = std::time::Instant::now();
+        close.await;
+        if let Some(timings) = self.timings() {
+            timings.closed(began);
+        }
+    }
+
+    /// Writes the times of the run where the run was told to.
+    fn write(&self) {
+        if let Some((timings, file)) = &self.0
+            && let Err(error) = timings.write_to(file)
+        {
+            eprintln!(
+                "dlm-engine: the timings could not be written to {}: {error}",
+                file.display()
+            );
+        }
+    }
+}
+
+/// A plain build times nothing: it has no option that could ask for it.
+#[cfg(not(feature = "measurement"))]
+struct Watch;
+
+#[cfg(not(feature = "measurement"))]
+impl Watch {
+    fn of(_: Option<&Path>, _: &Printer<impl Write>) -> Self {
+        Self
+    }
+
+    /// The records as the engine is given them.
+    fn around(&self, records: Arc<SqliteRecords>) -> Arc<dyn Records> {
+        records
+    }
+
+    fn told(&self, _: Word) {}
+
+    /// Waits for the database to be closed.
+    async fn closing(&self, close: impl Future<Output = ()>) {
+        close.await;
+    }
+
+    fn write(&self) {}
 }
 
 /// The settings of the engine of a run.
@@ -240,8 +328,9 @@ impl Store {
         config: EngineConfig,
         environment: Environment,
         printer: &mut Printer<impl Write>,
+        watch: &Watch,
     ) -> Result<Engine, String> {
-        let engine = Engine::with_records(config, environment, Arc::clone(&self.records) as _);
+        let engine = Engine::with_records(config, environment, watch.around(Arc::clone(&self.records)));
         let recovered = engine.recover().await.map_err(|error| error.to_string())?;
         if !recovered.interrupted.is_empty() {
             printer.note(&format!(
@@ -361,6 +450,8 @@ fn words_from_standard_input() -> mpsc::UnboundedReceiver<Word> {
                 let Ok(line) = line else {
                     break;
                 };
+                #[cfg(feature = "measurement")]
+                crate::timings::a_line_arrived();
                 match Word::read(&line) {
                     Some(word) => {
                         if sender.send(word).is_err() {
@@ -387,6 +478,7 @@ async fn follow<W: Write>(
     printer: &mut Printer<W>,
     asked: &Asked,
     (words, listens_for_ctrl_c): (Option<mpsc::UnboundedReceiver<Word>>, bool),
+    watch: &Watch,
 ) -> Vec<Finished> {
     let (said_sender, mut said) = mpsc::unbounded_channel();
     let mut followed: Vec<Followed> = Vec::with_capacity(downloads.len());
@@ -448,19 +540,24 @@ async fn follow<W: Write>(
                     }
                 }
             }
-            word = words.recv(), if words_left => match word {
-                Some(Word::Pause) => {
-                    for one in &followed {
-                        let _ = one.tell.send(Told::Pause);
-                    }
+            word = words.recv(), if words_left => {
+                if let Some(word) = word {
+                    watch.told(word);
                 }
-                Some(Word::Stop) => {
-                    for one in &followed {
-                        let _ = one.tell.send(Told::Stop);
+                match word {
+                    Some(Word::Pause) => {
+                        for one in &followed {
+                            let _ = one.tell.send(Told::Pause);
+                        }
                     }
+                    Some(Word::Stop) => {
+                        for one in &followed {
+                            let _ = one.tell.send(Told::Stop);
+                        }
+                    }
+                    Some(Word::Quit) => end_in_order(engine),
+                    None => words_left = false,
                 }
-                Some(Word::Quit) => end_in_order(engine),
-                None => words_left = false,
             },
             signal = tokio::signal::ctrl_c(), if listens_for_ctrl_c => {
                 if signal.is_err() || interrupted {
@@ -500,6 +597,7 @@ async fn download(arguments: DownloadArguments, out: impl Write, keyboard: Keybo
     };
     // The printer's clock is the clock of the download: what it prints says when it happened.
     let mut printer = Printer::new(out, arguments.events);
+    let watch = Watch::of(arguments.timings.as_deref(), &printer);
     let store = match &arguments.data_dir {
         Some(folder) => match Store::open(folder, &mut printer) {
             Ok(store) => Some(store),
@@ -523,9 +621,10 @@ async fn download(arguments: DownloadArguments, out: impl Write, keyboard: Keybo
         &arguments.trust_roots,
         arguments.hold_writes,
         arguments.keep_nothing,
+        &watch,
     );
     let engine = match &store {
-        Some(store) => match store.engine(config, environment, &mut printer).await {
+        Some(store) => match store.engine(config, environment, &mut printer, &watch).await {
             Ok(engine) => engine,
             Err(why) => {
                 printer.refused(&why);
@@ -547,13 +646,14 @@ async fn download(arguments: DownloadArguments, out: impl Write, keyboard: Keybo
 
     let started = vec![engine.start(request)];
     let told = keyboard.listen(arguments.control);
-    let ended = follow(&engine, started, &mut printer, &asked, told).await;
+    let ended = follow(&engine, started, &mut printer, &asked, told, &watch).await;
     let code = ended
         .first()
         .map_or(EXIT_FAILED, |finished| exit_code(&finished.outcome));
     if let Some(store) = store {
-        store.close(engine).await;
+        watch.closing(store.close(engine)).await;
     }
+    watch.write();
     code
 }
 
@@ -572,6 +672,7 @@ async fn resume(arguments: ResumeArguments, out: impl Write, keyboard: Keyboard)
         threads: arguments.threads.unwrap_or(crate::ASYNC_THREADS),
     };
     let mut printer = Printer::new(out, arguments.events);
+    let watch = Watch::of(arguments.timings.as_deref(), &printer);
     let store = match Store::open(&arguments.data_dir, &mut printer) {
         Ok(store) => store,
         Err(why) => {
@@ -585,8 +686,9 @@ async fn resume(arguments: ResumeArguments, out: impl Write, keyboard: Keyboard)
         &arguments.trust_roots,
         arguments.hold_writes,
         arguments.keep_nothing,
+        &watch,
     );
-    let engine = match store.engine(config, environment, &mut printer).await {
+    let engine = match store.engine(config, environment, &mut printer, &watch).await {
         Ok(engine) => engine,
         Err(why) => {
             printer.refused(&why);
@@ -664,14 +766,15 @@ async fn resume(arguments: ResumeArguments, out: impl Write, keyboard: Keyboard)
         printer.several();
     }
     let told = keyboard.listen(arguments.control);
-    let ended = follow(&engine, started, &mut printer, &asked, told).await;
+    let ended = follow(&engine, started, &mut printer, &asked, told, &watch).await;
     codes.extend(
         taken_up
             .iter()
             .zip(&ended)
             .map(|(id, finished)| (*id, exit_code(&finished.outcome))),
     );
-    store.close(engine).await;
+    watch.closing(store.close(engine)).await;
+    watch.write();
 
     // Complete, all of them; otherwise the code of the one with the lowest number that is not.
     codes.sort_by_key(|(id, _)| *id);
@@ -2724,6 +2827,183 @@ mod tests {
                 .iter()
                 .all(|download| download["state"] == "completed")
         );
+        assert_nothing_of_the_files_is_in_the_database(data.path(), &[content]);
+        server.assert_downloads_only();
+    }
+
+    /// A build for measurements that is started with `--timings` writes down, when the run ends,
+    /// how long every sync of the file and every write to the records took, when the first byte
+    /// reached the file, and when the run was told a word.
+    #[cfg(feature = "measurement")]
+    #[tokio::test]
+    async fn a_measurement_build_writes_down_the_times_of_a_run() {
+        const MIB: u64 = 1024 * 1024;
+        let content = Content::new(371, 3 * MIB);
+        let (server, slow) = server_that_can_hurry(content, 2 * MIB);
+        let folder = scratch_dir();
+        let data = scratch_dir();
+        let data_dir = data.path().to_str().unwrap().to_owned();
+        let times = scratch_dir();
+        let first = times.path().join("first.json");
+        let second = times.path().join("second.json");
+        let read =
+            |path: &Path| -> Value { serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap() };
+        let number = |value: &Value| {
+            value
+                .as_u64()
+                .unwrap_or_else(|| panic!("a number was expected: {value}"))
+        };
+        let written = |file: &Value| -> u64 {
+            file["syncs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|sync| number(&sync["written"]))
+                .sum()
+        };
+
+        // Paused a quarter of a second after its second request went out: the first mebibyte
+        // has arrived and is in the file, and the timer of the checkpoints has come round since.
+        let mut second_request = None;
+        let (code, printed) = harness_told(
+            &[
+                "download",
+                &server.url("/timed.bin"),
+                "--dir",
+                folder.path().to_str().unwrap(),
+                "--data-dir",
+                &data_dir,
+                "--checkpoint-interval",
+                "50",
+                "--events",
+                "json",
+                "--timings",
+                first.to_str().unwrap(),
+            ],
+            Word::Pause,
+            || {
+                server.requests().len() >= 2
+                    && second_request
+                        .get_or_insert_with(std::time::Instant::now)
+                        .elapsed()
+                        >= Duration::from_millis(250)
+            },
+        )
+        .await;
+        assert_eq!(code, EXIT_INTERRUPTED, "{printed}");
+        let held = number(&last_object(&printed)["bytes"]);
+        let run = read(&first);
+
+        // The run says when it began by the clock of the system: a moment ago.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_micros();
+        let began = u128::from(number(&run["began_unix_us"]));
+        assert!(began <= now && now - began < 120_000_000, "{run}");
+
+        // One file was created. Its syncs say what was written since the one before: together,
+        // what the download held when it was paused.
+        let files = run["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1, "{run}");
+        assert_eq!(
+            (&files[0]["download"], &files[0]["again"]),
+            (&Value::from(1), &Value::Bool(false)),
+            "{run}"
+        );
+        assert!(files[0]["first_write"]["at_us"].is_u64(), "{run}");
+        assert!(!files[0]["syncs"].as_array().unwrap().is_empty(), "{run}");
+        assert_eq!(written(&files[0]), held, "{run}");
+        for sync in files[0]["syncs"].as_array().unwrap() {
+            for field in ["at_us", "took_us", "writes", "writing_us"] {
+                assert!(sync[field].is_u64(), "{field}: {sync}");
+            }
+        }
+
+        // The word, when it arrived and when the run heard it.
+        let told = run["told"].as_array().unwrap();
+        assert_eq!(told.len(), 1, "{run}");
+        assert_eq!(told[0]["word"], "pause");
+        let heard = number(&told[0]["at_us"]);
+        assert!(number(&told[0]["arrived_us"]) <= heard, "{run}");
+
+        // The calls to the records: what the run before left is sorted, the download is added,
+        // and that it is paused is written once, with full durability, after the word.
+        let records = run["records"].as_array().unwrap();
+        assert_eq!(records[0]["call"], "recover", "{run}");
+        assert_eq!(
+            (&records[1]["call"], &records[1]["download"]),
+            (&json("add"), &Value::from(1)),
+            "{run}"
+        );
+        let paused: Vec<&Value> = records.iter().filter(|call| call["state"] == "paused").collect();
+        assert_eq!(paused.len(), 1, "{run}");
+        assert_eq!(
+            (
+                &paused[0]["call"],
+                &paused[0]["durability"],
+                &paused[0]["applied"]
+            ),
+            (&json("update"), &json("full"), &Value::Bool(true)),
+            "{run}"
+        );
+        assert!(number(&paused[0]["at_us"]) >= heard, "{run}");
+        assert!(records.iter().all(|call| call["took_us"].is_u64()), "{run}");
+
+        // The checkpoints of the timer, each for the one download and each before the word, and
+        // the closing of the database.
+        let checkpoints = run["checkpoints"].as_array().unwrap();
+        assert!(!checkpoints.is_empty(), "{run}");
+        for checkpoint in checkpoints {
+            assert_eq!(
+                (&checkpoint["downloads"], &checkpoint["applied"]),
+                (&Value::from(1), &Value::from(1)),
+                "{run}"
+            );
+            assert!(checkpoint["took_us"].is_u64(), "{run}");
+            assert!(number(&checkpoint["at_us"]) < heard, "{run}");
+        }
+        assert!(run["closing"]["took_us"].is_u64(), "{run}");
+        assert!(
+            number(&run["closing"]["at_us"]) >= number(&paused[0]["at_us"]),
+            "{run}"
+        );
+
+        // The next run opens the file again and writes the rest. It is told nothing.
+        slow.store(false, Ordering::SeqCst);
+        let (code, printed) = harness(&[
+            "resume",
+            "1",
+            "--data-dir",
+            &data_dir,
+            "--events",
+            "none",
+            "--timings",
+            second.to_str().unwrap(),
+        ])
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        // The times go to their file: what the run prints is what it prints without them.
+        assert_eq!(printed.lines().count(), 1, "{printed}");
+        let run = read(&second);
+        let files = run["files"].as_array().unwrap();
+        assert_eq!(files.len(), 1, "{run}");
+        assert_eq!(
+            (&files[0]["download"], &files[0]["again"]),
+            (&Value::from(1), &Value::Bool(true)),
+            "{run}"
+        );
+        assert_eq!(written(&files[0]), content.len() - held, "{run}");
+        assert!(run["told"].as_array().unwrap().is_empty(), "{run}");
+        let records = run["records"].as_array().unwrap();
+        assert!(records.iter().any(|call| call["call"] == "recover"), "{run}");
+        assert!(records.iter().any(|call| call["state"] == "completed"), "{run}");
+
+        assert_eq!(
+            hex(&sha256_of_file(&folder.path().join("timed.bin")).unwrap()),
+            content.sha256_hex()
+        );
+        assert_eq!(names_in(times.path()), ["first.json", "second.json"]);
         assert_nothing_of_the_files_is_in_the_database(data.path(), &[content]);
         server.assert_downloads_only();
     }

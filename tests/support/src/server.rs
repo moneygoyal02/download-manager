@@ -1017,6 +1017,12 @@ impl TestServer {
         self.address.port()
     }
 
+    /// How long ago the server started: the moment the times of its requests and of its
+    /// connections are measured from.
+    pub fn age(&self) -> Duration {
+        self.shared.started.elapsed()
+    }
+
     fn scheme(&self) -> &'static str {
         if self.secure { "https" } else { "http" }
     }

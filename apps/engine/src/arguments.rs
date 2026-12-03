@@ -14,9 +14,9 @@
 //! dlm-engine inspect <url> [--events text|json]
 //! ```
 //!
-//! A build for measurements reads five more options of `download` and of `resume`, which a plain
-//! build refuses: `--trust-root <hex>`, `--hold-writes <ms>`, `--writes none`, `--connections <n>`
-//! and `--threads <n>`.
+//! A build for measurements reads six more options of `download` and of `resume`, which a plain
+//! build refuses: `--trust-root <hex>`, `--hold-writes <ms>`, `--writes none`, `--connections <n>`,
+//! `--threads <n>` and `--timings <file>`.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -133,6 +133,10 @@ pub struct DownloadArguments {
     /// and let go, to measure what a download costs before the disk. Always `false` in a plain
     /// build, which has no option that could set it.
     pub keep_nothing: bool,
+    /// Where the run writes, at its end, how long every sync of the file and every write to the
+    /// records took (src/timings.rs). Always `None` in a plain build, which has no option that
+    /// could set it.
+    pub timings: Option<PathBuf>,
     /// The folder the download is put on record in. Without one nothing is stored between runs,
     /// as before Phase 4C.
     pub data_dir: Option<PathBuf>,
@@ -171,6 +175,7 @@ pub struct ResumeArguments {
     pub trust_roots: Vec<Vec<u8>>,
     pub hold_writes: Option<Duration>,
     pub keep_nothing: bool,
+    pub timings: Option<PathBuf>,
 }
 
 /// What the harness was asked to do.
@@ -420,6 +425,7 @@ fn parse_download(words: impl Iterator<Item = String>) -> Result<Command, UsageE
         trust_roots: trust_roots(&mut found)?,
         hold_writes: hold_writes(&mut found)?,
         keep_nothing: keep_nothing(&mut found)?,
+        timings: timings(&mut found)?,
         data_dir: found.take("data-dir")?.map(PathBuf::from),
         checkpoint_interval: parse_checkpoint_interval(&mut found)?,
         control: parse_control(&mut found)?,
@@ -478,6 +484,7 @@ fn parse_resume(words: impl Iterator<Item = String>) -> Result<Command, UsageErr
         trust_roots: trust_roots(&mut found)?,
         hold_writes: hold_writes(&mut found)?,
         keep_nothing: keep_nothing(&mut found)?,
+        timings: timings(&mut found)?,
     };
     found.nothing_left()?;
     if arguments.which == Which::All {
@@ -582,6 +589,23 @@ fn keep_nothing(found: &mut Found) -> Result<bool, UsageError> {
     }
 }
 
+/// The file named with `--timings`. Only a measurement build has this option: at its end the
+/// run writes there how long every sync of the file and every write to the records took.
+#[cfg(feature = "measurement")]
+fn timings(found: &mut Found) -> Result<Option<PathBuf>, UsageError> {
+    Ok(found.take("timings")?.map(PathBuf::from))
+}
+
+/// A plain build times nothing and writes no such file. The option does not exist.
+#[cfg(not(feature = "measurement"))]
+fn timings(found: &mut Found) -> Result<Option<PathBuf>, UsageError> {
+    if found.take_all("timings").is_empty() {
+        Ok(None)
+    } else {
+        usage("`--timings` exists only in a build for measurements; this is not one")
+    }
+}
+
 /// A count that only a measurement build reads: the fixed number of connections of
 /// `--connections`, which switches the controller off, and the threads of `--threads`.
 #[cfg(feature = "measurement")]
@@ -658,6 +682,7 @@ mod tests {
                 trust_roots: Vec::new(),
                 hold_writes: None,
                 keep_nothing: false,
+                timings: None,
                 data_dir: None,
                 checkpoint_interval: None,
                 control: false,
@@ -825,6 +850,33 @@ mod tests {
         assert!(message.contains("only in a build for measurements"), "{message}");
     }
 
+    #[cfg(not(feature = "measurement"))]
+    #[test]
+    fn a_plain_build_times_nothing() {
+        for line in [
+            "download https://a.test/f --dir d --timings times.json",
+            "resume --all --data-dir d --timings=times.json",
+        ] {
+            let message = mistake(line);
+            assert!(
+                message.contains("only in a build for measurements"),
+                "{line}: {message}"
+            );
+        }
+    }
+
+    #[cfg(feature = "measurement")]
+    #[test]
+    fn a_measurement_build_reads_where_to_write_its_timings() {
+        let arguments = download("download https://a.test/f --dir d --timings times.json");
+        assert_eq!(arguments.timings, Some(PathBuf::from("times.json")));
+        assert_eq!(download("download https://a.test/f --dir d").timings, None);
+        let arguments = resume("resume --all --data-dir d --timings=out/times.json");
+        assert_eq!(arguments.timings, Some(PathBuf::from("out/times.json")));
+        assert_eq!(resume("resume 2 --data-dir d").timings, None);
+        assert!(mistake("download https://a.test/f --dir d --timings").contains("needs a value"));
+    }
+
     #[cfg(feature = "measurement")]
     #[test]
     fn a_measurement_build_can_be_told_to_write_nothing() {
@@ -942,6 +994,7 @@ mod tests {
                 trust_roots: Vec::new(),
                 hold_writes: None,
                 keep_nothing: false,
+                timings: None,
             }
         );
         let arguments = resume(

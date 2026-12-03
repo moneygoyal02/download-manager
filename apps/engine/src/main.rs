@@ -11,6 +11,8 @@ mod arguments;
 mod output;
 mod records;
 mod run;
+#[cfg(feature = "measurement")]
+mod timings;
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -51,7 +53,7 @@ fn main() -> ExitCode {
     }
     #[cfg(feature = "measurement")]
     eprintln!(
-        "dlm-engine: this is a build for measurements; it accepts `--trust-root`, `--hold-writes`, `--writes none`, `--connections` and `--threads`"
+        "dlm-engine: this is a build for measurements; it accepts `--trust-root`, `--hold-writes`, `--writes none`, `--connections`, `--threads` and `--timings`"
     );
 
     let threads = match &command {

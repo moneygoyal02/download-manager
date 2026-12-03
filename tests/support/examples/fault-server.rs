@@ -25,7 +25,9 @@
 //! input, and then prints a second one with what it saw: requests, connections in all, the most
 //! at the same moment and those open now, the bytes of the file it sent, and whether they covered
 //! the file exactly once. The line `account` is answered with the same numbers as they stand, and
-//! the server goes on: a loop that ends its client by force again and again asks in between. Any
+//! the server goes on: a loop that ends its client by force again and again asks in between. The
+//! line `log` is answered with every connection and every request so far and the time of each,
+//! and the server goes on: a measurement lays those times beside the times of its client. Any
 //! other line, or the end of the input, ends the server. `--validators` says by what the file can
 //! be recognised later: a strong entity tag and a date, a weak tag and a date, the date alone, or
 //! nothing. With `--threads` above one it can feed several connections at full speed; the most
@@ -42,9 +44,7 @@
 use std::io::{BufRead, Write};
 use std::net::SocketAddr;
 use std::process::ExitCode;
-use std::time::Instant;
-
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use test_support::sockets::{RawClient, RawTlsClient};
 use test_support::{
@@ -221,15 +221,18 @@ fn serve(words: &[String]) -> Result<(), String> {
         content.seed(),
     ));
 
-    // The server runs until a line other than `account` arrives or the input closes.
+    // The server runs until a line other than `account` or `log` arrives or the input closes.
     let mut input = std::io::stdin().lock();
     loop {
         let mut line = String::new();
-        let read = input.read_line(&mut line).unwrap_or(0);
-        if read == 0 || line.trim() != "account" {
+        if input.read_line(&mut line).unwrap_or(0) == 0 {
             break;
         }
-        say(&server.account(content.len()).to_json());
+        match line.trim() {
+            "account" => say(&server.account(content.len()).to_json()),
+            "log" => say(&log_of(&server)),
+            _ => break,
+        }
     }
 
     say(&server.account(content.len()).to_json());
@@ -241,6 +244,63 @@ fn serve(words: &[String]) -> Result<(), String> {
             "something other than a GET or a HEAD without a body was received: {violations:?}"
         ))
     }
+}
+
+/// When the server started by the clock of the system, in microseconds since 1970.
+fn started_unix_us(server: &TestServer) -> u128 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .saturating_sub(server.age())
+        .as_micros()
+}
+
+/// Every connection and every request the server has seen so far, as one line of JSON. Times are
+/// in microseconds since the server started, and `started_unix_us` says when that was by the
+/// clock of the system: a client that says the same of itself can be laid beside it. For a
+/// connection: when it was accepted and when the server learned that it was over. For a request:
+/// when its head had been read, and the first and the last byte it asked for.
+fn log_of(server: &TestServer) -> String {
+    let number = |value: Option<u128>| value.map_or_else(|| "null".to_owned(), |value| value.to_string());
+    let connections: Vec<String> = server
+        .connection_log()
+        .iter()
+        .map(|seen| {
+            format!(
+                "{{\"id\":{},\"opened_us\":{},\"closed_us\":{},\"turned_away\":{}}}",
+                seen.id,
+                seen.opened.as_micros(),
+                number(seen.closed.map(|closed| closed.as_micros())),
+                seen.turned_away
+            )
+        })
+        .collect();
+    let requests: Vec<String> = server
+        .requests()
+        .iter()
+        .map(|request| {
+            let range = request.range();
+            // A method is a word of letters; anything else is not repeated here.
+            let method = if request.method.bytes().all(|byte| byte.is_ascii_alphabetic()) {
+                request.method.as_str()
+            } else {
+                "?"
+            };
+            format!(
+                "{{\"connection\":{},\"at_us\":{},\"method\":\"{method}\",\"first\":{},\"last\":{}}}",
+                request.connection,
+                request.at.as_micros(),
+                number(range.map(|(first, _)| u128::from(first))),
+                number(range.and_then(|(_, last)| last).map(u128::from)),
+            )
+        })
+        .collect();
+    format!(
+        "{{\"started_unix_us\":{},\"connections\":[{}],\"requests\":[{}]}}",
+        started_unix_us(server),
+        connections.join(","),
+        requests.join(",")
+    )
 }
 
 fn sha256(words: &[String]) -> Result<(), String> {

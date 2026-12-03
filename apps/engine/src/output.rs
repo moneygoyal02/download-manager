@@ -56,6 +56,12 @@ impl<W: Write> Printer<W> {
         }
     }
 
+    /// When the run began: the moment the `at_ms` of its events count from.
+    #[cfg(feature = "measurement")]
+    pub const fn began(&self) -> Instant {
+        self.started
+    }
+
     /// Notes what the download the lines are about holds without having fetched it in this run.
     fn holds_at_start(&mut self, bytes: u64) {
         let id = self.id;

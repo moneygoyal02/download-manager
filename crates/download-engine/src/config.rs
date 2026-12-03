@@ -163,11 +163,13 @@ impl std::fmt::Debug for Environment {
 /// which no product build enables.
 #[cfg(feature = "testing")]
 pub mod testing {
+    use std::io;
     use std::net::IpAddr;
     use std::sync::{Arc, Mutex, PoisonError};
-    use std::time::{Duration, SystemTime};
+    use std::time::{Duration, Instant, SystemTime};
 
     use network_manager::AddressClass;
+    use platform_services::VolumeFacts;
     use segment_manager::FileSink;
 
     use crate::clock::{Clock, Sleeping};
@@ -217,6 +219,120 @@ pub mod testing {
     /// the disk: on a disk that is the slow side, the whole would measure the disk.
     pub fn keeping_nothing() -> SinkWrapper {
         Arc::new(|sink| Box::new(segment_manager::testing::Faulty::around(sink).keeping_nothing()))
+    }
+
+    /// What a partial file was asked to do that a measurement wants the time of.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum FileCall {
+        /// The first write since the file was opened.
+        FirstWrite,
+        /// The file was put on the disk.
+        Sync {
+            /// The bytes that were written to the file since the sync before, or since it was
+            /// opened.
+            written: u64,
+            /// The writes that carried them.
+            writes: u64,
+            /// How long those writes took together.
+            writing: Duration,
+        },
+    }
+
+    /// One call to a partial file, as a measurement sees it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct TimedCall {
+        pub call: FileCall,
+        pub began: Instant,
+        /// How long the call took. The writer of the file does nothing else meanwhile.
+        pub took: Duration,
+    }
+
+    /// Is told of the calls to one partial file that a measurement wants the time of.
+    pub type CallWatcher = Box<dyn FnMut(TimedCall) + Send>;
+
+    /// A wrapper that asks `watcher_of` for a watcher each time a partial file is opened, and
+    /// tells that watcher of the first write to the file and of every sync: when it began, how
+    /// long it took, and what had been written since the sync before. Every call goes on to the
+    /// file as it is, and its answer comes back as it is. The harness uses it in its build for
+    /// measurements: what a checkpoint costs a download is the time its writer stands still for
+    /// the sync.
+    pub fn watched_by(
+        watcher_of: impl Fn(Opening) -> CallWatcher + Send + Sync + 'static,
+    ) -> OwnedSinkWrapper {
+        Arc::new(move |opening, sink| {
+            Box::new(Watched {
+                inner: sink,
+                watcher: watcher_of(opening),
+                first_write_told: false,
+                written: 0,
+                writes: 0,
+                writing: Duration::ZERO,
+            })
+        })
+    }
+
+    /// A partial file whose first write and whose syncs are timed for a watcher.
+    struct Watched {
+        inner: Box<dyn FileSink>,
+        watcher: CallWatcher,
+        first_write_told: bool,
+        /// What was written since the last sync: the bytes, the writes, and the time they took.
+        written: u64,
+        writes: u64,
+        writing: Duration,
+    }
+
+    impl FileSink for Watched {
+        fn write_at(&mut self, offset: u64, data: &[u8]) -> io::Result<()> {
+            let began = Instant::now();
+            let result = self.inner.write_at(offset, data);
+            let took = began.elapsed();
+            if result.is_ok() {
+                self.written += data.len() as u64;
+                self.writes += 1;
+                self.writing += took;
+                if !self.first_write_told {
+                    self.first_write_told = true;
+                    (self.watcher)(TimedCall {
+                        call: FileCall::FirstWrite,
+                        began,
+                        took,
+                    });
+                }
+            }
+            result
+        }
+
+        fn sync(&mut self) -> io::Result<()> {
+            let began = Instant::now();
+            let result = self.inner.sync();
+            let took = began.elapsed();
+            if result.is_ok() {
+                let call = FileCall::Sync {
+                    written: std::mem::take(&mut self.written),
+                    writes: std::mem::take(&mut self.writes),
+                    writing: std::mem::take(&mut self.writing),
+                };
+                (self.watcher)(TimedCall { call, began, took });
+            }
+            result
+        }
+
+        fn truncate(&mut self) -> io::Result<()> {
+            self.inner.truncate()
+        }
+
+        fn facts(&self) -> io::Result<VolumeFacts> {
+            self.inner.facts()
+        }
+
+        fn allocate(&mut self, length: u64) -> io::Result<()> {
+            self.inner.allocate(length)
+        }
+
+        fn cut_to(&mut self, length: u64) -> io::Result<()> {
+            self.inner.cut_to(length)
+        }
     }
 
     /// A step of finishing a file that has just been done (docs/download-engine.md, section 18).
@@ -397,5 +513,110 @@ mod tests {
             EngineConfig::default().checkpoint_interval,
             Duration::from_secs(10)
         );
+    }
+    /// What `watched_by` is for: a measurement is told of the first write to a partial file and of
+    /// every sync, and the file gets every call as it was made.
+    #[cfg(feature = "testing")]
+    #[test]
+    fn a_watched_file_tells_of_its_first_write_and_of_every_sync() {
+        use std::io;
+        use std::sync::{Arc, Mutex};
+        use std::time::Instant;
+
+        use segment_manager::testing::MemorySink;
+
+        use super::testing::{FileCall, Opening, TimedCall, watched_by};
+
+        let before = Instant::now();
+        let seen: Arc<Mutex<Vec<(Opening, TimedCall)>>> = Arc::default();
+        let wrap = watched_by({
+            let seen = Arc::clone(&seen);
+            move |opening| {
+                let seen = Arc::clone(&seen);
+                Box::new(move |call| seen.lock().unwrap().push((opening, call)))
+            }
+        });
+        let opening = Opening {
+            id: None,
+            again: true,
+        };
+        let memory = MemorySink::new();
+        let mut file = wrap(opening, Box::new(memory.clone()));
+
+        file.allocate(64).unwrap();
+        file.write_at(0, &[1; 16]).unwrap();
+        file.write_at(32, &[2; 8]).unwrap();
+        file.sync().unwrap();
+        // Nothing was written between these two.
+        file.sync().unwrap();
+        file.write_at(16, &[3; 4]).unwrap();
+        file.cut_to(48).unwrap();
+        file.sync().unwrap();
+
+        // The file got every call.
+        assert_eq!(memory.writes(), [(0, 16), (32, 8), (16, 4)]);
+        assert_eq!(memory.syncs(), 3);
+        assert_eq!(memory.lengths(), [64, 48]);
+        assert_eq!(memory.content().len(), 48);
+
+        // The watcher of this file was told of the first write once, and of each sync with what
+        // had been written since the one before.
+        let seen = seen.lock().unwrap().clone();
+        assert!(seen.iter().all(|(whose, _)| *whose == opening));
+        let calls: Vec<Option<(u64, u64)>> = seen
+            .iter()
+            .map(|(_, timed)| match timed.call {
+                FileCall::FirstWrite => None,
+                FileCall::Sync { written, writes, .. } => Some((written, writes)),
+            })
+            .collect();
+        assert_eq!(calls, [None, Some((24, 2)), Some((0, 0)), Some((4, 1))]);
+        // Each call began after the one before it, and none before the test.
+        let began: Vec<Instant> = seen.iter().map(|(_, timed)| timed.began).collect();
+        assert!(began[0] >= before && began.is_sorted(), "{began:?}");
+        // The time of the writes of a sync is no longer than the time since the test began.
+        for (_, timed) in &seen {
+            if let FileCall::Sync { writing, .. } = timed.call {
+                assert!(writing <= before.elapsed());
+            }
+        }
+
+        // What fails is not told, and is not counted as written: the next sync that succeeds
+        // says what reached the file.
+        let seen: Arc<Mutex<Vec<FileCall>>> = Arc::default();
+        let wrap = watched_by({
+            let seen = Arc::clone(&seen);
+            move |_| {
+                let seen = Arc::clone(&seen);
+                Box::new(move |timed: TimedCall| seen.lock().unwrap().push(timed.call))
+            }
+        });
+        let small = MemorySink::new().failing_beyond(8, io::ErrorKind::StorageFull);
+        let mut file = wrap(opening, Box::new(small));
+        assert_eq!(
+            file.write_at(0, &[7; 16]).unwrap_err().kind(),
+            io::ErrorKind::StorageFull
+        );
+        assert!(seen.lock().unwrap().is_empty());
+        file.write_at(0, &[7; 8]).unwrap();
+        file.sync().unwrap();
+        let told = seen.lock().unwrap().clone();
+        assert_eq!(told.len(), 2, "{told:?}");
+        assert_eq!(told[0], FileCall::FirstWrite);
+        assert!(
+            matches!(
+                told[1],
+                FileCall::Sync {
+                    written: 8,
+                    writes: 1,
+                    ..
+                }
+            ),
+            "{told:?}"
+        );
+        let unsyncable = MemorySink::new().failing_to_sync(io::ErrorKind::Other);
+        let mut file = wrap(opening, Box::new(unsyncable));
+        assert!(file.sync().is_err());
+        assert_eq!(seen.lock().unwrap().len(), 2);
     }
 }
