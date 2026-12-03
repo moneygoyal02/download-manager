@@ -27,6 +27,10 @@
 
     The program's window opens once while this runs. No elevation is needed.
 
+    -Patience makes every wait that many times as long, for a machine that is slower than a
+    developer's (see scripts\smoke-test.ps1). When the page does not report, the test says what it
+    can find out from outside about the program, and prints what the program wrote to its own log.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\isolation-test.ps1
 
@@ -41,10 +45,14 @@ param(
     [switch]$NetworkLog,
     # Run even though WebView2 has been given additional arguments from outside. Such a run says
     # nothing about the program as built; it is for experiments.
-    [switch]$KeepWebViewArguments
+    [switch]$KeepWebViewArguments,
+    # How many times as long as on a developer's machine every wait may last.
+    [ValidateRange(1, 60)][double]$Patience = 1
 )
 
 . (Join-Path $PSScriptRoot "common.ps1")
+Set-Patience $Patience
+$startedAt = [DateTime]::UtcNow
 
 $expectedProbes = @(
     "fetch", "xhr", "websocket", "eventsource", "beacon", "image", "media", "script", "stylesheet",
@@ -139,6 +147,9 @@ function Write-Items {
 
 $checks = New-CheckList
 Assert-ProgramNotRunning
+# Named before anything can fail, for what is said about a run that stopped early.
+$program = $null
+$window = $null
 
 $argumentsFromOutside = [Environment]::GetEnvironmentVariable($argumentsVariable)
 if ($argumentsFromOutside) {
@@ -188,12 +199,16 @@ try {
 
     # While the page works through its attempts, keep taking whatever reaches the listeners.
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    while (-not (Test-Path -LiteralPath $ReportPath) -and $watch.Elapsed.TotalSeconds -lt 180) {
+    $reportWithin = Get-Patient 180000
+    while (-not (Test-Path -LiteralPath $ReportPath) -and $watch.ElapsedMilliseconds -lt $reportWithin) {
         Receive-Arrivals -Tcp $tcp -Udp $udp
         Start-Sleep -Milliseconds 20
     }
     $reportWritten = Test-Path -LiteralPath $ReportPath
     Add-Check $checks "the page finished its attempts and reported them" $reportWritten "$([Math]::Round($watch.Elapsed.TotalSeconds, 1)) s"
+    if (-not $reportWritten) {
+        Write-PageDiagnostics -Program $program -Window $window
+    }
 
     # Anything still on its way gets a few more seconds to arrive.
     $deadline = [DateTime]::UtcNow.AddSeconds(5)
@@ -314,4 +329,8 @@ Write-Host "report: $ReportPath"
 if ($NetworkLog) {
     Write-Host "network log: $networkLogPath"
 }
-exit (Complete-CheckList $checks "page isolation self-test")
+$exitCode = Complete-CheckList $checks "page isolation self-test"
+if ($exitCode -ne 0) {
+    Write-ProgramLog -Since $startedAt
+}
+exit $exitCode

@@ -21,12 +21,11 @@ use network_manager::{
 };
 use test_support::encoding::{gzip, raw_deflate, zlib};
 use test_support::{
-    CatchAll, Content, FileResource, Leaf, Reply, ServerIdentity, TestAuthority, TestServer, Then,
-    TlsVersions, unused_port,
+    CatchAll, Content, FileResource, Leaf, Reply, SECOND_LOOPBACK, ServerIdentity, TestAuthority, TestServer,
+    Then, TlsVersions, unused_port,
 };
 
 const LOOPBACK: IpAddr = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
-const SECOND_LOOPBACK: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 2));
 const AGENT: &str = "dlm-test/0.0";
 
 fn names() -> StaticResolver {
