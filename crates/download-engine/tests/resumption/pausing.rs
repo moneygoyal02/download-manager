@@ -18,7 +18,10 @@ use download_engine::{
 use segment_manager::testing::Faulty;
 use test_support::{Content, FileResource, Limits, Options, Ranges, Reply, TestServer};
 
-use crate::common::{KIB, Lab, SPAN, assert_record_agrees, eventually};
+use crate::common::{
+    KIB, Lab, SPAN, assert_headers_are_the_documented_ones, assert_private_over, assert_record_agrees,
+    eventually,
+};
 
 /// Often enough for a pause to meet a checkpoint that is under way.
 const TICK: Duration = Duration::from_millis(20);
@@ -215,6 +218,7 @@ async fn a_paused_download_comes_to_rest_with_what_it_had_on_the_disk_and_on_rec
         assert!(bytes >= at && bytes < content.len(), "{case}: {bytes}");
 
         let record = assert_at_rest(&lab, &engine, &[&server], &ended).await;
+        assert_private_over(&[&ended.finished.report], &[&server]);
         // Everything that had arrived is on the disk and on record, and it is the beginning
         // of the file.
         assert_eq!(record.state, DownloadState::Paused, "{case}");
@@ -252,6 +256,7 @@ async fn a_download_over_several_connections_pauses_with_its_parts_where_they_li
             ended.took
         );
         let record = assert_at_rest(&lab, &engine, &[&server], &ended).await;
+        assert_private_over(&[&ended.finished.report], &[&server]);
         assert_eq!(record.state, DownloadState::Paused);
         // What every connection had fetched is on record where it lies: as many parts as there
         // were connections, each with the gap behind it.
@@ -293,6 +298,7 @@ async fn a_pause_before_the_first_answer_leaves_a_record_and_no_file() {
     assert_eq!((record.partial_path, record.fingerprint), (None, None));
     assert!(record.clean_stop);
     assert!(eventually(|| engine.activity().is_at_rest()).await);
+    assert_private_over(&[&ended.finished.report], &[&server]);
 }
 
 #[tokio::test]
@@ -327,6 +333,7 @@ async fn a_pause_while_the_only_connection_waits_to_try_again_ends_the_wait() {
     assert_eq!(ended.finished.outcome, Outcome::Paused);
     assert!(ended.took < Duration::from_secs(2), "{:?}", ended.took);
     let record = assert_at_rest(&lab, &engine, &[&server], &ended).await;
+    assert_private_over(&[&ended.finished.report], &[&server]);
     // The span that had arrived is kept, and the record does not say that anything is wrong.
     assert_eq!((record.state, record.bytes), (DownloadState::Paused, SPAN));
     assert_eq!((record.error.clone(), record.next_retry_at), (None, None));
@@ -363,6 +370,7 @@ async fn a_pause_while_the_file_is_given_its_length_waits_for_that_and_no_longer
         ended.took
     );
     let record = assert_at_rest(&lab, &engine, &[&server], &ended).await;
+    assert_private_over(&[&ended.finished.report], &[&server]);
     assert_eq!(record.state, DownloadState::Paused);
     assert_what_is_on_record_is_in_the_file(&record, content);
 }
@@ -391,6 +399,7 @@ async fn a_pause_during_the_final_hash_keeps_the_whole_file_as_a_partial_file() 
     assert_eq!(ended.finished.outcome, Outcome::Paused);
     assert!(ended.took < Duration::from_millis(400), "{:?}", ended.took);
     let record = assert_at_rest(&lab, &engine, &[&server], &ended).await;
+    assert_private_over(&[&ended.finished.report], &[&server]);
     // Every byte is on the disk and on record, and the file has not been given its name.
     assert_eq!(
         (record.state, record.bytes),
@@ -431,9 +440,11 @@ async fn told_twice_a_download_ends_once_and_a_stop_counts_before_a_pause() {
         .count();
     assert_eq!(states, 1);
     let record = assert_at_rest(&lab, &engine, &[&server], &ended).await;
+    assert_private_over(&[&ended.finished.report], &[&server]);
     assert_eq!(record.state, DownloadState::Paused);
 
     // Paused, and stopped in the same breath: it is stopped.
+    let paused = ended;
     let mut request = lab.request(&server.url("/twice.bin"));
     request.file_name = Some("stopped-after-all.bin".to_owned());
     let download = engine.start(request);
@@ -448,6 +459,7 @@ async fn told_twice_a_download_ends_once_and_a_stop_counts_before_a_pause() {
     .await;
     assert_eq!(ended.finished.outcome, Outcome::Stopped);
     let record = assert_at_rest(&lab, &engine, &[&server], &ended).await;
+    assert_private_over(&[&paused.finished.report, &ended.finished.report], &[&server]);
     assert_eq!(record.state, DownloadState::Stopped);
 }
 
@@ -473,6 +485,7 @@ async fn a_stream_that_is_paused_keeps_its_file_and_says_that_it_will_start_over
         .count();
     assert_eq!(told, 1, "{:?}", ended.notes());
     let record = assert_at_rest(&lab, &engine, &[&server], &ended).await;
+    assert_private_over(&[&ended.finished.report], &[&server]);
     // The file is kept, and nothing of it is on record.
     assert_eq!((record.state, record.bytes), (DownloadState::Paused, 0));
     assert_eq!(record.range_support, RangeSupport::No);
@@ -499,6 +512,7 @@ async fn an_engine_without_records_pauses_a_download_too() {
     let partial = ended.finished.report.partial_path.clone().unwrap();
     assert!(std::fs::read(&partial).unwrap() == content.bytes(0..bytes));
     assert!(eventually(|| engine.activity().is_at_rest()).await);
+    assert_private_over(&[&ended.finished.report], &[&server]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -527,6 +541,10 @@ async fn a_download_nobody_holds_any_more_is_on_record_as_stopped() {
     assert!(eventually(|| engine.activity().is_at_rest()).await);
     assert!(!engine.is_at_work(id));
     assert_eq!(lab.witness.as_ref().unwrap().open_files(), 0);
+    // Nobody holds the download, so nobody has its report. What the server received says
+    // what was asked of it.
+    server.assert_downloads_only();
+    assert_headers_are_the_documented_ones(&server);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -574,7 +592,7 @@ async fn an_engine_that_ends_in_order_leaves_its_downloads_queued_for_the_next_s
     );
 
     let mut outcomes = Vec::new();
-    for (mut download, (id, (_, content))) in downloads.into_iter().zip(ids.iter().zip(&servers)) {
+    for (mut download, (id, (server, content))) in downloads.into_iter().zip(ids.iter().zip(&servers)) {
         let mut last_state = None;
         while let Some(event) = download.next_event().await {
             if let Event::State(state) = event {
@@ -589,6 +607,7 @@ async fn an_engine_that_ends_in_order_leaves_its_downloads_queued_for_the_next_s
         assert!(record.clean_stop && record.fingerprint.is_some());
         assert_eq!(record.bytes, finished.report.bytes);
         assert_what_is_on_record_is_in_the_file(&record, *content);
+        assert_private_over(&[&finished.report], &[server]);
         outcomes.push(finished.outcome);
     }
     assert_eq!(outcomes, [Outcome::Paused, Outcome::Stopped, Outcome::Requeued]);

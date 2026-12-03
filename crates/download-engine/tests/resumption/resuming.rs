@@ -14,14 +14,16 @@ use std::time::Duration;
 use download_engine::records::{Durability, Field, Record};
 use download_engine::testing::{MemoryRecords, SinkWrapper, Write};
 use download_engine::{
-    AttentionKind, ConflictPolicy, Download, DownloadId, DownloadRequest, DownloadState, Engine, Environment,
-    ErrorCode, Event, Finished, IdentityStrength, IntegrityLevel, Outcome, Resume, ResumeError, Sha256Digest,
-    SystemClock,
+    AttentionKind, ConflictPolicy, DownloadId, DownloadState, Engine, Environment, ErrorCode, Event,
+    IdentityStrength, IntegrityLevel, Outcome, RangeSupport, Resume, ResumeError, Sha256Digest, SystemClock,
 };
 use segment_manager::testing::Faulty;
+use test_support::encoding::gzip;
 use test_support::{Content, FileResource, Limits, Options, Ranges, Reply, Request, TestServer};
 
-use crate::common::{KIB, Lab, Run, SPAN, assert_file_is, eventually, resumed};
+use crate::common::{
+    KIB, Lab, Run, SPAN, assert_file_is, assert_private, assert_private_over, eventually, paused_at, resumed,
+};
 
 /// How many bytes before the end of a part are fetched again and compared, at the most.
 const OVERLAP: u64 = 64 * KIB;
@@ -84,34 +86,6 @@ impl Stage {
     fn hurries(&self) {
         self.slow.store(false, Ordering::SeqCst);
     }
-}
-
-/// Runs a download until it has `at` bytes, tells it to end as `how` does, and waits for it.
-async fn run_until(
-    engine: &Engine,
-    request: DownloadRequest,
-    at: u64,
-    how: fn(&Download),
-) -> (DownloadId, Finished) {
-    let mut download = engine.start(request);
-    let mut progress = download.watch_progress();
-    while progress.borrow_and_update().bytes < at {
-        progress
-            .changed()
-            .await
-            .expect("the download ended before it was told to");
-    }
-    how(&download);
-    while download.next_event().await.is_some() {}
-    let id = download.id().expect("a download on record");
-    (id, download.finished().await)
-}
-
-/// Runs a download until it has `at` bytes and pauses it.
-async fn paused_at(engine: &Engine, request: DownloadRequest, at: u64) -> (DownloadId, Finished) {
-    let (id, finished) = run_until(engine, request, at, Download::pause).await;
-    assert_eq!(finished.outcome, Outcome::Paused);
-    (id, finished)
 }
 
 /// The ranges of the file a record holds: first byte and the byte after the last.
@@ -207,6 +181,7 @@ async fn a_paused_download_goes_on_from_where_it_was_and_asks_for_nothing_it_hol
         assert_nothing_held_was_asked_for(&requests, &held(&on_record));
         assert_eq!(run.report.bytes, content.len(), "{case}");
         assert_eq!(lab.files(), ["file.bin"], "{case}");
+        assert_private_over(&[&paused.report, &run.report], &[&stage.server]);
     }
 }
 
@@ -222,7 +197,7 @@ async fn a_download_over_several_connections_goes_on_with_the_parts_it_holds() {
         let (lab, records) = lab_over(connections);
         let engine = lab.engine();
 
-        let (id, _paused) = paused_at(&engine, lab.request(&server.url("/apart.bin")), 1024 * KIB).await;
+        let (id, paused) = paused_at(&engine, lab.request(&server.url("/apart.bin")), 1024 * KIB).await;
         let on_record = records.get(id);
         assert!(held(&on_record).len() >= 2, "{:?}", on_record.parts);
         let asked_before = server.requests().len();
@@ -238,6 +213,7 @@ async fn a_download_over_several_connections_goes_on_with_the_parts_it_holds() {
         // Never more connections than the download may have, before the pause or after it.
         assert!(server.peak_connections() <= connections);
         assert_eq!(lab.files(), ["apart.bin"]);
+        assert_private_over(&[&paused.report, &run.report], &[&server]);
     }
 }
 
@@ -250,7 +226,7 @@ async fn a_file_whose_size_no_server_states_goes_on_from_its_cursor() {
     let (lab, records) = lab();
     let engine = lab.engine();
 
-    let (id, _paused) = paused_at(&engine, lab.request(&stage.server.url("/unsized.bin")), 4 * SPAN).await;
+    let (id, paused) = paused_at(&engine, lab.request(&stage.server.url("/unsized.bin")), 4 * SPAN).await;
     let on_record = records.get(id);
     assert_eq!(on_record.total, None);
     assert_eq!(held(&on_record), [(0, on_record.bytes)]);
@@ -263,6 +239,7 @@ async fn a_file_whose_size_no_server_states_goes_on_from_its_cursor() {
     let requests = stage.server.requests()[asked_before..].to_vec();
     assert_eq!(requests[0].range().map(|(first, _)| first), Some(on_record.bytes));
     assert_eq!(run.record.as_ref().unwrap().total, Some(content.len()));
+    assert_private_over(&[&paused.report, &run.report], &[&stage.server]);
 }
 
 #[tokio::test]
@@ -288,7 +265,8 @@ async fn a_download_that_was_paused_with_every_byte_on_the_disk_is_finished_with
     download.pause();
     while download.next_event().await.is_some() {}
     let id = download.id().unwrap();
-    assert_eq!(download.finished().await.outcome, Outcome::Paused);
+    let paused = download.finished().await;
+    assert_eq!(paused.outcome, Outcome::Paused);
     assert_eq!(records.get(id).bytes, content.len());
     tokio::time::sleep(Duration::from_millis(600)).await;
     let asked_before = server.requests().len();
@@ -302,6 +280,7 @@ async fn a_download_that_was_paused_with_every_byte_on_the_disk_is_finished_with
     assert_eq!(completed.integrity, IntegrityLevel::HashVerified);
     assert_eq!(server.requests().len(), asked_before);
     assert_eq!(lab.files(), ["hashed.bin"]);
+    assert_private_over(&[&paused.report, &run.report], &[&server]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -320,7 +299,7 @@ async fn without_a_strong_tag_the_last_bytes_that_are_held_are_compared_before_a
         let (lab, records) = lab();
         let engine = lab.engine();
 
-        let (id, _paused) = paused_at(&engine, lab.request(&stage.server.url("/weak.bin")), 512 * KIB).await;
+        let (id, paused) = paused_at(&engine, lab.request(&stage.server.url("/weak.bin")), 512 * KIB).await;
         let on_record = records.get(id);
         assert_ne!(on_record.identity, IdentityStrength::Strong, "{case}");
         let asked_before = stage.server.requests().len();
@@ -343,6 +322,7 @@ async fn without_a_strong_tag_the_last_bytes_that_are_held_are_compared_before_a
             "{case}"
         );
         assert_nothing_held_was_asked_for(&requests[1..], &held(&on_record));
+        assert_private_over(&[&paused.report, &run.report], &[&stage.server]);
     }
 }
 
@@ -357,7 +337,7 @@ async fn with_parts_that_lie_apart_the_lowest_and_the_highest_are_compared_and_n
     let (lab, records) = lab_over(4);
     let engine = lab.engine();
 
-    let (id, _paused) = paused_at(&engine, lab.request(&server.url("/apart.bin")), 1024 * KIB).await;
+    let (id, paused) = paused_at(&engine, lab.request(&server.url("/apart.bin")), 1024 * KIB).await;
     let on_record = records.get(id);
     let parts = held(&on_record);
     assert_eq!(parts.len(), 4, "{:?}", on_record.parts);
@@ -377,6 +357,7 @@ async fn with_parts_that_lie_apart_the_lowest_and_the_highest_are_compared_and_n
         (highest.1 - OVERLAP.min(highest.1 - highest.0), highest.1)
     );
     assert_nothing_held_was_asked_for(&requests[2..], &parts);
+    assert_private_over(&[&paused.report, &run.report], &[&server]);
 }
 
 #[tokio::test]
@@ -388,7 +369,7 @@ async fn a_part_shorter_than_the_overlap_is_compared_as_far_as_it_reaches() {
     lab.config.block_size = 4 * 1024;
     let engine = lab.engine();
 
-    let (id, _paused) = paused_at(&engine, lab.request(&stage.server.url("/short.bin")), 8 * KIB).await;
+    let (id, paused) = paused_at(&engine, lab.request(&stage.server.url("/short.bin")), 8 * KIB).await;
     let on_record = records.get(id);
     assert!(
         on_record.bytes > 0 && on_record.bytes < OVERLAP,
@@ -404,6 +385,63 @@ async fn a_part_shorter_than_the_overlap_is_compared_as_far_as_it_reaches() {
     let requests = stage.server.requests()[asked_before..].to_vec();
     assert_eq!(asked(&requests)[0], (0, on_record.bytes));
     assert_eq!(asked(&requests)[1].0, on_record.bytes);
+    assert_private_over(&[&paused.report, &run.report], &[&stage.server]);
+}
+
+#[tokio::test]
+async fn with_nothing_on_record_there_is_nothing_to_compare_and_nothing_is_asked_twice() {
+    let content = Content::new(1038, 1024 * KIB);
+    // No validator: whatever was held would be compared before anything is added to it.
+    let file = FileResource::new(content).without_validators();
+    let slow = Arc::new(AtomicBool::new(true));
+    // The server takes its time with its first answer, and the download is paused before it.
+    let server = TestServer::start({
+        let slow = Arc::clone(&slow);
+        move |request| {
+            let reply = file.respond(request);
+            if slow.load(Ordering::SeqCst) {
+                reply.delayed(Duration::from_secs(3))
+            } else {
+                reply
+            }
+        }
+    });
+    let (lab, records) = lab();
+    let engine = lab.engine();
+
+    let mut download = engine.start(lab.request(&server.url("/nothing-yet.bin")));
+    loop {
+        match download.next_event().await {
+            Some(Event::State(DownloadState::Connecting)) => break,
+            Some(_) => {}
+            None => panic!("the download ended before it asked"),
+        }
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    download.pause();
+    while download.next_event().await.is_some() {}
+    let id = download.id().unwrap();
+    let paused = download.finished().await;
+    assert_eq!(paused.outcome, Outcome::Paused);
+    let on_record = records.get(id);
+    assert_eq!((on_record.bytes, on_record.partial_path.clone()), (0, None));
+    let asked_before = server.requests().len();
+    slow.store(false, Ordering::SeqCst);
+
+    let run = resumed(&lab, &lab.engine(), id, Resume::default()).await;
+
+    assert_file_is(&run.completed().path, content);
+    assert!(starts_over(&run).is_empty());
+    // From the first byte, and every byte of the file was asked for once: no stretch was
+    // fetched a second time to be compared.
+    let mut ranges = asked(&server.requests()[asked_before..]);
+    ranges.sort_unstable();
+    assert_eq!(ranges[0].0, 0);
+    for pair in ranges.windows(2) {
+        assert_eq!(pair[0].1, pair[1].0, "{ranges:?}");
+    }
+    assert_eq!(ranges.last().map(|range| range.1), Some(content.len()));
+    assert_private_over(&[&paused.report, &run.report], &[&server]);
 }
 
 #[tokio::test]
@@ -418,7 +456,7 @@ async fn bytes_that_differ_where_nothing_else_does_are_a_changed_file() {
     let (lab, records) = lab();
     let engine = lab.engine();
 
-    let (id, _paused) = paused_at(
+    let (id, paused) = paused_at(
         &engine,
         lab.request(&stage.server.url("/same-looks.bin")),
         512 * KIB,
@@ -442,6 +480,7 @@ async fn bytes_that_differ_where_nothing_else_does_are_a_changed_file() {
         .unwrap();
     assert!(reason.contains("not the ones the server sends now"), "{reason}");
     assert_eq!(run.record.as_ref().unwrap().generation, 1);
+    assert_private_over(&[&paused.report, &run.report], &[&stage.server]);
 }
 
 #[tokio::test]
@@ -454,7 +493,7 @@ async fn on_a_volume_that_could_not_sync_the_overlap_is_compared_with_a_strong_t
     lab.environment.hooks.sink = Some(unsynced);
     let engine = lab.engine();
 
-    let (id, _paused) = paused_at(
+    let (id, paused) = paused_at(
         &engine,
         lab.request(&stage.server.url("/unsynced.bin")),
         512 * KIB,
@@ -474,6 +513,7 @@ async fn on_a_volume_that_could_not_sync_the_overlap_is_compared_with_a_strong_t
     assert_eq!(asked(&requests)[0], (on_record.bytes - OVERLAP, on_record.bytes));
     assert!(requests[0].header("if-range").is_some());
     assert_eq!(asked(&requests)[1].0, on_record.bytes);
+    assert_private_over(&[&paused.report, &run.report], &[&stage.server]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -519,7 +559,7 @@ async fn a_file_that_changed_between_the_runs_starts_over_and_is_the_new_one() {
         let (lab, records) = lab();
         let engine = lab.engine();
 
-        let (id, _paused) = paused_at(
+        let (id, paused) = paused_at(
             &engine,
             lab.request(&stage.server.url("/replaced.bin")),
             512 * KIB,
@@ -536,6 +576,7 @@ async fn a_file_that_changed_between_the_runs_starts_over_and_is_the_new_one() {
         assert_eq!(record.generation, on_record.generation + 1, "{case}");
         assert_eq!(record.total, Some(new_content.len()), "{case}");
         assert_eq!(lab.files(), ["replaced.bin"], "{case}");
+        assert_private_over(&[&paused.report, &run.report], &[&stage.server]);
     }
 }
 
@@ -561,7 +602,7 @@ async fn tags_that_differ_from_answer_to_answer_do_not_cost_a_download_what_it_h
     let (lab, records) = lab();
     let engine = lab.engine();
 
-    let (id, _paused) = paused_at(&engine, lab.request(&server.url("/mirrored.bin")), 512 * KIB).await;
+    let (id, paused) = paused_at(&engine, lab.request(&server.url("/mirrored.bin")), 512 * KIB).await;
     // The tag was set aside while the download ran, and the record says so: the file is known
     // by its size and its date.
     let on_record = records.get(id);
@@ -583,6 +624,7 @@ async fn tags_that_differ_from_answer_to_answer_do_not_cost_a_download_what_it_h
             .all(|request| request.header("if-range").is_none())
     );
     assert_eq!(run.record.as_ref().unwrap().identity, IdentityStrength::Weak);
+    assert_private_over(&[&paused.report, &run.report], &[&server]);
 }
 
 #[tokio::test]
@@ -600,8 +642,7 @@ async fn another_tag_on_a_file_of_the_same_size_and_date_is_a_mirror_only_if_the
         let (lab, records) = lab();
         let engine = lab.engine();
 
-        let (id, _paused) =
-            paused_at(&engine, lab.request(&stage.server.url("/tagged.bin")), 512 * KIB).await;
+        let (id, paused) = paused_at(&engine, lab.request(&stage.server.url("/tagged.bin")), 512 * KIB).await;
         let on_record = records.get(id);
         assert_eq!(on_record.identity, IdentityStrength::Strong, "{case}");
         let asked_before = stage.server.requests().len();
@@ -639,6 +680,7 @@ async fn another_tag_on_a_file_of_the_same_size_and_date_is_a_mirror_only_if_the
                 "{case}"
             );
         }
+        assert_private_over(&[&paused.report, &run.report], &[&stage.server]);
     }
 }
 
@@ -675,6 +717,7 @@ async fn a_server_that_honours_ranges_no_more_is_asked_twice_again_and_then_the_
     assert_eq!(run.report.partial_path, paused.report.partial_path);
     let partial = paused.report.partial_path.clone().unwrap();
     assert!(std::fs::read(&partial).unwrap() == content.bytes(0..on_record.bytes));
+    assert_private_over(&[&paused.report, &run.report], &[&stage.server]);
 }
 
 #[tokio::test]
@@ -700,7 +743,7 @@ async fn an_address_that_leads_elsewhere_now_is_followed_and_the_download_goes_o
     let (lab, records) = lab();
     let engine = lab.engine();
 
-    let (id, _paused) = paused_at(&engine, lab.request(&server.url("/file.bin")), 512 * KIB).await;
+    let (id, paused) = paused_at(&engine, lab.request(&server.url("/file.bin")), 512 * KIB).await;
     let on_record = records.get(id);
     assert!(on_record.final_url.as_deref().unwrap().contains("/signed/old/"));
     let asked_before = server.requests().len();
@@ -742,6 +785,7 @@ async fn an_address_that_leads_elsewhere_now_is_followed_and_the_download_goes_o
             .unwrap()
             .contains("/signed/new/")
     );
+    assert_private_over(&[&paused.report, &run.report], &[&server]);
 }
 
 #[tokio::test]
@@ -792,6 +836,7 @@ async fn an_address_that_has_expired_leaves_the_download_waiting_with_what_it_ho
         );
         assert_eq!(lab.files().len(), 1, "{case}");
         assert!(lab.files()[0].ends_with(".dlmpart"), "{case}");
+        assert_private_over(&[&paused.report, &run.report], &[&server]);
     }
 }
 
@@ -820,7 +865,7 @@ async fn credentials_of_the_address_are_kept_for_the_run_and_never_on_record() {
     let url = format!("http://carol:pa55word@files.test:{}/private.bin", server.port());
 
     // Paused and taken up again by the engine that started it: the credentials go with it.
-    let (id, _paused) = paused_at(&engine, lab.request(&url), 256 * KIB).await;
+    let (id, paused) = paused_at(&engine, lab.request(&url), 256 * KIB).await;
     let asked_before = server.requests().len();
     let mut download = engine.resume(id, Resume::default()).await.unwrap();
     let mut progress = download.watch_progress();
@@ -829,7 +874,8 @@ async fn credentials_of_the_address_are_kept_for_the_run_and_never_on_record() {
     }
     download.pause();
     while download.next_event().await.is_some() {}
-    assert_eq!(download.finished().await.outcome, Outcome::Paused);
+    let paused_again = download.finished().await;
+    assert_eq!(paused_again.outcome, Outcome::Paused);
     let requests = server.requests()[asked_before..].to_vec();
     assert!(!requests.is_empty());
     assert!(
@@ -852,6 +898,7 @@ async fn credentials_of_the_address_are_kept_for_the_run_and_never_on_record() {
     // What was held is kept for when they are given.
     assert_eq!(run.record.as_ref().unwrap().bytes, on_record.bytes);
     assert_eq!(lab.files().len(), 1);
+    assert_private_over(&[&paused.report, &paused_again.report, &run.report], &[&server]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -908,6 +955,7 @@ async fn a_partial_file_that_is_gone_waits_for_the_user_and_starting_over_works(
     );
 
     // The user decides to start over.
+    let waiting = run;
     let start_over = Resume {
         start_over: true,
         ..Resume::default()
@@ -918,6 +966,7 @@ async fn a_partial_file_that_is_gone_waits_for_the_user_and_starting_over_works(
     let record = run.record.clone().unwrap();
     assert_eq!(record.generation, on_record.generation + 1);
     assert_eq!(lab.files(), ["gone.bin"]);
+    assert_private_over(&[&paused.report, &waiting.report, &run.report], &[&stage.server]);
 }
 
 #[tokio::test]
@@ -981,6 +1030,7 @@ async fn a_partial_file_that_is_not_what_its_record_says_is_not_trusted() {
         } else {
             assert_eq!(lab.files(), ["damaged.bin"], "{case}");
         }
+        assert_private_over(&[&paused.report, &run.report], &[&stage.server]);
     }
 }
 
@@ -1032,6 +1082,7 @@ async fn a_record_that_lags_behind_its_file_asks_again_for_what_it_does_not_clai
     let requests = stage.server.requests()[asked_before..].to_vec();
     assert_eq!(requests[0].range().map(|(first, _)| first), Some(on_record.bytes));
     assert_nothing_held_was_asked_for(&requests, &held(&on_record));
+    assert_private_over(&[&stopped.report, &run.report], &[&stage.server]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1066,6 +1117,54 @@ async fn a_stream_that_was_paused_starts_over_and_says_so() {
     // The same partial file was used again, emptied, and the file has the name it had.
     assert_eq!(lab.files(), ["stream.bin"]);
     assert!(!partial.exists());
+    assert_private_over(&[&paused.report, &run.report], &[&stage.server]);
+}
+
+#[tokio::test]
+async fn a_file_that_arrives_encoded_is_kept_at_a_pause_and_starts_over_when_it_is_taken_up() {
+    let content = Content::new(1076, 1024 * KIB);
+    // The server sends the file under a content encoding nobody asked for. What arrives is
+    // decoded as it comes, and no part of such a stream can be asked for again.
+    let encoded = gzip(&content.to_vec());
+    let slow = Arc::new(AtomicBool::new(true));
+    let server = TestServer::start({
+        let slow = Arc::clone(&slow);
+        move |_request| {
+            let reply = Reply::bytes(200, encoded.clone())
+                .with_header("Content-Encoding", "gzip")
+                .with_header("ETag", "\"encoded-1\"");
+            if slow.load(Ordering::SeqCst) {
+                reply.throttled(512 * KIB)
+            } else {
+                reply
+            }
+        }
+    });
+    let (lab, records) = lab();
+    let engine = lab.engine();
+
+    let (id, paused) = paused_at(&engine, lab.request(&server.url("/encoded.bin")), 4 * SPAN).await;
+    // The pause keeps the file, and nothing of it is on record.
+    let on_record = records.get(id);
+    assert_eq!((on_record.bytes, on_record.range_support), (0, RangeSupport::No));
+    let partial = paused.report.partial_path.clone().unwrap();
+    assert!(std::fs::metadata(&partial).unwrap().len() >= 4 * SPAN);
+    slow.store(false, Ordering::SeqCst);
+
+    let run = resumed(&lab, &lab.engine(), id, Resume::default()).await;
+
+    // It starts over, says so, and the file is the decoded one.
+    assert_file_is(&run.completed().path, content);
+    assert!(
+        run.notes()
+            .iter()
+            .any(|note| note.contains("cannot be continued") && note.contains("first byte")),
+        "{:?}",
+        run.notes()
+    );
+    assert_eq!(lab.files(), ["encoded.bin"]);
+    assert!(!partial.exists());
+    assert_private_over(&[&paused.report, &run.report], &[&server]);
 }
 
 #[tokio::test]
@@ -1102,6 +1201,7 @@ async fn a_download_that_waits_because_a_file_is_in_the_way_is_answered_with_ano
         (record.file_name.as_str(), record.base_name.as_deref()),
         ("taken (1).bin", Some("taken.bin"))
     );
+    assert_private_over(&[&first.report, &run.report], &[&server]);
 }
 
 #[tokio::test]
@@ -1113,7 +1213,7 @@ async fn a_name_that_was_taken_between_the_runs_is_a_matter_for_the_policy_at_th
     let mut request = lab.request(&stage.server.url("/contested.bin"));
     request.conflict = ConflictPolicy::Rename;
 
-    let (id, _paused) = paused_at(&engine, request, 512 * KIB).await;
+    let (id, paused) = paused_at(&engine, request, 512 * KIB).await;
     // While the download rests, something else takes its name.
     std::fs::write(lab.path().join("contested.bin"), b"someone else's").unwrap();
     stage.hurries();
@@ -1127,6 +1227,7 @@ async fn a_name_that_was_taken_between_the_runs_is_a_matter_for_the_policy_at_th
         std::fs::read(lab.path().join("contested.bin")).unwrap(),
         b"someone else's"
     );
+    assert_private_over(&[&paused.report, &run.report], &[&stage.server]);
 }
 
 #[tokio::test]
@@ -1136,7 +1237,7 @@ async fn a_download_is_started_over_when_the_user_asks_for_it() {
     let (lab, records) = lab();
     let engine = lab.engine();
 
-    let (id, _paused) = paused_at(&engine, lab.request(&stage.server.url("/again.bin")), 512 * KIB).await;
+    let (id, paused) = paused_at(&engine, lab.request(&stage.server.url("/again.bin")), 512 * KIB).await;
     let asked_before = stage.server.requests().len();
     stage.hurries();
     let start_over = Resume {
@@ -1159,6 +1260,7 @@ async fn a_download_is_started_over_when_the_user_asks_for_it() {
     });
     assert!(gave_up);
     assert_eq!(lab.files(), ["again.bin"]);
+    assert_private_over(&[&paused.report, &run.report], &[&stage.server]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1211,6 +1313,7 @@ async fn a_download_that_runs_is_not_started_a_second_time_and_a_complete_one_is
         ResumeError::NoRecords
     );
     assert!(eventually(|| engine.activity().is_at_rest()).await);
+    assert_private(&finished.report, &[&stage.server]);
 }
 
 #[tokio::test]
@@ -1240,7 +1343,8 @@ async fn pause_and_resume_in_one_breath() {
             Err(other) => panic!("{other}"),
         }
     }
-    assert_eq!(download.finished().await.outcome, Outcome::Paused);
+    let paused = download.finished().await;
+    assert_eq!(paused.outcome, Outcome::Paused);
     stage.hurries();
     let mut again = again.expect("the download came to rest");
     while again.next_event().await.is_some() {}
@@ -1252,6 +1356,7 @@ async fn pause_and_resume_in_one_breath() {
     assert_file_is(&completed.path, content);
     assert_eq!(finished.report.generation, 0);
     lab.witness.as_ref().unwrap().assert_no_record_was_ahead();
+    assert_private_over(&[&paused.report, &finished.report], &[&stage.server]);
 }
 
 #[tokio::test]
@@ -1280,7 +1385,8 @@ async fn a_wait_that_is_on_record_is_waited_out_by_a_download_that_starts_by_its
         .expect("a moment for the next attempt");
     // The engine ends in order while the download waits. The wait stays on record.
     engine.end_in_order().await;
-    assert_eq!(download.finished().await.outcome, Outcome::Requeued);
+    let requeued = download.finished().await;
+    assert_eq!(requeued.outcome, Outcome::Requeued);
     let on_record = records.get(id);
     assert_eq!(
         (on_record.state, on_record.next_retry_at),
@@ -1313,7 +1419,7 @@ async fn a_wait_that_is_on_record_is_waited_out_by_a_download_that_starts_by_its
         }
     }
     download.stop();
-    download.finished().await;
+    let waited = download.finished().await;
     assert_eq!(states[0], DownloadState::WaitingRetry);
     let waits = waiting.clock.waits();
     assert!(
@@ -1337,7 +1443,7 @@ async fn a_wait_that_is_on_record_is_waited_out_by_a_download_that_starts_by_its
         }
     }
     download.stop();
-    download.finished().await;
+    let asked = download.finished().await;
     assert!(server.requests().len() > asked_before);
     assert!(
         impatient
@@ -1346,4 +1452,112 @@ async fn a_wait_that_is_on_record_is_waited_out_by_a_download_that_starts_by_its
             .first()
             .is_none_or(|wait| *wait >= Duration::from_secs(100))
     );
+    assert_private_over(&[&requeued.report, &waited.report, &asked.report], &[&server]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn three_downloads_that_were_paused_are_taken_up_together_and_recorded_together() {
+    let (mut lab, records) = lab();
+    // A tick that is longer than the time between two writes of a download at this speed: at
+    // every tick each of the three has something new on the disk.
+    lab.config.checkpoint_interval = Duration::from_millis(200);
+    let engine = lab.engine();
+    let hurried = Arc::new(AtomicBool::new(false));
+    let mut servers = Vec::new();
+    let mut downloads = Vec::new();
+    for seed in 0..3_u64 {
+        let content = Content::new(1090 + seed, 2 * 1024 * KIB);
+        let file = FileResource::new(content);
+        let server = TestServer::start({
+            let hurried = Arc::clone(&hurried);
+            move |request| {
+                let reply = file.respond(request);
+                if hurried.load(Ordering::SeqCst) {
+                    reply
+                } else {
+                    reply.throttled(256 * KIB)
+                }
+            }
+        });
+        let mut request = lab.request(&server.url("/one-of-three.bin"));
+        request.file_name = Some(format!("one-of-three-{seed}.bin"));
+        downloads.push(engine.start(request));
+        servers.push((server, content));
+    }
+
+    // All three are paused when each has four spans.
+    for download in &downloads {
+        let mut progress = download.watch_progress();
+        while progress.borrow_and_update().bytes < 4 * SPAN {
+            progress.changed().await.unwrap();
+        }
+    }
+    for download in &downloads {
+        download.pause();
+    }
+    let mut paused = Vec::new();
+    let mut ids = Vec::new();
+    for mut download in downloads {
+        while download.next_event().await.is_some() {}
+        ids.push(download.id().unwrap());
+        let finished = download.finished().await;
+        assert_eq!(finished.outcome, Outcome::Paused);
+        paused.push(finished);
+    }
+    let held: Vec<u64> = ids.iter().map(|id| records.get(*id).bytes).collect();
+    assert!(held.iter().all(|bytes| *bytes >= 4 * SPAN), "{held:?}");
+    let writes_before = records.writes().len();
+    let asked_before: Vec<usize> = servers
+        .iter()
+        .map(|(server, _)| server.requests().len())
+        .collect();
+
+    // The program is ended in between. The next one takes all three up at once.
+    let next = lab.engine();
+    let mut resumed = Vec::new();
+    for id in &ids {
+        resumed.push(next.resume(*id, Resume::default()).await.unwrap());
+    }
+    assert_eq!(next.activity().downloads, 3);
+    // While they run, one tick records the three in one transaction, more than once.
+    let together = || {
+        records.writes()[writes_before..]
+            .iter()
+            .filter(|write| matches!(write, Write::Checkpoint(batch) if batch.len() == 3))
+            .count()
+    };
+    assert!(eventually(|| together() >= 2).await, "{:?}", records.writes());
+    hurried.store(true, Ordering::SeqCst);
+
+    for (index, mut download) in resumed.into_iter().enumerate() {
+        let mut events = Vec::new();
+        while let Some(event) = download.next_event().await {
+            events.push(event);
+        }
+        let finished = download.finished().await;
+        let (server, content) = &servers[index];
+        let Outcome::Completed(completed) = &finished.outcome else {
+            panic!("download {index}: {:?}", finished.outcome);
+        };
+        assert_file_is(&completed.path, *content);
+        // It went on from what it held, and asked for nothing of that again.
+        assert!(
+            matches!(&events[0], Event::Resumed { held: taken_up, .. } if *taken_up == held[index]),
+            "download {index}: {:?}",
+            events[0]
+        );
+        let on_record = records.get(ids[index]);
+        assert_eq!(on_record.state, DownloadState::Completed);
+        for request in &server.requests()[asked_before[index]..] {
+            let (first, _) = request.range().expect("a request for a part of the file");
+            assert!(
+                first >= held[index],
+                "download {index}: bytes from {first} were asked for"
+            );
+        }
+        assert_private_over(&[&paused[index].report, &finished.report], &[server]);
+    }
+    assert!(eventually(|| next.activity().is_at_rest()).await);
+    lab.witness.as_ref().unwrap().assert_no_record_was_ahead();
+    assert_eq!(lab.files().len(), 3);
 }

@@ -1,4 +1,5 @@
-//! Content encodings, for the tests of servers that apply one although none was asked for.
+//! Content encodings, for the tests of servers that apply one although none was asked for; and
+//! base64, for the tests that look for credentials where they must not be.
 
 use std::io::Write as _;
 
@@ -38,11 +39,55 @@ pub fn raw_deflate(bytes: &[u8]) -> Vec<u8> {
     encoder.finish().expect("writing to memory")
 }
 
+/// `bytes` in base64 with padding (RFC 4648, section 4), as basic authentication writes a user
+/// and a password. Written out here, so that a test that looks for credentials does not look
+/// with the encoder of the code it tests.
+pub fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for group in bytes.chunks(3) {
+        let padded = [
+            group[0],
+            group.get(1).copied().unwrap_or(0),
+            group.get(2).copied().unwrap_or(0),
+        ];
+        let value = u32::from(padded[0]) << 16 | u32::from(padded[1]) << 8 | u32::from(padded[2]);
+        for position in 0..4 {
+            if position <= group.len() {
+                text.push(char::from(
+                    ALPHABET[(value >> (18 - 6 * position) & 0x3F) as usize],
+                ));
+            } else {
+                text.push('=');
+            }
+        }
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use std::io::Read as _;
 
     use super::*;
+
+    #[test]
+    fn base64_agrees_with_the_examples_of_its_standard() {
+        // RFC 4648, section 10.
+        for (plain, encoded) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64(plain.as_bytes()), encoded);
+        }
+        // And every value of the alphabet's last two places.
+        assert_eq!(base64(&[0xFB, 0xFF, 0xBF]), "+/+/");
+    }
 
     const TEXT: &[u8] = b"the same words again and again and again and again and again";
 

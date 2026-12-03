@@ -1636,6 +1636,7 @@ mod tests {
         let (code, printed) = harness(&["resume", "--all", "--data-dir", data_dir.to_str().unwrap()]).await;
         assert_eq!(code, EXIT_COMPLETED, "{printed}");
         assert!(printed.contains("nothing to take up"), "{printed}");
+        assert_nothing_of_the_files_is_in_the_database(&data_dir, &[content]);
         server.assert_downloads_only();
     }
 
@@ -1712,6 +1713,7 @@ mod tests {
             );
         }
         assert_eq!(listed(data.path()).await[0]["state"], "completed");
+        assert_nothing_of_the_files_is_in_the_database(data.path(), &[content]);
         server.assert_downloads_only();
     }
 
@@ -1786,6 +1788,7 @@ mod tests {
             );
         }
         assert_eq!(names_in(folder.path()), ["queued.bin", "stopped.bin"]);
+        assert_nothing_of_the_files_is_in_the_database(data.path(), &[content]);
     }
 
     #[tokio::test]
@@ -2015,5 +2018,713 @@ mod tests {
             std::fs::read(damaged.path().join(aside)).unwrap(),
             vec![0x5A_u8; 8_192]
         );
+    }
+
+    // -------------------------------------------------------------------------------------------
+    // What a data folder holds, and what is printed (docs/phase-4c-plan.md, section 8, layer 4)
+    // -------------------------------------------------------------------------------------------
+
+    use std::collections::{BTreeSet, HashSet};
+    use std::time::Instant;
+
+    use test_support::encoding::base64;
+
+    /// The length of the stretches of a file that are looked for in a database.
+    const STRETCH: usize = 16;
+
+    /// Every stretch of [`STRETCH`] bytes of the file that begins at a multiple of eight. Any 23
+    /// bytes of the file, wherever they begin, hold one of them whole.
+    fn stretches_of(content: Content) -> HashSet<[u8; STRETCH]> {
+        let bytes = content.to_vec();
+        (0..bytes.len())
+            .step_by(8)
+            .filter_map(|start| bytes.get(start..start + STRETCH))
+            .filter_map(|stretch| <[u8; STRETCH]>::try_from(stretch).ok())
+            .collect()
+    }
+
+    /// Where in `bytes` a stretch of a file stands, if one does.
+    fn file_content_in(stretches: &HashSet<[u8; STRETCH]>, bytes: &[u8]) -> Option<usize> {
+        bytes
+            .windows(STRETCH)
+            .position(|window| stretches.contains(window))
+    }
+
+    fn holds(bytes: &[u8], text: &str) -> bool {
+        !text.is_empty() && bytes.windows(text.len()).any(|window| window == text.as_bytes())
+    }
+
+    /// The database of a data folder and its write-ahead log, read again and again while runs go
+    /// on: what a scan of the folder would find at any of those moments.
+    struct Looks {
+        data: PathBuf,
+        stretches: HashSet<[u8; STRETCH]>,
+        /// Text that must not be in the folder.
+        secrets: Vec<String>,
+        last: Option<Instant>,
+        looks: usize,
+        /// How often the write-ahead log was there and held something.
+        with_a_log: usize,
+        /// The largest the database was, in bytes.
+        largest: u64,
+        /// What was found that must not be there.
+        found: Vec<String>,
+    }
+
+    impl Looks {
+        fn new(data: &Path, contents: &[Content], secrets: &[&str]) -> Self {
+            Self {
+                data: data.to_owned(),
+                stretches: contents
+                    .iter()
+                    .flat_map(|content| stretches_of(*content))
+                    .collect(),
+                secrets: secrets.iter().map(|secret| (*secret).to_owned()).collect(),
+                last: None,
+                looks: 0,
+                with_a_log: 0,
+                largest: 0,
+                found: Vec::new(),
+            }
+        }
+
+        /// Looks, unless the last look was less than 200 ms ago.
+        fn look(&mut self) {
+            if self
+                .last
+                .is_none_or(|last| last.elapsed() >= Duration::from_millis(200))
+            {
+                self.look_now();
+            }
+        }
+
+        fn look_now(&mut self) {
+            self.last = Some(Instant::now());
+            self.looks += 1;
+            for (name, is_the_log) in [("dlm.sqlite3", false), ("dlm.sqlite3-wal", true)] {
+                let Ok(bytes) = std::fs::read(self.data.join(name)) else {
+                    continue;
+                };
+                if is_the_log {
+                    self.with_a_log += usize::from(!bytes.is_empty());
+                } else {
+                    self.largest = self.largest.max(bytes.len() as u64);
+                }
+                if let Some(at) = file_content_in(&self.stretches, &bytes) {
+                    self.found.push(format!("bytes of a file at byte {at} of {name}"));
+                }
+                for secret in &self.secrets {
+                    if holds(&bytes, secret) {
+                        self.found.push(format!("`{secret}` in {name}"));
+                    }
+                }
+            }
+        }
+    }
+
+    /// After a test download with a data folder: nothing of the file is in the database
+    /// (docs/database.md, section 3.1).
+    #[track_caller]
+    fn assert_nothing_of_the_files_is_in_the_database(data: &Path, contents: &[Content]) {
+        let mut looks = Looks::new(data, contents, &[]);
+        looks.look_now();
+        assert!(looks.largest > 0, "no database in {}", data.display());
+        assert!(looks.found.is_empty(), "{:?}", looks.found);
+    }
+
+    /// A server for `file` that sends slowly on each connection.
+    fn slow_server(file: FileResource, bytes_per_second: u64) -> TestServer {
+        TestServer::start(move |request| file.respond(request).throttled(bytes_per_second))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn nothing_of_a_file_is_in_the_database_or_in_its_log() {
+        let content = Content::new(361, 3 * 1024 * 1024);
+        // A file that cannot be told by a strong tag: when it is taken up, the end of what is
+        // held is read from the partial file and compared with what the server sends. That is
+        // the one place where the engine reads a file it has written.
+        let server = slow_server(FileResource::new(content).with_weak_tag(), 1024 * 1024);
+        let folder = scratch_dir();
+        let data = scratch_dir();
+        let data_dir = data.path().to_str().unwrap().to_owned();
+        let mut looks = Looks::new(data.path(), &[content], &[]);
+
+        // A checkpoint every 50 ms, and a look at the database and its log every 200 ms. Paused
+        // when the second request is out: the first mebibyte has arrived.
+        let (code, printed) = harness_told(
+            &[
+                "download",
+                &server.url("/scanned.bin"),
+                "--dir",
+                folder.path().to_str().unwrap(),
+                "--data-dir",
+                &data_dir,
+                "--checkpoint-interval",
+                "50",
+                "--events",
+                "json",
+            ],
+            Word::Pause,
+            || {
+                looks.look();
+                server.requests().len() >= 2
+            },
+        )
+        .await;
+        assert_eq!(code, EXIT_INTERRUPTED, "{printed}");
+        let held = last_object(&printed)["bytes"].as_u64().unwrap();
+        assert!(held > 0 && held < content.len(), "{held}");
+        looks.look_now();
+        let asked_before = server.requests().len();
+
+        // The next run takes it up and goes to the end, watched in the same way.
+        let (code, printed) = harness_told(
+            &[
+                "resume",
+                "1",
+                "--data-dir",
+                &data_dir,
+                "--checkpoint-interval",
+                "50",
+                "--events",
+                "json",
+            ],
+            Word::Pause,
+            || {
+                looks.look();
+                false
+            },
+        )
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        assert_eq!(
+            hex(&sha256_of_file(&folder.path().join("scanned.bin")).unwrap()),
+            content.sha256_hex()
+        );
+        // The comparison was made: the first request of the second run asked again for the 64 KiB
+        // before the end of what was held.
+        let compared = server.requests()[asked_before].range();
+        assert_eq!(compared, Some((held - 64 * 1024, Some(held - 1))));
+
+        // The database as the run left it, closed in order.
+        looks.look_now();
+        assert!(looks.found.is_empty(), "{:?}", looks.found);
+        // The looks were real ones: the log was there, with something in it, while the runs went
+        // on.
+        assert!(
+            looks.looks >= 8 && looks.with_a_log >= 5,
+            "{} looks, {} of them with a log",
+            looks.looks,
+            looks.with_a_log
+        );
+        // What such a look can find, it finds: the same search over the database with 32 bytes
+        // of the file behind it, which begin at no multiple of eight.
+        let mut planted = std::fs::read(data.path().join("dlm.sqlite3")).unwrap();
+        assert!(file_content_in(&looks.stretches, &planted).is_none());
+        planted.extend_from_slice(&content.bytes(1_000_003..1_000_035));
+        assert_eq!(
+            file_content_in(&looks.stretches, &planted),
+            Some(planted.len() - 32 + 5)
+        );
+        server.assert_downloads_only();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_secrets_of_an_address_are_not_in_the_database_and_not_in_what_is_printed() {
+        // Values that exist nowhere but in this test.
+        const USER: &str = "canary-user-52ab";
+        const PASSWORD: &str = "canary-password-c08e";
+        // In the query of the address the user gave.
+        const QUERY: &str = "canary-query-3f71";
+        // In the query of the address a redirect led to.
+        const TOKEN: &str = "canary-token-9d46";
+
+        let content = Content::new(362, 2 * 1024 * 1024);
+        let file = FileResource::new(content);
+        let encoded = base64(format!("{USER}:{PASSWORD}").as_bytes());
+        let credentials = format!("Basic {encoded}");
+        // A server that wants the user and the password with every request, and sends whoever
+        // asks for the address the user was given on to an address with a token in it.
+        let server = TestServer::start({
+            let credentials = credentials.clone();
+            move |request| {
+                if request.header("authorization") != Some(credentials.as_str()) {
+                    return Reply::empty(401).with_header("WWW-Authenticate", "Basic realm=\"files\"");
+                }
+                match request.path() {
+                    "/given.bin" => Reply::redirect(302, &format!("/signed/held.bin?token={TOKEN}")),
+                    "/signed/held.bin" => file.respond(request).throttled(1024 * 1024),
+                    _ => Reply::empty(404),
+                }
+            }
+        });
+        let folder = scratch_dir();
+        let data = scratch_dir();
+        let data_dir = data.path().to_str().unwrap().to_owned();
+        let url = format!(
+            "http://{USER}:{PASSWORD}@{}/given.bin?session={QUERY}",
+            server.address()
+        );
+        let mut looks = Looks::new(
+            data.path(),
+            &[content],
+            &[USER, PASSWORD, encoded.as_str(), TOKEN],
+        );
+
+        // Paused when the redirect and two parts of the file have been asked for.
+        let mut everything_printed = String::new();
+        let (code, printed) = harness_told(
+            &[
+                "download",
+                &url,
+                "--dir",
+                folder.path().to_str().unwrap(),
+                "--data-dir",
+                &data_dir,
+                "--checkpoint-interval",
+                "50",
+                "--events",
+                "json",
+            ],
+            Word::Pause,
+            || {
+                looks.look();
+                server.requests().len() >= 3
+            },
+        )
+        .await;
+        assert_eq!(code, EXIT_INTERRUPTED, "{printed}");
+        assert!(last_object(&printed)["bytes"].as_u64().unwrap() > 0, "{printed}");
+        everything_printed.push_str(&printed);
+        looks.look_now();
+        // The credentials and both queries went to the server, and to nothing else.
+        let requests = server.requests();
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.header("authorization") == Some(credentials.as_str()))
+        );
+        assert_eq!(requests[0].target, format!("/given.bin?session={QUERY}"));
+        assert_eq!(requests[1].target, format!("/signed/held.bin?token={TOKEN}"));
+
+        // What is on record is listed, in both formats.
+        for format in ["text", "json"] {
+            let (code, printed) = harness(&["list", "--data-dir", &data_dir, "--events", format]).await;
+            assert_eq!(code, EXIT_COMPLETED, "{printed}");
+            assert!(printed.contains("paused"), "{printed}");
+            everything_printed.push_str(&printed);
+        }
+
+        // The database, at every look so far and as that run left it: the user, the password,
+        // their encoding and the token of the address the redirect led to are not in it.
+        looks.look_now();
+        assert!(looks.found.is_empty(), "{:?}", looks.found);
+
+        // The next run of the program takes the download up. The record has no credentials to
+        // give it, the server asks for them, and the user is to decide.
+        let asked_before = server.requests().len();
+        let (code, printed) = harness_told(
+            &["resume", "1", "--data-dir", &data_dir, "--events", "json"],
+            Word::Pause,
+            || {
+                looks.look();
+                false
+            },
+        )
+        .await;
+        assert_eq!(code, EXIT_DECISION, "{printed}");
+        let finished = last_object(&printed);
+        assert_eq!(
+            (&finished["outcome"], &finished["code"]),
+            (&json("needs_attention"), &json("auth_required")),
+            "{printed}"
+        );
+        everything_printed.push_str(&printed);
+        // It asked the address the user gave, with its query and without credentials.
+        let asked = &server.requests()[asked_before..];
+        assert_eq!(asked[0].target, format!("/given.bin?session={QUERY}"));
+        assert!(
+            asked
+                .iter()
+                .all(|request| request.header("authorization").is_none())
+        );
+
+        // And the same holds after the second run.
+        looks.look_now();
+        assert!(looks.found.is_empty(), "{:?}", looks.found);
+        assert!(looks.with_a_log >= 2, "{} looks with a log", looks.with_a_log);
+        // The address the user gave is, with its query: a download cannot be taken up without
+        // it. Finding it also shows that this search finds text in the database.
+        let database = std::fs::read(data.path().join("dlm.sqlite3")).unwrap();
+        assert!(holds(&database, QUERY));
+        assert!(holds(&database, "/given.bin"));
+
+        // What the program printed: none of the four, and not the query the user gave either.
+        for secret in [USER, PASSWORD, encoded.as_str(), TOKEN, QUERY] {
+            assert!(
+                !everything_printed.contains(secret),
+                "`{secret}` was printed:\n{everything_printed}"
+            );
+        }
+        assert!(everything_printed.contains("/given.bin"), "{everything_printed}");
+        server.assert_downloads_only();
+    }
+
+    /// Every file and folder below `root`, as paths from it with `/` between their parts. The
+    /// eight characters that tell one partial file from another of the same name are written
+    /// as `*`.
+    fn everything_below(root: &Path) -> BTreeSet<String> {
+        let mut names = BTreeSet::new();
+        let mut folders = vec![root.to_owned()];
+        while let Some(folder) = folders.pop() {
+            let Ok(entries) = std::fs::read_dir(&folder) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                let name = path
+                    .strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                names.insert(without_the_mark_of_a_partial_file(&name));
+                if path.is_dir() {
+                    folders.push(path);
+                }
+            }
+        }
+        names
+    }
+
+    /// `name.bin.1a2b3c4d.dlmpart` as `name.bin.*.dlmpart`, and any other name as it is.
+    fn without_the_mark_of_a_partial_file(name: &str) -> String {
+        let Some(stem) = name.strip_suffix(".dlmpart") else {
+            return name.to_owned();
+        };
+        match stem.rsplit_once('.') {
+            Some((before, mark)) if mark.len() == 8 && mark.bytes().all(|byte| byte.is_ascii_hexdigit()) => {
+                format!("{before}.*.dlmpart")
+            }
+            _ => name.to_owned(),
+        }
+    }
+
+    /// What a download manager of this project would leave in a folder: a database, a lock, a
+    /// partial file, or a file of this test.
+    fn looks_like_ours(name: &str) -> bool {
+        name.contains("dlm.sqlite3")
+            || name.contains("engine.lock")
+            || name.ends_with(".dlmpart")
+            || name.contains("canary-name-6b1d")
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn with_a_data_folder_the_program_writes_into_it_and_into_the_destination_and_nowhere_else() {
+        let content = Content::new(363, 3 * 1024 * 1024);
+        let server = slow_server(FileResource::new(content), 1024 * 1024);
+        // One folder for everything this test may create, so that anything beside the data
+        // folder and the destination shows.
+        let root = scratch_dir();
+        let destination = root.path().join("destination");
+        let data = root.path().join("data");
+        std::fs::create_dir(&destination).unwrap();
+        let data_dir = data.to_str().unwrap().to_owned();
+        // Where a program that did not keep to its folders might write: the system's folder for
+        // temporary files, and the folders of the application itself.
+        let elsewhere: Vec<PathBuf> = [
+            Some(test_support::system_temporary_folder()),
+            application_partials_folder().and_then(|partials| partials.parent().map(Path::to_owned)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let ours_elsewhere = || -> BTreeSet<String> {
+            elsewhere
+                .iter()
+                .flat_map(|folder| {
+                    std::fs::read_dir(folder)
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .map(|entry| entry.path().to_string_lossy().into_owned())
+                        .filter(|name| looks_like_ours(name))
+                })
+                .collect()
+        };
+        let before = ours_elsewhere();
+        let mut seen = BTreeSet::new();
+
+        // Paused when the second request is out, and taken up by the next run.
+        let (code, printed) = harness_told(
+            &[
+                "download",
+                &server.url("/created.bin"),
+                "--dir",
+                destination.to_str().unwrap(),
+                "--name",
+                "canary-name-6b1d.bin",
+                "--data-dir",
+                &data_dir,
+                "--checkpoint-interval",
+                "50",
+                "--events",
+                "none",
+            ],
+            Word::Pause,
+            || {
+                seen.extend(everything_below(root.path()));
+                server.requests().len() >= 2
+            },
+        )
+        .await;
+        assert_eq!(code, EXIT_INTERRUPTED, "{printed}");
+        // At rest: the database and the lock, and the partial file in the destination.
+        assert_eq!(
+            everything_below(root.path()),
+            [
+                "data",
+                "data/dlm.sqlite3",
+                "data/engine.lock",
+                "destination",
+                "destination/canary-name-6b1d.bin.*.dlmpart",
+            ]
+            .map(str::to_owned)
+            .into()
+        );
+        let (code, printed) = harness_told(
+            &["resume", "--all", "--data-dir", &data_dir, "--events", "none"],
+            Word::Pause,
+            || {
+                seen.extend(everything_below(root.path()));
+                false
+            },
+        )
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        assert_eq!(
+            hex(&sha256_of_file(&destination.join("canary-name-6b1d.bin")).unwrap()),
+            content.sha256_hex()
+        );
+
+        // At the end: the database, the lock, and the file.
+        assert_eq!(
+            everything_below(root.path()),
+            [
+                "data",
+                "data/dlm.sqlite3",
+                "data/engine.lock",
+                "destination",
+                "destination/canary-name-6b1d.bin",
+            ]
+            .map(str::to_owned)
+            .into()
+        );
+        // And while the runs went on, the two side files of the database beside those, and
+        // nothing else at any moment.
+        seen.extend(everything_below(root.path()));
+        assert_eq!(
+            seen,
+            [
+                "data",
+                "data/dlm.sqlite3",
+                "data/dlm.sqlite3-shm",
+                "data/dlm.sqlite3-wal",
+                "data/engine.lock",
+                "destination",
+                "destination/canary-name-6b1d.bin",
+                "destination/canary-name-6b1d.bin.*.dlmpart",
+            ]
+            .map(str::to_owned)
+            .into()
+        );
+        // Nothing of it appeared in the system's temporary folder or in the application's own.
+        assert_eq!(ours_elsewhere(), before);
+        assert_nothing_of_the_files_is_in_the_database(&data, &[content]);
+        server.assert_downloads_only();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_database_grows_by_the_record_of_a_download_and_not_with_its_checkpoints() {
+        let folder = scratch_dir();
+        let data = scratch_dir();
+        let data_dir = data.path().to_str().unwrap().to_owned();
+        let database = data.path().join("dlm.sqlite3");
+
+        // A first download, so that the database exists with one record in it.
+        let small = Content::new(364, 10_000);
+        let small_server = file_server(small);
+        let (code, printed) = harness(&[
+            "download",
+            &small_server.url("/small.bin"),
+            "--dir",
+            folder.path().to_str().unwrap(),
+            "--data-dir",
+            &data_dir,
+            "--events",
+            "none",
+        ])
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        let before = std::fs::metadata(&database).unwrap().len();
+
+        // A second one that is recorded again and again while it runs: a checkpoint every 20 ms
+        // for about four seconds, a pause in the middle, and the next run to the end.
+        let content = Content::new(365, 4 * 1024 * 1024);
+        let server = slow_server(FileResource::new(content), 1024 * 1024);
+        let mut looks = Looks::new(data.path(), &[small, content], &[]);
+        let started = Instant::now();
+        let (code, printed) = harness_told(
+            &[
+                "download",
+                &server.url("/recorded-often.bin"),
+                "--dir",
+                folder.path().to_str().unwrap(),
+                "--data-dir",
+                &data_dir,
+                "--checkpoint-interval",
+                "20",
+                "--events",
+                "none",
+            ],
+            Word::Pause,
+            || {
+                looks.look();
+                // The second request of this download is its last: it asks for the rest.
+                server.requests().len() >= 2 && started.elapsed() >= Duration::from_secs(2)
+            },
+        )
+        .await;
+        assert_eq!(code, EXIT_INTERRUPTED, "{printed}");
+        let (code, printed) = harness_told(
+            &[
+                "resume",
+                "--all",
+                "--data-dir",
+                &data_dir,
+                "--checkpoint-interval",
+                "20",
+                "--events",
+                "none",
+            ],
+            Word::Pause,
+            || {
+                looks.look();
+                false
+            },
+        )
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        assert_eq!(
+            hex(&sha256_of_file(&folder.path().join("recorded-often.bin")).unwrap()),
+            content.sha256_hex()
+        );
+
+        // Well over a hundred checkpoints later the database is larger by one record: by no more
+        // than 64 KiB (docs/database.md, section 3.1), at the end and at every look in between.
+        looks.look_now();
+        let after = std::fs::metadata(&database).unwrap().len();
+        assert!(
+            after <= before + 64 * 1024 && looks.largest <= before + 64 * 1024,
+            "{before} bytes before, {after} after, {} at the most",
+            looks.largest
+        );
+        assert!(looks.found.is_empty(), "{:?}", looks.found);
+        assert_eq!(listed(data.path()).await.len(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn resume_all_takes_up_every_paused_download_and_they_run_at_the_same_time() {
+        let content = Content::new(366, 2 * 1024 * 1024);
+        let (server, slow) = server_that_can_hurry(content, 1024 * 1024);
+        let folder = scratch_dir();
+        let data = scratch_dir();
+        let data_dir = data.path().to_str().unwrap().to_owned();
+        let names = ["first.bin", "second.bin", "third.bin"];
+
+        // Three downloads of the file under three names, each paused when its second request is
+        // out.
+        for name in names {
+            let asked = server.requests().len();
+            let (code, printed) = harness_told(
+                &[
+                    "download",
+                    &server.url("/file.bin"),
+                    "--dir",
+                    folder.path().to_str().unwrap(),
+                    "--name",
+                    name,
+                    "--data-dir",
+                    &data_dir,
+                    "--events",
+                    "none",
+                ],
+                Word::Pause,
+                || server.requests().len() >= asked + 2,
+            )
+            .await;
+            assert_eq!(code, EXIT_INTERRUPTED, "{name}: {printed}");
+        }
+        let states: Vec<Value> = listed(data.path())
+            .await
+            .iter()
+            .map(|download| download["state"].clone())
+            .collect();
+        assert_eq!(states, [json("paused"), json("paused"), json("paused")]);
+
+        // One run takes all three up. The server stays slow until it has three connections at
+        // once: one for each download.
+        let (code, printed) = harness_told(
+            &["resume", "--all", "--data-dir", &data_dir, "--events", "json"],
+            Word::Pause,
+            || {
+                if server.open_connections() >= 3 {
+                    slow.store(false, Ordering::SeqCst);
+                }
+                false
+            },
+        )
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        assert!(server.peak_connections() >= 3, "{}", server.peak_connections());
+        // Each says how it ended, under its own number, and every object names its download.
+        let printed_objects = objects(&printed);
+        let finished = events(&printed_objects, "finished");
+        let mut ended: Vec<(u64, String)> = finished
+            .iter()
+            .map(|object| {
+                (
+                    object["id"].as_u64().unwrap(),
+                    object["outcome"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+        ended.sort();
+        assert_eq!(
+            ended,
+            [1, 2, 3].map(|id| (id, "completed".to_owned())),
+            "{printed}"
+        );
+        assert!(
+            printed_objects
+                .iter()
+                .all(|object| object["id"].as_u64().is_some_and(|id| (1..=3).contains(&id))),
+            "{printed}"
+        );
+        for name in names {
+            assert_eq!(
+                hex(&sha256_of_file(&folder.path().join(name)).unwrap()),
+                content.sha256_hex(),
+                "{name}"
+            );
+        }
+        assert_eq!(names_in(folder.path()), names);
+        assert!(
+            listed(data.path())
+                .await
+                .iter()
+                .all(|download| download["state"] == "completed")
+        );
+        assert_nothing_of_the_files_is_in_the_database(data.path(), &[content]);
+        server.assert_downloads_only();
     }
 }

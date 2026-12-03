@@ -9,7 +9,7 @@
 //! the engine.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -265,6 +265,7 @@ async fn the_record_names_the_partial_file_before_the_file_exists() {
     };
     assert!(path.ends_with(PARTIAL_EXTENSION), "{path}");
     assert!(Path::new(path).starts_with(lab.path()), "{path}");
+    assert_private(&run.report, &[&server]);
 }
 
 #[tokio::test]
@@ -349,6 +350,7 @@ async fn an_engine_without_records_gives_a_download_no_id() {
     if let Some(records) = &lab.records {
         assert!(records.all().is_empty());
     }
+    assert_private(&finished.report, &[&server]);
 }
 
 #[tokio::test]
@@ -369,6 +371,12 @@ async fn a_download_that_cannot_be_asked_for_is_never_on_record() {
             panic!("{:?}", finished.outcome);
         };
         assert_eq!(failure.code, code);
+        // And nothing was asked of anyone.
+        assert_eq!(
+            (finished.report.requests, finished.report.connections_opened),
+            (0, 0)
+        );
+        assert_private(&finished.report, &[]);
     }
     assert!(records.all().is_empty());
     assert!(records.writes().is_empty());
@@ -514,10 +522,11 @@ async fn several_downloads_are_checkpointed_at_one_tick_and_in_one_transaction()
     for download in &downloads {
         download.stop();
     }
-    for (download, id) in downloads.into_iter().zip(&ids) {
+    for ((download, id), (server, _)) in downloads.into_iter().zip(&ids).zip(&servers) {
         let finished = download.finished().await;
         assert_eq!(finished.outcome, Outcome::Stopped);
         assert_eq!(records.get(*id).bytes, finished.report.bytes);
+        assert_private(&finished.report, &[server]);
     }
 }
 
@@ -774,6 +783,7 @@ async fn a_wait_before_the_next_attempt_is_on_record_with_the_moment_it_ends() {
     assert_eq!((record.fingerprint, record.partial_path), (None, None));
     assert_eq!(server.requests().len(), 1);
     assert!(lab.files().is_empty());
+    assert_private(&finished.report, &[&server]);
 }
 
 #[tokio::test]
@@ -806,14 +816,21 @@ async fn on_a_volume_that_cannot_sync_the_download_goes_on_and_its_record_says_s
 // Records that cannot be written
 // ---------------------------------------------------------------------------------------------
 
-/// Breaks the records when their `nth` write has been made, counted from one.
+/// Breaks the records when the `nth` write of a download itself has been made, counted from
+/// one. The checkpoints of the engine's timer are not counted: when one comes is a matter of the
+/// clock, and a test that names a write by its number means one the download makes.
 fn break_after(records: &Arc<MemoryRecords>, nth: usize) {
-    let written = AtomicUsize::new(0);
     let weak = Arc::downgrade(records);
     records.watch(move |_| {
-        if written.fetch_add(1, Ordering::SeqCst) + 1 == nth
-            && let Some(records) = weak.upgrade()
-        {
+        let Some(records) = weak.upgrade() else {
+            return;
+        };
+        let made = records
+            .writes()
+            .iter()
+            .filter(|write| !matches!(write, Write::Checkpoint(_)))
+            .count();
+        if made == nth {
             records.break_with("the volume of the records is full");
         }
     });
@@ -840,6 +857,7 @@ async fn a_download_that_cannot_be_put_on_record_sends_nothing_and_creates_nothi
     assert!(server.requests().is_empty());
     assert!(lab.files().is_empty());
     assert!(records.all().is_empty());
+    assert_private(&finished.report, &[&server]);
 }
 
 #[tokio::test]
@@ -856,6 +874,7 @@ async fn a_record_that_cannot_say_what_comes_next_keeps_the_download_from_doing_
     assert!(matches!(&finished.outcome, Outcome::Failed(failure) if failure.code == ErrorCode::Internal));
     assert!(server.requests().is_empty());
     assert_eq!(records.get(id).state, DownloadState::Queued);
+    assert_private(&finished.report, &[&server]);
 
     // The record cannot name the partial file: the file is not created, and nothing of the
     // answer that was under way is kept.
@@ -884,6 +903,7 @@ async fn a_record_that_cannot_say_what_comes_next_keeps_the_download_from_doing_
         notes.iter().any(|note| note.contains("is not on record")),
         "{notes:?}"
     );
+    assert_private(&finished.report, &[&server]);
 }
 
 #[tokio::test]
@@ -923,6 +943,7 @@ async fn a_record_that_cannot_give_a_file_up_keeps_the_file_from_being_emptied()
     assert_eq!((record.generation, record.bytes), (0, on_record_then.bytes));
     assert_what_is_on_record_is_in_the_file(&record, old_content);
     assert_eq!(lab.files().len(), 1);
+    assert_private(&finished.report, &[&server]);
 }
 
 #[tokio::test]
@@ -963,4 +984,5 @@ async fn an_end_that_cannot_be_put_on_record_stands_and_is_told() {
         1,
         "{notes:?}"
     );
+    assert_private(&finished.report, &[&server]);
 }

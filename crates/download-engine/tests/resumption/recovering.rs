@@ -29,7 +29,10 @@ use segment_manager::held_ranges;
 use segment_manager::testing::{Loss, Power};
 use test_support::{Content, FileResource, Limits, Options, Ranges, Reply, TestServer};
 
-use crate::common::{KIB, Lab, SPAN, assert_file_is, assert_record_agrees, eventually, file_server, resumed};
+use crate::common::{
+    KIB, Lab, SPAN, assert_file_is, assert_private_as_far_as_reported, assert_private_over,
+    assert_record_agrees, eventually, file_server, resumed,
+};
 
 /// Often enough for several checkpoints to be taken while a short download runs.
 const TICK: Duration = Duration::from_millis(20);
@@ -303,6 +306,8 @@ async fn a_run_that_ends_after_any_step_of_finishing_leaves_a_file_the_next_star
                 "{case}"
             );
             come_to_rest(&lab, &engine).await;
+            // The run that was ended has no report; this one asked nobody.
+            assert_private_as_far_as_reported(&[&run.report], &[&server]);
         }
     }
 }
@@ -340,6 +345,7 @@ async fn a_file_whose_size_no_server_stated_is_finished_as_what_it_is() {
         assert_eq!(completed.integrity, IntegrityLevel::Unverified, "{step:?}");
         assert_eq!(server.requests().len(), 1, "{step:?}");
         assert_eq!(lab.files(), ["unsized.bin"], "{step:?}");
+        assert_private_as_far_as_reported(&[&run.report], &[&server]);
     }
 }
 
@@ -416,6 +422,7 @@ async fn the_record_names_another_name_before_the_file_is_given_it() {
     assert_eq!(std::fs::read(&taken).unwrap(), b"someone else's");
     assert_eq!(lab.files(), ["taken (1).bin", "taken.bin"]);
     assert_eq!(server.requests().len(), asked);
+    assert_private_over(&[&ended.report, &run.report], &[&server]);
 }
 
 #[tokio::test]
@@ -457,6 +464,7 @@ async fn a_file_that_had_both_names_when_the_run_ended_loses_its_partial_name() 
         );
         assert_eq!(server.requests().len(), asked);
         assert_eq!(records.get(id).partial_path, None);
+        assert_private_as_far_as_reported(&[&run.report], &[&server]);
     }
 }
 
@@ -510,6 +518,7 @@ async fn another_file_under_the_final_name_is_a_matter_for_the_policy() {
                 assert_eq!(completed.path, lab.path().join("contested (1).bin"));
                 assert_file_is(&completed.path, content);
                 assert_eq!(std::fs::read(&final_path).unwrap(), intruder);
+                assert_private_as_far_as_reported(&[&run.report], &[&server]);
             }
             ConflictPolicy::Rename => {
                 let completed = run.completed();
@@ -527,6 +536,7 @@ async fn another_file_under_the_final_name_is_a_matter_for_the_policy() {
             ConflictPolicy::Skip => panic!("not one of the cases"),
         }
         assert_eq!(server.requests().len(), asked, "{policy}");
+        assert_private_as_far_as_reported(&[&run.report], &[&server]);
     }
 }
 
@@ -551,6 +561,7 @@ async fn a_file_that_is_under_neither_name_waits_for_the_user() {
     assert!(lab.files().is_empty());
 
     // Started over, it is fetched again.
+    let waiting = run;
     let again = Resume {
         start_over: true,
         ..Resume::default()
@@ -558,6 +569,7 @@ async fn a_file_that_is_under_neither_name_waits_for_the_user() {
     let run = resumed(&lab, &engine, id, again).await;
     assert_file_is(&run.completed().path, content);
     assert_eq!(lab.files(), ["vanished.bin"]);
+    assert_private_as_far_as_reported(&[&waiting.report, &run.report], &[&server]);
 }
 
 #[tokio::test]
@@ -597,6 +609,7 @@ async fn a_copy_that_a_move_across_volumes_left_unfinished_is_removed() {
     assert_eq!(lab.files(), ["copied.bin"]);
     assert!(std::fs::read_dir(partials.path()).unwrap().next().is_none());
     assert_eq!(server.requests().len(), asked);
+    assert_private_as_far_as_reported(&[&run.report], &[&server]);
 }
 
 #[tokio::test]
@@ -664,6 +677,7 @@ async fn a_stream_that_was_whole_when_it_was_paused_is_finished_without_a_reques
     assert!(run.fresh_starts().is_empty());
     assert_eq!(server.requests().len(), 1);
     assert_eq!(lab.files(), ["stream.bin"]);
+    assert_private_over(&[&paused.report, &run.report], &[&server]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -910,6 +924,8 @@ async fn the_start_of_an_engine_sorts_what_the_run_before_left_state_by_state() 
             "{name}: {:?}",
             run.events
         );
+        // Some of the runs before were ended without a report. This one has its own.
+        assert_private_as_far_as_reported(&[&run.report], &[&server]);
     }
     // The one that had an hour to wait waited out what was left of it, and only then asked.
     let waits = lab.clock.waits();
@@ -955,7 +971,8 @@ async fn an_engine_sorts_what_a_run_left_only_before_it_starts_anything() {
     // Records that cannot be written are not sorted either, and the engine says so.
     download.pause();
     while download.next_event().await.is_some() {}
-    assert_eq!(download.finished().await.outcome, Outcome::Paused);
+    let paused = download.finished().await;
+    assert_eq!(paused.outcome, Outcome::Paused);
     records.break_with("the volume of the records is full");
     let refused = lab.engine().recover().await.unwrap_err();
     assert!(
@@ -965,6 +982,7 @@ async fn an_engine_sorts_what_a_run_left_only_before_it_starts_anything() {
     records.mend();
     assert_eq!(lab.engine().recover().await.unwrap(), Recovered::default());
     assert_eq!(records.get(id).state, DownloadState::Paused);
+    assert_private_over(&[&paused.report], &[&server]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1134,6 +1152,7 @@ async fn through_power_cuts(seed: u64, connections: usize, serve: fn(FileResourc
         let witness = lab.witness.as_ref().unwrap();
         let mut id: Option<DownloadId> = None;
         let mut runs = 0;
+        let mut reports = Vec::new();
 
         // One file: cut off again and again until a run gets to its end.
         loop {
@@ -1162,6 +1181,7 @@ async fn through_power_cuts(seed: u64, connections: usize, serve: fn(FileResourc
             }
             id = id.or(download.id());
             let finished = download.finished().await;
+            reports.push(finished.report.clone());
             assert!(eventually(|| witness.open_files() == 0).await, "{case}");
             assert!(eventually(|| engine.activity().is_at_rest()).await, "{case}");
             // A download that is taken up goes on with what it has: after no cut does it have
@@ -1232,6 +1252,8 @@ async fn through_power_cuts(seed: u64, connections: usize, serve: fn(FileResourc
         assert_eq!(lab.files(), ["cut.bin"], "seed {seed}, file {files}");
         assert!(server.peak_connections() <= connections.max(1));
         witness.assert_no_record_was_ahead();
+        // Whatever was cut, every run talked to the server of the file and to nothing else.
+        assert_private_over(&reports.iter().collect::<Vec<_>>(), &[&server]);
     }
 
     met.cuts = made;
