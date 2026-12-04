@@ -493,3 +493,55 @@ async fn a_body_that_stalls_is_a_timeout_and_its_connection_is_closed() {
     assert_eq!(server.connections(), 2);
     assert_eq!(server.peak_connections(), 1);
 }
+
+#[tokio::test]
+async fn a_reader_that_turns_away_from_a_read_and_asks_again_goes_on_with_the_same_wait() {
+    // Whoever reads a body may have something else to see to while nothing arrives, and then
+    // gives the read up and asks again: the engine does, every time the timer comes round at
+    // which it writes a block that is not full. The silence is one silence all the same. If
+    // every new read began to count again, a reader that turns away more often than the stall
+    // timeout lasts would wait for as long as the server keeps the connection open.
+    let content = Content::new(311, 200 * KIB);
+    let file = FileResource::new(content);
+    let server = TestServer::start(move |request| {
+        file.respond(request)
+            .cut_after(20 * KIB, Then::Stall(Duration::from_secs(60)))
+    });
+    let mut config = config();
+    config.stall_timeout = Duration::from_millis(600);
+    let session = Session::new(config).unwrap();
+    let address = url(&server.url("/file"));
+
+    let response = session
+        .send(&span(&address, 0, 100 * KIB), Hop::First)
+        .await
+        .unwrap();
+    let mut body = response.into_body();
+    let started = Instant::now();
+    let mut buffer = vec![0_u8; 16 * 1024];
+    let mut turned_away = 0_u32;
+    let error = loop {
+        // A sixth of the stall timeout, again and again.
+        let read = tokio::select! {
+            read = body.read(&mut buffer) => read,
+            () = tokio::time::sleep(Duration::from_millis(100)) => {
+                turned_away += 1;
+                continue;
+            }
+        };
+        match read {
+            Ok(count) => assert!(count > 0, "the body ended"),
+            Err(error) => break error,
+        }
+    };
+    let elapsed = started.elapsed();
+
+    assert_eq!(error.code, ErrorCode::NetTimeout, "{error}");
+    assert_eq!(body.received(), 20 * KIB);
+    // After the stall timeout and little more, and long before the server would have let go.
+    assert!(elapsed >= Duration::from_millis(600), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+    assert!(turned_away >= 3, "{turned_away}");
+    drop(body);
+    assert!(eventually(|| server.open_connections() == 0).await);
+}

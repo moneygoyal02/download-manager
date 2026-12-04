@@ -303,6 +303,39 @@ async fn a_connection_that_stops_sending_is_replaced_at_the_stall_timeout() {
 }
 
 #[tokio::test]
+async fn a_silence_is_noticed_at_the_stall_timeout_although_blocks_are_written_meanwhile() {
+    // The settings of a product build in small: a block that is not full is written after a
+    // tenth of a second, and a connection may be silent for six times as long. The engine turns
+    // away from the socket each time the first timer comes round, and the silence has to be
+    // counted across that. Until Phase 4D it was counted anew each time, so a silence was only
+    // ever noticed where the stall timeout was the shorter of the two, as it is in the test
+    // above and is not in the product: thirty seconds against one.
+    let content = Content::new(64, 200_000);
+    let server = TestServer::start(failing_at(FileResource::new(content), &[1], |reply| {
+        reply.cut_after(20_000, Then::Stall(Duration::from_secs(20)))
+    }));
+    let mut lab = Lab::new();
+    lab.config.flush_after = Duration::from_millis(100);
+    lab.config.stall_timeout = Duration::from_millis(600);
+
+    let started = Instant::now();
+    let run = lab.fetch(&server.url("/silent-for-long.bin")).await;
+    let elapsed = started.elapsed();
+
+    assert_file_is(&run.completed().path, content);
+    // A timeout, and not the reset that the server's letting go would have been.
+    assert_eq!(run.retries(), [(ErrorCode::NetTimeout, 1, seconds(1))]);
+    assert!(elapsed >= Duration::from_millis(600), "{elapsed:?}");
+    assert!(elapsed < Duration::from_secs(10), "{elapsed:?}");
+    assert_eq!(
+        ranges_of(&server.requests())[2],
+        Some((SPAN + 20_000, Some(2 * SPAN + 20_000 - 1)))
+    );
+    assert_eq!(server.connections(), 2);
+    assert_private(&run.report, &[&server]);
+}
+
+#[tokio::test]
 async fn a_server_that_never_answers_is_given_up_at_the_stall_timeout() {
     let content = Content::new(62, 50_000);
     let server = TestServer::start(failing_at(FileResource::new(content), &[0], |reply| {

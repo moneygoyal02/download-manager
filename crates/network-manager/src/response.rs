@@ -159,18 +159,36 @@ struct Exchange {
     rest: Arc<Rest>,
     /// How long the body may deliver nothing.
     stall_timeout: Duration,
+    /// When the wait for the next piece began, while one is under way. It belongs to the body
+    /// and not to the call that began it: see [`Exchange::next`].
+    waiting_since: Option<tokio::time::Instant>,
 }
 
 impl Exchange {
     /// The next piece of the body, or `None` at its end. At the end the connection is free for the
     /// next request; when the body fails, the connection is closed with it.
+    ///
+    /// A caller may give a call up before it has returned and ask again: the engine does, each
+    /// time the timer comes round at which a block that is not full is written. Nothing of the
+    /// body is lost by that, and the wait goes on where it was. The time the body may deliver
+    /// nothing is counted from the first call that found nothing to the piece that ends the
+    /// silence, however many calls lie between. Counted anew with every call, as it was until
+    /// Phase 4D, it never ran out for a caller that turns away more often than it lasts, and a
+    /// connection that had fallen silent was waited on for as long as its server kept it open.
+    ///
+    /// What arrived while nobody asked is handed over before the time is looked at, so a caller
+    /// that was away for longer than the timeout loses nothing by it.
     async fn next(&mut self) -> Result<Option<Bytes>, NetworkError> {
         let Some(connection) = &mut self.connection else {
             return Ok(None);
         };
         let incoming = &mut self.incoming;
+        let since = *self.waiting_since.get_or_insert_with(tokio::time::Instant::now);
         let piece = std::future::poll_fn(|context| connection.poll_data(incoming, context));
-        let outcome = tokio::time::timeout(self.stall_timeout, piece).await;
+        let outcome = tokio::time::timeout_at(since + self.stall_timeout, piece).await;
+        // Reached only when the wait has ended, one way or another. A call that is given up
+        // leaves the moment in place for the next one.
+        self.waiting_since = None;
         match outcome {
             Ok(Some(Ok(bytes))) => Ok(Some(bytes)),
             Ok(Some(Err(error))) => {
@@ -253,6 +271,7 @@ impl Response {
             incoming,
             rest,
             stall_timeout,
+            waiting_since: None,
         };
         // An answer without a body is at its end when its head has arrived. Its connection is
         // free even if nobody ever asks for the body.

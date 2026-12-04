@@ -319,42 +319,49 @@ async fn a_reset_on_one_connection_is_continued_on_a_new_one_while_the_others_go
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_connection_that_stops_sending_is_replaced_and_the_others_do_not_wait_for_it() {
-    let content = Content::new(617, 1_500_000);
-    let file = FileResource::new(content);
-    // One answer stops after a thousand bytes and keeps its connection open in silence. The
-    // other connections need about two seconds for the file.
-    let server = TestServer::start_with(
-        Options::new().limits(Limits::none().per_connection(256 * KIB)),
-        move |request| {
-            let reply = file.respond(request);
-            if request.index == 5 {
-                reply.cut_after(1_000, Then::Stall(Duration::from_secs(20)))
-            } else {
-                reply
-            }
-        },
-    );
-    let mut lab = several(4);
-    lab.config.stall_timeout = Duration::from_millis(800);
+    // Once with the stall timeout shorter than the time after which a block that is not full is
+    // written, and once with it longer, as it is in a product build: the engine then turns away
+    // from the silent socket several times before the timeout, and counts the silence across
+    // that (see `a_silence_is_noticed_at_the_stall_timeout_although_blocks_are_written_meanwhile`).
+    for flush_after in [Duration::from_secs(1), Duration::from_millis(100)] {
+        let content = Content::new(617, 1_500_000);
+        let file = FileResource::new(content);
+        // One answer stops after a thousand bytes and keeps its connection open in silence. The
+        // other connections need about two seconds for the file.
+        let server = TestServer::start_with(
+            Options::new().limits(Limits::none().per_connection(256 * KIB)),
+            move |request| {
+                let reply = file.respond(request);
+                if request.index == 5 {
+                    reply.cut_after(1_000, Then::Stall(Duration::from_secs(20)))
+                } else {
+                    reply
+                }
+            },
+        );
+        let mut lab = several(4);
+        lab.config.stall_timeout = Duration::from_millis(800);
+        lab.config.flush_after = flush_after;
 
-    let started = Instant::now();
-    let run = lab.fetch(&server.url("/stalled.bin")).await;
-    let elapsed = started.elapsed();
+        let started = Instant::now();
+        let run = lab.fetch(&server.url("/stalled.bin")).await;
+        let elapsed = started.elapsed();
 
-    assert_file_is(&run.completed().path, content);
-    let retries = run.retries();
-    assert_eq!(retries.len(), 1, "{retries:?}");
-    assert_eq!(retries[0].0, ErrorCode::NetTimeout);
-    assert_eq!(server.connections(), 5);
-    // The download took the stall timeout and little more, not the twenty seconds of the stall:
-    // while one connection waited, the others took what it had not asked for.
-    assert!(
-        elapsed >= Duration::from_millis(800) && elapsed < Duration::from_secs(6),
-        "{elapsed:?}"
-    );
-    assert!(!run.states().contains(&DownloadState::WaitingRetry));
-    assert!(server.content_coverage(content.len()).is_complete());
-    assert_private(&run.report, &[&server]);
+        assert_file_is(&run.completed().path, content);
+        let retries = run.retries();
+        assert_eq!(retries.len(), 1, "{flush_after:?}: {retries:?}");
+        assert_eq!(retries[0].0, ErrorCode::NetTimeout, "{flush_after:?}");
+        assert_eq!(server.connections(), 5, "{flush_after:?}");
+        // The download took the stall timeout and little more, not the twenty seconds of the
+        // stall: while one connection waited, the others took what it had not asked for.
+        assert!(
+            elapsed >= Duration::from_millis(800) && elapsed < Duration::from_secs(6),
+            "{flush_after:?}: {elapsed:?}"
+        );
+        assert!(!run.states().contains(&DownloadState::WaitingRetry));
+        assert!(server.content_coverage(content.len()).is_complete());
+        assert_private(&run.report, &[&server]);
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
