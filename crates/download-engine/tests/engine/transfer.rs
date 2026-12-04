@@ -8,7 +8,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use crate::common::{KIB, Lab, SPAN, assert_file_is, assert_private, file_server, ranges_of, spans_of};
+use crate::common::{
+    KIB, Lab, SPAN, answered_from, assert_file_is, assert_private, file_server, ranges_of, spans_of,
+};
 use download_engine::{
     AttentionKind, DownloadState, ErrorCode, Event, IdentityStrength, IntegrityLevel, OriginMark,
     RangeSupport, TransferMode,
@@ -428,7 +430,10 @@ async fn a_server_that_closes_after_every_answer_is_followed_on_new_connections(
 async fn a_host_name_is_resolved_by_the_engines_own_resolver_and_written_down() {
     let content = Content::new(36, 100_000);
     let server = file_server(content);
-    let lab = Lab::new();
+    let lab = Lab::new().directly(
+        "the test is about the engine's own resolver, and an engine that is sent through a proxy looks no \
+         source up: the proxy does",
+    );
 
     let run = lab.fetch(&server.url_for_host("files.test", "/named.bin")).await;
 
@@ -459,7 +464,7 @@ async fn a_download_over_ipv6_is_like_any_other() {
     let run = lab.fetch(&server.url("/six.bin")).await;
 
     assert_file_is(&run.completed().path, content);
-    assert_eq!(run.report.connections.connected, [server.address()]);
+    assert_eq!(answered_from(&run.report), [server.address()]);
     assert!(server.address().is_ipv6());
     assert_private(&run.report, &[&server]);
 }
@@ -486,7 +491,7 @@ async fn downloads_that_run_at_the_same_time_do_not_share_anything() {
         assert_eq!(completed.path, lab.path().join(format!("parallel-{index}.bin")));
         // Each download has a network side of its own: its record names its server and no other,
         // and its server saw one connection.
-        assert_eq!(finished.report.connections.connected, [server.address()]);
+        assert_eq!(answered_from(&finished.report), [server.address()]);
         assert_eq!(server.connections(), 1);
         assert_private(&finished.report, &[&server]);
     }

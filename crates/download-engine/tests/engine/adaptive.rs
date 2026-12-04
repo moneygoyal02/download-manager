@@ -368,12 +368,16 @@ async fn a_server_that_resets_connections_beyond_three_never_serves_a_fourth() {
         .unwrap_or_else(|| panic!("no change was made for errors: {changes:?}"));
     assert_eq!(pushed_back, 2, "{changes:?}");
     assert!(changes[pushed_back].1 <= 2, "{changes:?}");
-    // Nothing is added again until the cool-down is over.
-    if let Some(next_try) = changes.get(pushed_back + 1) {
-        assert!(
-            next_try.0 - changes[pushed_back].0 >= Duration::from_millis(1400),
-            "{changes:?}"
-        );
+    // Nothing is added again until the cool-down is over. It is counted from the last time
+    // the download was pushed back: a reset that arrives an epoch after the others, as one that
+    // comes through a proxy can, pushes it back once more and starts the wait again.
+    let mut pushed_back_at = changes[pushed_back].0;
+    for (at, _, why) in &changes[pushed_back + 1..] {
+        if why.contains("connections broke") {
+            pushed_back_at = *at;
+        } else if why.contains("more connections are tried") {
+            assert!(*at - pushed_back_at >= Duration::from_millis(1400), "{changes:?}");
+        }
     }
     // The server never served more than the three it accepts, and what it reset carried
     // nothing: every byte of the file was asked for once.

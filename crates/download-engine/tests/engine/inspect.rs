@@ -247,17 +247,23 @@ async fn failures_are_reported_with_their_codes_and_not_retried() {
     server.assert_downloads_only();
     assert_headers_are_the_documented_ones(&server);
 
-    for (url, code) in [
-        ("ftp://files.test/file.bin", ErrorCode::UrlInvalid),
-        ("http://nowhere.test/file.bin", ErrorCode::NetDns),
-        ("http://169.254.169.254/latest/", ErrorCode::UrlBlocked),
+    let looking_up = Lab::new().directly(
+        "one case is a name the engine looks up and cannot find, and an engine that is sent through a proxy \
+         looks no source up: the proxy does",
+    );
+    for (lab, url, code) in [
+        (&lab, "ftp://files.test/file.bin", ErrorCode::UrlInvalid),
+        (&looking_up, "http://nowhere.test/file.bin", ErrorCode::NetDns),
+        (&lab, "http://169.254.169.254/latest/", ErrorCode::UrlBlocked),
     ] {
         let failure = lab.engine().inspect(url, RequestOrigin::Typed).await.unwrap_err();
         assert_eq!(failure.code, code, "{url}");
     }
     // The clock was never asked to wait: a preflight is not retried.
-    assert!(lab.clock.waits().is_empty());
-    assert!(lab.files().is_empty());
+    for lab in [&lab, &looking_up] {
+        assert!(lab.clock.waits().is_empty());
+        assert!(lab.files().is_empty());
+    }
 }
 
 #[tokio::test]

@@ -15,13 +15,14 @@ use download_engine::{
     Outcome, Proxy, ProxySetting, RequestOrigin, Sha256Digest, SystemProxy, TransferMode, WindowsSetting,
 };
 use test_support::{
-    Answer, Content, FileResource, Leaf, Limits, Offered, Options, ProxyKind, ProxyOptions, Reply,
+    Answer, Content, FileResource, Leaf, Limits, Offered, Options, ProxyKind, ProxyOptions, Ranges, Reply,
     TestAuthority, TestProxy, TestServer, Then, TlsVersions, Way, unused_port,
 };
 
 use crate::common::{
     KIB, LOOPBACK, Lab, Run, SPAN, Watched, assert_file_is, assert_headers_are_the_documented_ones,
     assert_private, assert_private_through, eventually, lab_following, lab_with, proxy_knowing_the_sources,
+    ranges_of,
 };
 
 /// The same, through the test proxy by its address and without a list of exceptions.
@@ -145,6 +146,52 @@ async fn a_file_goes_through_a_proxy_on_one_connection_over_http_and_over_https(
                 "{way:?}"
             );
             assert_eq!(run.report.connections.connected, [proxy.address()], "{way:?}");
+            assert_private_through(&[&run.report], &proxy, &[&server]);
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_file_that_comes_as_one_stream_goes_through_a_proxy_whole() {
+    // A server that sends the file as one answer, whatever range it is asked for, and a file of
+    // several times what the buffers of this engine hold: the engine stops reading again and
+    // again while the disk catches up, and a proxy stands still with it. The end of such an
+    // answer is followed by nothing. A proxy that is reached over TLS has to hand it to the
+    // socket itself; the proxy of the tests once did not, and a download stood still one block
+    // before its end.
+    let authority = TestAuthority::new("Trusted Test Authority");
+    for options in kinds(&authority) {
+        for secure in [false, true] {
+            let content = Content::new(790 + u64::from(secure), 400_000);
+            let mut file = FileResource::new(content);
+            file.ranges = Ranges::Ignored;
+            file.advertise_ranges = false;
+            let mut of_the_server = Options::new();
+            if secure {
+                let identity = authority.issue(&Leaf::for_names(&["files.test"]));
+                of_the_server = of_the_server.tls(&identity.tls(TlsVersions::Both));
+            }
+            let server = TestServer::start_with(of_the_server, move |request| file.respond(request));
+            let proxy = proxy_knowing_the_sources(options.clone());
+            let way = way_of(proxy.kind(), secure);
+            let (lab, watched) = lab_through(&proxy);
+            let mut lab = lab.trusting(&authority);
+            // No second try: a stream that stands still fails the test where it stood.
+            lab.config.max_attempts = Some(0);
+
+            let run = lab.fetch(&server.url_for_host("files.test", "/stream.bin")).await;
+
+            assert_file_is(&run.completed().path, content);
+            assert_eq!(run.report.mode, Some(TransferMode::Sequential), "{way:?}");
+            assert_eq!((run.report.retries, run.report.generation), (0, 0), "{way:?}");
+            // The body of the first answer is the file: one request, on one connection.
+            assert_eq!(
+                ranges_of(&server.requests()),
+                [Some((0, Some(SPAN - 1)))],
+                "{way:?}"
+            );
+            assert_eq!((proxy.connections(), server.connections()), (1, 1), "{way:?}");
+            assert_eq!(watched.asked(), Vec::<String>::new(), "{way:?}");
             assert_private_through(&[&run.report], &proxy, &[&server]);
         }
     }
@@ -662,7 +709,8 @@ async fn without_a_proxy_nothing_goes_through_one_and_the_list_alone_changes_not
 
     // No proxy is named.
     let server = source(content, None, None);
-    let mut lab = Lab::new();
+    let mut lab = Lab::new()
+        .directly("the test is about an engine that is told to use no proxy, and brings that setting");
     lab.config.proxy = ProxySetting::Direct;
     let run = lab.fetch(&server.url_for_host("files.test", "/direct.bin")).await;
     assert_file_is(&run.completed().path, content);

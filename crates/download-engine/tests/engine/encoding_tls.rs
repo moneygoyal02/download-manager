@@ -243,7 +243,7 @@ async fn a_valid_chain_completes_with_either_version_of_tls() {
         assert_eq!(server.failed_handshakes(), 0);
         // The report says where the trusted authorities came from.
         let trust = run.report.trust.as_ref().unwrap();
-        assert_eq!(trust.added_by_test, 1);
+        assert_eq!(trust.added_by_test, 1 + lab.authorities_of_the_run());
         assert!(trust.built_in > 100, "{trust:?}");
         assert_private(&run.report, &[&server]);
     }

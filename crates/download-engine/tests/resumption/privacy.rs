@@ -384,8 +384,11 @@ async fn a_download_that_goes_on_sends_the_headers_of_the_table_and_no_others() 
 // The comparison itself: what it is there to find, it finds
 // ---------------------------------------------------------------------------------------------
 
-/// A download that is paused and taken up again, with the reports of both runs and its server.
-async fn paused_and_taken_up(seed: u64) -> (download_engine::Report, download_engine::Report, TestServer) {
+/// A download that is paused and taken up again, with the reports of both runs and its server,
+/// and with its lab: in a run through a proxy the lab has to be there when the reports are judged.
+async fn paused_and_taken_up(
+    seed: u64,
+) -> (Lab, download_engine::Report, download_engine::Report, TestServer) {
     let content = Content::new(seed, 1024 * KIB);
     let file = FileResource::new(content);
     let hurried = Arc::new(AtomicBool::new(false));
@@ -406,19 +409,19 @@ async fn paused_and_taken_up(seed: u64) -> (download_engine::Report, download_en
     hurried.store(true, Ordering::SeqCst);
     let run = resumed(&lab, &lab.engine(), id, Resume::default()).await;
     assert_file_is(&run.completed().path, content);
-    (paused.report, run.report, server)
+    (lab, paused.report, run.report, server)
 }
 
 #[tokio::test]
 async fn the_comparison_passes_for_a_download_that_kept_to_its_server() {
-    let (paused, run, server) = paused_and_taken_up(1403).await;
+    let (_lab, paused, run, server) = paused_and_taken_up(1403).await;
     assert_private_over(&[&paused, &run], &[&server]);
 }
 
 #[tokio::test]
 #[should_panic(expected = "which is not expected")]
 async fn a_download_that_reached_anything_but_its_servers_is_found() {
-    let (paused, run, _server) = paused_and_taken_up(1404).await;
+    let (_lab, paused, run, _server) = paused_and_taken_up(1404).await;
     // Compared with a server it had no business with: where it really went is not expected.
     let another = TestServer::start(|_request| Reply::empty(204));
     assert_private_over(&[&paused, &run], &[&another]);
@@ -427,7 +430,7 @@ async fn a_download_that_reached_anything_but_its_servers_is_found() {
 #[tokio::test]
 #[should_panic(expected = "the servers counted")]
 async fn a_run_that_is_left_out_of_the_comparison_is_found() {
-    let (_paused, run, server) = paused_and_taken_up(1405).await;
+    let (_lab, _paused, run, server) = paused_and_taken_up(1405).await;
     // The run that was paused opened a connection too, and the server counted it.
     assert_private_over(&[&run], &[&server]);
 }

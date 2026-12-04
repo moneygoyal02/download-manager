@@ -1,16 +1,44 @@
 //! What the tests of Phases 4A and 4B need beyond what every test of the engine shares.
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use download_engine::{DownloadState, ErrorCode, Event, Failure, Outcome, Report};
+use download_engine::{DownloadState, EngineConfig, ErrorCode, Event, Failure, Outcome, Report};
 use network_manager::AddressClass;
-use test_support::{Request, TestAuthority, TestServer};
+use test_support::{Outcome as Passed, Request, TestAuthority, TestServer};
 
 pub use crate::shared::*;
 
 impl Lab {
+    /// For a test that cannot run through a proxy: in a run with [`THROUGH_A_PROXY`] the engines
+    /// of this lab reach their sources as they do in every other run. `why` is for the reader of
+    /// the test and for the list in the report of the phase; a run prints it when its output is
+    /// shown.
+    pub fn directly(mut self, why: &str) -> Self {
+        if self.way.proxy.is_none() {
+            return self;
+        }
+        eprintln!("not through the proxy of the run: {}: {why}", this_test());
+        if let Some(authority) = &self.way.authority {
+            let root = authority.certificate_der();
+            self.environment.hooks.roots.retain(|known| *known != root);
+        }
+        self.config.proxy = EngineConfig::default().proxy;
+        self.environment.resolver = Arc::new(names());
+        self.way = Way::its_own();
+        self
+    }
+
+    /// How many authorities the engines of this lab trust for the sake of the run and not of
+    /// the test: one in a run through a proxy that is reached over TLS ([`THROUGH_A_PROXY`]),
+    /// none in every other. A test that counts the authorities an engine was told to trust adds
+    /// this to its own.
+    pub fn authorities_of_the_run(&self) -> usize {
+        usize::from(self.way.authority.is_some())
+    }
+
     /// Trusts the certificates of `authority`, as a test build of the engine can be told to.
     pub fn trusting(mut self, authority: &TestAuthority) -> Self {
         self.environment.hooks.roots.push(authority.certificate_der());
@@ -74,6 +102,41 @@ impl Run {
             .as_ref()
             .unwrap_or_else(|| panic!("no partial file was left behind: {:#?}", self.report))
     }
+}
+
+/// Where the answers of a download came from: the remote address of every connection an answer
+/// arrived on, in the order of the first answer from each.
+///
+/// For a download that reached its sources itself that is `connected` of its own record. For
+/// one that was sent through the proxy of the run ([`THROUGH_A_PROXY`]) its own record names the
+/// proxy and nothing else, which is asserted here, and the answer is the proxy's: every address
+/// it connected to for a destination of this download and passed something back from.
+#[track_caller]
+pub fn answered_from(report: &Report) -> Vec<SocketAddr> {
+    let connections = &report.connections;
+    let Some(way) = way_of_the_run_for(connections) else {
+        return connections.connected.clone();
+    };
+    let proxy = way.proxy.as_ref().expect("a way through the proxy of the run");
+    for socket in &connections.connected {
+        assert_eq!(
+            *socket,
+            proxy.address(),
+            "an answer came on a socket that did not go to the proxy of the run: {connections:?}"
+        );
+    }
+    let mut answered = Vec::new();
+    for passage in proxy.passages() {
+        if !connections.requested.contains(&destination_of(&passage.asked)) || passage.to_client == 0 {
+            continue;
+        }
+        if let Passed::Reached(reached) = passage.outcome
+            && !answered.contains(&reached)
+        {
+            answered.push(reached);
+        }
+    }
+    answered
 }
 
 /// The ranges the requests asked for, in order. `None` for a request without a range.

@@ -1547,17 +1547,23 @@ async fn answer_http(
         earlier.connection.close().await;
     }
     if let Some(current) = source.as_mut() {
-        if current.connection.write_all(&head).await.is_ok() {
+        let Err(error) = current.connection.write_all(&head).await else {
             current.passage = asked.index;
             current.flow = Flow::of(&answer.does);
             shared.conclude(asked.index, Outcome::Reached(address));
             shared.count(asked.index, head.len(), 0);
             return Step::Next;
-        }
-        // The source had closed the connection in the meantime: a new one is opened below.
-        if let Some(stale) = source.take() {
-            stale.connection.close().await;
-        }
+        };
+        // The source had ended the connection, and the request arrived before the proxy had
+        // seen that. A proxy on the internet may open a second connection for it; this one
+        // shows the client what the source did, as it does when it sees the end first, so that
+        // a source counts no connection that its client did not open.
+        shared.conclude(asked.index, Outcome::SourceUnreachable(error.to_string()));
+        return if error.kind() == std::io::ErrorKind::BrokenPipe {
+            Step::Close
+        } else {
+            Step::Reset
+        };
     }
     let mut reached = match Connection::open(address).await {
         Ok(reached) => reached,
@@ -1569,15 +1575,20 @@ async fn answer_http(
             };
         }
     };
-    if reached.write_all(&head).await.is_err() {
+    if let Err(error) = reached.write_all(&head).await {
+        // The source took the connection and ended it at once. It has counted a connection, so
+        // the client is shown what the source did and has to open one of its own to ask again:
+        // an answer of the proxy's here would leave the client's connection open, and its next
+        // request would be a second connection to the source that no client opened.
         shared.conclude(
             asked.index,
-            Outcome::SourceUnreachable("the source closed at once".to_owned()),
+            Outcome::SourceUnreachable(format!("the source closed at once: {error}")),
         );
         reached.close().await;
-        return match client.write_all(&own_answer(502, &[])).await {
-            Ok(()) => Step::Next,
-            Err(_) => Step::Close,
+        return if error.kind() == std::io::ErrorKind::BrokenPipe {
+            Step::Close
+        } else {
+            Step::Reset
         };
     }
     shared.conclude(asked.index, Outcome::Reached(address));
@@ -1873,7 +1884,7 @@ mod tests {
     use super::*;
     use crate::content::Content;
     use crate::encoding::base64;
-    use crate::server::{FileResource, Reply, TestServer};
+    use crate::server::{Beyond, FileResource, Limits, Options, Reply, TestServer};
     use crate::sockets::{RawClient, RawTlsClient, unused_port};
     use crate::tls::{Leaf, TestAuthority, TlsVersions};
 
@@ -2557,6 +2568,50 @@ mod tests {
         ));
         assert_eq!(server.connections(), 8);
         assert_eq!(proxy.connections(), 8);
+    }
+
+    #[test]
+    fn a_source_that_ends_a_connection_at_once_is_shown_to_the_client_and_counts_no_second_one() {
+        // A server that is full from the start: whatever connects is taken and aborted at once,
+        // before a byte of it is read.
+        let file = FileResource::new(Content::new(57, 10_000));
+        let server = TestServer::start_with(
+            Options::new().limits(Limits::none().at_most(0, Beyond::Reset)),
+            move |request| file.respond(request),
+        );
+        let proxy = TestProxy::start(ProxyOptions::http());
+
+        // Asked to fetch from it, the proxy shows its client what the source did: the client's
+        // connection ends without an answer, whether the proxy met the reset when it passed the
+        // request on or when it waited for the answer. An answer of the proxy's own would leave
+        // the client's connection open, and the client's next request on it would be a second
+        // connection to the source that no client opened.
+        for round in 0..40 {
+            let mut client = RawClient::connect(proxy.address()).unwrap();
+            client.send(&get_through(&server.url("/full"), "")).unwrap();
+            match client.read_until_closed() {
+                Ok(bytes) => assert!(
+                    bytes.is_empty(),
+                    "round {round}: {}",
+                    String::from_utf8_lossy(&bytes)
+                ),
+                // A reset is what the source did. A client that gave up waiting was sent an
+                // answer and then kept on the line.
+                Err(error) => assert!(
+                    !matches!(
+                        error.kind(),
+                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                    ),
+                    "round {round}: the proxy kept the connection open: {error}"
+                ),
+            }
+        }
+
+        assert!(eventually(|| proxy.open_connections() == 0));
+        assert_eq!(proxy.connections(), 40);
+        assert_eq!((server.connections(), server.turned_away()), (40, 40));
+        assert!(server.requests().is_empty());
+        proxy.assert_downloads_only();
     }
 
     #[test]

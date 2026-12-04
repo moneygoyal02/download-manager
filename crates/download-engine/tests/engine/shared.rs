@@ -8,24 +8,26 @@
 //! disturb what they measure. Everything here is used by both; what only one of them needs is in
 //! `common.rs` of that program.
 
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use download_engine::records::Record;
 use download_engine::testing::{Hooks, MemoryRecords, RecordingClock, Witness};
 use download_engine::{
-    AttentionKind, BypassList, Completed, ConnectionRecord, DownloadRequest, Engine, EngineConfig,
-    Environment, ErrorCode, Event, Failure, Finished, Outcome, Proxy, ProxySetting, Report, SpanLimits,
-    SystemProxy, TransferMode,
+    AttentionKind, BypassList, Completed, ConnectionRecord, Credentials, DownloadRequest, Engine,
+    EngineConfig, Environment, ErrorCode, Event, Failure, Finished, Outcome, Proxy, ProxySetting, Report,
+    SpanLimits, SystemProxy, TransferMode,
 };
 use network_manager::testing::StaticResolver;
 use network_manager::{Resolver, Resolving};
 use test_support::{
-    Content, FileResource, ProxyOptions, TempDir, TestProxy, TestServer, hex, scratch_dir, sha256_of_file,
+    Asked, Content, FileResource, Leaf, Outcome as Passed, ProxyKind, ProxyOptions, TempDir, TestAuthority,
+    TestProxy, TestServer, TlsVersions, hex, scratch_dir, sha256_of_file,
 };
 
 pub const KIB: u64 = 1024;
@@ -62,6 +64,109 @@ pub const WITHOUT_RECORDS: &str = "DLM_TESTS_WITHOUT_RECORDS";
 /// each time.
 pub const CHECKPOINT_EVERY: &str = "DLM_TESTS_CHECKPOINT_MS";
 
+/// Set to `http`, `socks5` or `https` to run the tests once more with every engine sent through
+/// a proxy of that kind (docs/phase-4d-plan.md, section 7): what a source may do to a download,
+/// it may do through a proxy.
+///
+/// Every lab then starts a proxy of its own on the loopback interface and gives it to its
+/// engines as their setting, without exceptions, and a resolver that writes down what it is
+/// asked. What a test asserts stays what it is; the checks about where a download reached out are
+/// judged by the proxy's record ([`assert_reached_only`]): every destination was asked for
+/// through the proxy, every socket went to the proxy, nothing was looked up here, and the proxy
+/// connected to the servers of the test and to nothing else. When the lab goes, its resolver
+/// must have been asked for no name at all.
+///
+/// The proxy wants a user and a password, which the engines are given with the setting: a source
+/// that received either would have received a header the engine is not documented to send.
+///
+/// A test that cannot run through a proxy says so where it makes its lab, with the reason
+/// (`Lab::directly`, in `common.rs` of the program `engine`), and runs as it does in every other
+/// run. A test that brings a setting of its own ([`lab_with`], [`lab_following`]) keeps it.
+pub const THROUGH_A_PROXY: &str = "DLM_TESTS_THROUGH_A_PROXY";
+
+/// The kind of proxy the engines of this run are sent through, if they are.
+fn kind_of_the_run() -> Option<ProxyKind> {
+    let said = std::env::var(THROUGH_A_PROXY).ok()?;
+    Some(match said.as_str() {
+        "http" => ProxyKind::Http,
+        "https" => ProxyKind::Https,
+        "socks5" => ProxyKind::Socks5,
+        other => panic!("{THROUGH_A_PROXY} is `{other}`: it takes `http`, `https` or `socks5`"),
+    })
+}
+
+/// The user and the password the proxy of a run wants, and every engine of the run is given for
+/// it. They exist nowhere but here. A source that received either would have received a header
+/// the engine is not documented to send, which every test looks for
+/// ([`assert_headers_are_the_documented_ones`]).
+const USER_OF_THE_RUN: &str = "user-of-the-run-3d7a";
+const PASSWORD_OF_THE_RUN: &str = "password-of-the-run-c41f";
+
+/// How the engines of one lab reach their sources, for the checks that are handed a report and
+/// not a lab.
+pub struct Way {
+    /// The proxy of the run, where the lab gave it to its engines. `None` for a lab that goes
+    /// its own way: every lab of a run without [`THROUGH_A_PROXY`], and in a run with it the lab
+    /// of a test that brings a setting of its own or cannot run through a proxy.
+    pub proxy: Option<TestProxy>,
+    /// The resolver of such a lab, which must be asked for nothing.
+    watched: Option<Watched>,
+    /// The authority of an HTTPS proxy of the run, which the lab trusts for the proxy's sake.
+    pub authority: Option<TestAuthority>,
+}
+
+thread_local! {
+    /// The ways of the labs of the test that runs on this thread. A lab holds its way, and this
+    /// list only points at it: a way goes when its lab does.
+    static WAYS: RefCell<Vec<Weak<Way>>> = const { RefCell::new(Vec::new()) };
+}
+
+impl Way {
+    fn of_a_lab(
+        proxy: Option<TestProxy>,
+        watched: Option<Watched>,
+        authority: Option<TestAuthority>,
+    ) -> Arc<Self> {
+        let way = Arc::new(Self {
+            proxy,
+            watched,
+            authority,
+        });
+        WAYS.with(|ways| {
+            let mut ways = ways.borrow_mut();
+            ways.retain(|known| known.strong_count() > 0);
+            ways.push(Arc::downgrade(&way));
+        });
+        way
+    }
+
+    /// The way of a lab whose engines are told nothing about a proxy by the run.
+    pub fn its_own() -> Arc<Self> {
+        Self::of_a_lab(None, None, None)
+    }
+
+    /// The ways of the labs that are there at this moment on this thread.
+    fn of_this_test() -> Vec<Arc<Self>> {
+        WAYS.with(|ways| ways.borrow().iter().filter_map(Weak::upgrade).collect())
+    }
+}
+
+/// The setting that sends everything through that proxy, by its address, with the user and the
+/// password it wants and without a list of exceptions.
+fn setting_for(proxy: &TestProxy) -> ProxySetting {
+    ProxySetting::Named {
+        proxy: Proxy::parse(&proxy.url())
+            .unwrap()
+            .with_credentials(Credentials::new(USER_OF_THE_RUN, PASSWORD_OF_THE_RUN)),
+        bypass: BypassList::parse("").unwrap(),
+    }
+}
+
+/// The name of the test that runs on this thread, as the test program prints it.
+pub fn this_test() -> String {
+    std::thread::current().name().unwrap_or("a test").to_owned()
+}
+
 /// A place for one test: a destination folder, and the settings and surroundings of an engine.
 pub struct Lab {
     folder: TempDir,
@@ -74,22 +179,84 @@ pub struct Lab {
     /// rule that a record never says more than the disk holds (docs/phase-4c-plan.md, 4.1). It
     /// is asked when a download has ended in [`Lab::run`], and when the lab goes.
     pub witness: Option<Witness>,
+    /// Which way the engines of this lab reach their sources: see [`THROUGH_A_PROXY`].
+    pub way: Arc<Way>,
 }
 
 impl Drop for Lab {
     fn drop(&mut self) {
         // A test that has failed already says why; a second panic would hide it.
-        if !std::thread::panicking()
-            && let Some(witness) = &self.witness
-        {
+        if std::thread::panicking() {
+            return;
+        }
+        if let Some(witness) = &self.witness {
             witness.assert_no_record_was_ahead();
+        }
+        if let Some(watched) = &self.way.watched {
+            assert_eq!(
+                watched.asked(),
+                Vec::<String>::new(),
+                "every engine of this lab was given a proxy, and a name was looked up here all the same"
+            );
+        }
+        // For whoever counts what a run through a proxy covered: shown with the output of a test.
+        if let Some(proxy) = &self.way.proxy {
+            eprintln!(
+                "through the proxy of the run: {}: {} connections to {}",
+                this_test(),
+                proxy.connections(),
+                proxy.url()
+            );
         }
     }
 }
 
 impl Lab {
-    /// Small buffers, spans of a fixed length, and a clock that does not wait.
+    /// Small buffers, spans of a fixed length, and a clock that does not wait. In a run with
+    /// [`THROUGH_A_PROXY`], a proxy of the run's kind as well, which every engine of the lab uses.
     pub fn new() -> Self {
+        let lab = Self::going_its_own_way();
+        match kind_of_the_run() {
+            Some(kind) => lab.through_a_proxy_of(kind),
+            None => lab,
+        }
+    }
+
+    /// Gives every engine of the lab a proxy of that kind, which knows the names of the tests,
+    /// and a resolver that watches.
+    fn through_a_proxy_of(mut self, kind: ProxyKind) -> Self {
+        let (options, authority) = match kind {
+            ProxyKind::Http => (ProxyOptions::http(), None),
+            ProxyKind::Socks5 => (ProxyOptions::socks5(), None),
+            ProxyKind::Https => {
+                let authority = TestAuthority::new("The authority of the proxy of this run");
+                let identity = authority.issue(&Leaf::for_names(&["127.0.0.1"]));
+                self.environment.hooks.roots.push(authority.certificate_der());
+                (
+                    ProxyOptions::https(&identity.tls(TlsVersions::Both)),
+                    Some(authority),
+                )
+            }
+        };
+        let proxy = TestProxy::start(
+            options
+                .wanting(USER_OF_THE_RUN, PASSWORD_OF_THE_RUN)
+                .knowing("files.test", LOOPBACK)
+                .knowing("mirror.test", LOOPBACK)
+                .knowing("cdn.test", LOOPBACK)
+                .knowing("localhost", LOOPBACK)
+                .knowing("nas.test", SECOND_LOOPBACK),
+        );
+        let watched = Watched::new();
+        self.config.proxy = setting_for(&proxy);
+        self.environment.resolver = Arc::new(watched.clone());
+        self.way = Way::of_a_lab(Some(proxy), Some(watched), authority);
+        self
+    }
+
+    /// The lab of every run before Phase 4D: its engines are told nothing about a proxy by the
+    /// run, whatever [`THROUGH_A_PROXY`] says.
+    fn going_its_own_way() -> Self {
         let clock = Arc::new(RecordingClock::new());
         let config = EngineConfig {
             connect_timeout: Duration::from_secs(5),
@@ -135,6 +302,7 @@ impl Lab {
             environment,
             records,
             witness,
+            way: Way::its_own(),
         }
     }
 
@@ -144,13 +312,26 @@ impl Lab {
     }
 
     pub fn engine(&self) -> Engine {
+        let mut config = self.config.clone();
+        let mut environment = self.environment.clone();
+        // Set here as well as when the lab was made, so that a test that replaces the settings
+        // or the hooks as a whole cannot lose the proxy of the run, or the authority of one that
+        // is reached over TLS.
+        if let Some(proxy) = &self.way.proxy {
+            config.proxy = setting_for(proxy);
+        }
+        if let Some(authority) = &self.way.authority {
+            let root = authority.certificate_der();
+            if !environment.hooks.roots.contains(&root) {
+                environment.hooks.roots.push(root);
+            }
+        }
         let (Some(records), Some(witness)) = (&self.records, &self.witness) else {
-            return Engine::new(self.config.clone(), self.environment.clone());
+            return Engine::new(config, environment);
         };
         // Set here, so that a test that brings hooks of its own cannot lose the witness.
-        let mut environment = self.environment.clone();
         environment.hooks.sink_of = Some(witness.sink_hook());
-        Engine::with_records(self.config.clone(), environment, Arc::clone(records) as _)
+        Engine::with_records(config, environment, Arc::clone(records) as _)
     }
 
     /// A download of `url` into the destination folder, with every option at its default.
@@ -467,6 +648,11 @@ pub fn assert_private(report: &Report, servers: &[&TestServer]) {
 /// `reports` are all the downloads that used `servers`. A download counts a connection when it
 /// takes the permit for it, before the connection exists, so one that could not be opened is in
 /// its count and not in the server's: the server's count may be lower, never higher.
+///
+/// In a run through a proxy ([`THROUGH_A_PROXY`]) the proxy is counted as well: it accepted no
+/// more connections for the destinations of these downloads than the downloads opened. A proxy
+/// of the tests makes one connection to a source for each connection that asks it for one, so
+/// what the servers counted is still what the downloads had at once.
 #[track_caller]
 pub fn assert_connections_are_accounted_for(reports: &[&Report], servers: &[&TestServer]) {
     let opened: u64 = reports.iter().map(|report| report.connections_opened).sum();
@@ -475,6 +661,27 @@ pub fn assert_connections_are_accounted_for(reports: &[&Report], servers: &[&Tes
         counted <= opened,
         "the servers counted {counted} connections, and the engine says it opened {opened}"
     );
+    for way in Way::of_this_test() {
+        let Some(proxy) = &way.proxy else { continue };
+        let setting = proxy.url();
+        let asked_for: BTreeSet<&str> = reports
+            .iter()
+            .flat_map(|report| &report.connections.via)
+            .filter(|(_, named)| *named == setting)
+            .map(|(destination, _)| destination.as_str())
+            .collect();
+        let accepted: BTreeSet<u64> = proxy
+            .passages()
+            .iter()
+            .filter(|passage| asked_for.contains(destination_of(&passage.asked).as_str()))
+            .map(|passage| passage.asked.connection)
+            .collect();
+        assert!(
+            accepted.len() as u64 <= opened,
+            "the proxy of the run accepted {} connections for {asked_for:?}, and the engine says it opened {opened}",
+            accepted.len()
+        );
+    }
     let most: usize = reports.iter().map(|report| report.most_connections).sum();
     for server in servers {
         let peak = server.peak_connections();
@@ -508,12 +715,25 @@ pub fn assert_talked_only_to(connections: &ConnectionRecord, servers: &[&TestSer
 ///   connection which was tried and could not be made;
 /// - `via`: which of those were asked for through a proxy (since Phase 4D). An engine that was
 ///   given no proxy must have asked for none that way.
+///
+/// In a run through a proxy ([`THROUGH_A_PROXY`]) the record of a download whose lab gave its
+/// engines the proxy of the run is judged by that proxy instead
+/// ([`assert_reached_only_through`]).
 #[track_caller]
 pub fn assert_reached_only(connections: &ConnectionRecord, allowed: &BTreeSet<SocketAddr>) {
+    if let Some(way) = way_of_the_run_for(connections) {
+        assert_reached_only_through(connections, &way, allowed);
+        return;
+    }
     assert!(
         connections.via.is_empty(),
-        "the engine asked for something through a proxy, and it was given none ({:?})",
-        connections.via
+        "the engine asked for something through a proxy, and it was given none ({:?}){}",
+        connections.via,
+        if kind_of_the_run().is_some() {
+            ". In a run through a proxy the lab of a download has to be there when its record is judged"
+        } else {
+            ""
+        }
     );
     for connected in &connections.connected {
         assert!(
@@ -562,6 +782,94 @@ pub fn assert_reached_only(connections: &ConnectionRecord, allowed: &BTreeSet<So
             );
         }
     }
+}
+
+/// A destination as the record of connections writes it: `host:port`, an IPv6 address in
+/// brackets.
+pub fn destination_of(asked: &Asked) -> String {
+    if asked.host.contains(':') {
+        format!("[{}]:{}", asked.host, asked.port)
+    } else {
+        format!("{}:{}", asked.host, asked.port)
+    }
+}
+
+/// The way of the lab whose engine made this record, if that lab gave its engines the proxy of
+/// the run. `None` for a record that is to be judged as in every other run.
+///
+/// A record names the proxy it went through, and a lab of this test has that proxy or none has.
+/// A record that names no proxy belongs to a lab that goes its own way. If the test has no such
+/// lab, the download went beside the proxy it was given, and that fails here: the mistake the
+/// whole run is there to find.
+#[track_caller]
+pub fn way_of_the_run_for(connections: &ConnectionRecord) -> Option<Arc<Way>> {
+    let ways = Way::of_this_test();
+    let through: Vec<&Arc<Way>> = ways.iter().filter(|way| way.proxy.is_some()).collect();
+    if through.is_empty() {
+        return None;
+    }
+    if let Some((_, named)) = connections.via.first() {
+        return through
+            .iter()
+            .find(|way| way.proxy.as_ref().is_some_and(|proxy| proxy.url() == *named))
+            .map(|way| Arc::clone(way));
+    }
+    assert!(
+        connections.requested.is_empty() || through.len() < ways.len(),
+        "every engine of this test was given a proxy, and a download asked for {:?} without it: {connections:?}",
+        connections.requested
+    );
+    None
+}
+
+/// The checks of [`assert_reached_only`] for a download that was sent through the proxy of the
+/// run, by the two records there are of it.
+///
+/// - The engine's: every destination was asked for through the proxy, and one that is written as
+///   an address is one of `allowed`; every socket went to the proxy; nothing was looked up here.
+/// - The proxy's: for the destinations of this download it connected to `allowed` and to nothing
+///   else, and it was asked for nothing but downloads.
+#[track_caller]
+fn assert_reached_only_through(connections: &ConnectionRecord, way: &Way, allowed: &BTreeSet<SocketAddr>) {
+    let proxy = way.proxy.as_ref().expect("a way through the proxy of the run");
+    let setting = proxy.url();
+    for destination in &connections.requested {
+        assert_eq!(
+            connections.proxy_of(destination),
+            Some(setting.as_str()),
+            "{destination} did not go through the proxy of the run: {connections:?}"
+        );
+        if let Ok(address) = destination.parse::<SocketAddr>() {
+            assert!(
+                allowed.contains(&address),
+                "the engine sent a request towards {address}, which is not expected ({allowed:?})"
+            );
+        }
+    }
+    for socket in connections.opened.iter().chain(&connections.connected) {
+        assert_eq!(
+            *socket,
+            proxy.address(),
+            "a socket of the download went elsewhere than to the proxy of the run: {connections:?}"
+        );
+    }
+    assert!(
+        connections.resolved.is_empty(),
+        "something was looked up here: {connections:?}"
+    );
+    for passage in proxy.passages() {
+        let destination = destination_of(&passage.asked);
+        if !connections.requested.contains(&destination) {
+            continue;
+        }
+        if let Passed::Reached(reached) = passage.outcome {
+            assert!(
+                allowed.contains(&reached),
+                "for {destination} the proxy of the run connected to {reached}, which is not expected ({allowed:?})"
+            );
+        }
+    }
+    proxy.assert_downloads_only();
 }
 
 /// Every request the server received carries the headers the engine always sends, and beyond
@@ -634,7 +942,7 @@ impl Resolver for Watched {
 /// does not cover, with the resolver that watches.
 pub fn lab_with(setting: Proxy, bypass: &str) -> (Lab, Watched) {
     let watched = Watched::new();
-    let mut lab = Lab::new();
+    let mut lab = Lab::going_its_own_way();
     lab.config.proxy = ProxySetting::Named {
         proxy: setting,
         bypass: BypassList::parse(bypass).unwrap(),
@@ -671,7 +979,7 @@ pub fn lab_following(setting: SystemProxy) -> (Lab, Watched, SystemSetting) {
         now: Arc::new(Mutex::new(setting)),
         read: Arc::default(),
     };
-    let mut lab = Lab::new();
+    let mut lab = Lab::going_its_own_way();
     lab.config.proxy = ProxySetting::System;
     lab.environment.resolver = Arc::new(watched.clone());
     let asked = system.clone();

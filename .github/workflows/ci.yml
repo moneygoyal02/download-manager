@@ -97,6 +97,21 @@ jobs:
         run: |
           $env:DLM_TESTS_WITHOUT_RECORDS = "1"
           cargo test --package download-engine --test engine
+      # The same tests and those of resumption once more, with every engine sent through a proxy
+      # of the tests: an HTTP proxy, a SOCKS5 proxy, and an HTTP proxy that is reached over TLS
+      # (docs/phase-4d-plan.md, section 7). What a test asserts stays what it is; where a
+      # download reached out is judged by the proxy's record. Every kind runs, whatever the one
+      # before it found.
+      - name: Engine tests through a proxy of each kind
+        shell: pwsh
+        run: |
+          $failed = 0
+          foreach ($kind in "http", "socks5", "https") {
+            $env:DLM_TESTS_THROUGH_A_PROXY = $kind
+            cargo test --package download-engine --test engine --test resumption --no-fail-fast
+            if ($LASTEXITCODE -ne 0) { $failed = 1 }
+          }
+          exit $failed
       - name: Project rules
         shell: pwsh
         run: |
@@ -172,6 +187,16 @@ jobs:
       # The same tests of the engine with engines that keep no records (see the Windows job).
       - name: Engine tests without records
         run: DLM_TESTS_WITHOUT_RECORDS=1 cargo test --package download-engine --test engine
+      # And once more through a proxy of each kind (see the Windows job). Written for Phase 4D; not
+      # yet tried on a runner.
+      - name: Engine tests through a proxy of each kind
+        run: |
+          failed=0
+          for kind in http socks5 https; do
+            DLM_TESTS_THROUGH_A_PROXY="$kind" cargo test --package download-engine \
+              --test engine --test resumption --no-fail-fast || failed=1
+          done
+          exit "$failed"
       # On Linux the system's proxy setting is the environment of the process
       # (docs/phase-4d-plan.md, section 5, step 8). What the variables mean is tested as values on
       # every system. Here the one test that reads the real environment is given a proxy to find,
@@ -253,6 +278,16 @@ jobs:
       # The same tests of the engine with engines that keep no records (see the Windows job).
       - name: Engine tests without records
         run: DLM_TESTS_WITHOUT_RECORDS=1 cargo test --package download-engine --test engine
+      # And once more through a proxy of each kind (see the Windows job). Written for Phase 4D; not
+      # yet tried on a runner.
+      - name: Engine tests through a proxy of each kind
+        run: |
+          failed=0
+          for kind in http socks5 https; do
+            DLM_TESTS_THROUGH_A_PROXY="$kind" cargo test --package download-engine \
+              --test engine --test resumption --no-fail-fast || failed=1
+          done
+          exit "$failed"
       # The audits fail here until a baseline has been recorded on this system and reviewed. Each
       # of the three runs whatever the one before it found: an audit without a baseline prints
       # what it would record, and one run of this job then shows all three for the review.

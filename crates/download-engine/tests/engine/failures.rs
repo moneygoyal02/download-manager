@@ -146,7 +146,10 @@ async fn a_refused_connection_is_retried_with_growing_waits_and_fails_at_the_lim
     // Nothing listens on this port.
     let closed = SocketAddr::from(([127, 0, 0, 1], unused_port().unwrap()));
     let url = format!("http://{closed}/file.bin");
-    let mut lab = Lab::new();
+    let mut lab = Lab::new().directly(
+        "the test is about a connection of the engine that is refused, and through a proxy it is the proxy \
+         whose connection is refused: what a proxy says then is in the tests of the proxies",
+    );
     // Windows takes about two seconds to report each refused connection, so the row is kept short.
     lab.config.max_attempts = Some(2);
 
@@ -174,7 +177,10 @@ async fn a_refused_connection_is_retried_with_growing_waits_and_fails_at_the_lim
 
 #[tokio::test]
 async fn a_name_that_does_not_resolve_is_retried_and_fails_with_net_dns() {
-    let mut lab = Lab::new();
+    let mut lab = Lab::new().directly(
+        "the test is about a name the engine looks up and cannot find, and an engine that is sent through a \
+         proxy looks no source up: the proxy does",
+    );
     lab.config.max_attempts = Some(3);
 
     let run = lab.fetch("http://nowhere.test/file.bin").await;
@@ -213,7 +219,10 @@ async fn after_eight_failures_without_progress_the_waits_become_long() {
 
 #[tokio::test]
 async fn with_a_limit_of_zero_retries_the_first_failure_ends_the_download() {
-    let mut lab = Lab::new();
+    let mut lab = Lab::new().directly(
+        "the failure of the test is a name the engine looks up and cannot find, and an engine that is sent \
+         through a proxy looks no source up: the proxy does",
+    );
     lab.config.max_attempts = Some(0);
 
     let run = lab.fetch("http://nowhere.test/file.bin").await;

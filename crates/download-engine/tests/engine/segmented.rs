@@ -433,7 +433,10 @@ async fn a_server_that_refuses_a_fourth_connection_is_left_with_three() {
     let server = TestServer::start_with(Options::new().limits(limits), move |request| {
         file.respond(request)
     });
-    let lab = several(6);
+    let lab = several(6).directly(
+        "the test is about connections of the engine that the server's system refuses, and through a proxy \
+         it is the proxy whose connections are refused: what a proxy says then is in the tests of the proxies",
+    );
     let engine = lab.engine();
     let url = server.url("/refused.bin");
 
@@ -579,7 +582,7 @@ async fn a_file_is_fetched_over_four_connections_with_tls_as_well() {
         assert!(coverage.is_exact(), "{versions:?}: {coverage:?}");
         assert_eq!((run.report.retries, run.report.generation), (0, 0));
         let trust = run.report.trust.as_ref().unwrap();
-        assert_eq!(trust.added_by_test, 1);
+        assert_eq!(trust.added_by_test, 1 + lab.authorities_of_the_run());
         assert_private(&run.report, &[&server]);
     }
 }

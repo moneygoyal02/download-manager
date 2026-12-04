@@ -174,13 +174,21 @@ impl Connection {
         }
     }
 
+    /// Writes all of `bytes`, and over TLS hands them to the socket as well before it returns. A
+    /// TLS stream keeps the end of what it was given when the socket takes no more at that
+    /// moment, until it is written to again or flushed: a peer that reads slowly and then waits
+    /// for the end of an answer would wait for good.
+    ///
     /// # Errors
     ///
     /// If the connection fails.
     pub async fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
         match &mut self.stream {
             Stream::Plain(stream) => stream.write_all(bytes).await,
-            Stream::Tls(stream) => stream.write_all(bytes).await,
+            Stream::Tls(stream) => {
+                stream.write_all(bytes).await?;
+                stream.flush().await
+            }
         }
     }
 

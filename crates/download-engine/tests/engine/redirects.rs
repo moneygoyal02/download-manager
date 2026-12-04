@@ -209,10 +209,14 @@ async fn a_typed_local_address_may_redirect_within_the_local_network() {
 #[tokio::test]
 async fn link_local_addresses_are_refused_before_anything_is_sent() {
     let lab = Lab::new();
-    for url in [
-        "http://169.254.169.254/latest/meta-data/",
-        "http://[fe80::1]/",
-        "http://metadata.test/latest/",
+    let looking_up = Lab::new().directly(
+        "one case is a name that leads to such an address, which is seen when the name has been looked up, \
+         and an engine that is sent through a proxy looks no source up: the proxy does",
+    );
+    for (lab, url) in [
+        (&lab, "http://169.254.169.254/latest/meta-data/"),
+        (&lab, "http://[fe80::1]/"),
+        (&looking_up, "http://metadata.test/latest/"),
     ] {
         let run = lab.fetch(url).await;
 
@@ -223,6 +227,7 @@ async fn link_local_addresses_are_refused_before_anything_is_sent() {
         assert!(lab.clock.waits().is_empty());
     }
     assert!(lab.files().is_empty());
+    assert!(looking_up.files().is_empty());
 }
 
 #[tokio::test]

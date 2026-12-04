@@ -11,8 +11,8 @@ use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
 use crate::common::{
-    Lab, assert_connections_are_accounted_for, assert_file_is, assert_private, assert_private_among_others,
-    assert_reached_only, file_server,
+    Lab, answered_from, assert_connections_are_accounted_for, assert_file_is, assert_private,
+    assert_private_among_others, assert_reached_only, file_server,
 };
 use download_engine::{ConnectionRecord, ErrorCode, RequestOrigin};
 use test_support::{
@@ -314,7 +314,7 @@ async fn a_third_party_that_a_download_is_redirected_to_is_told_no_more_than_a_b
     // The engine's own record names two places and no third: the source, which answered, and
     // the address the source sent it on to, which was tried and never answered.
     let record = &run.report.connections;
-    assert_eq!(record.connected, [source.address()]);
+    assert_eq!(answered_from(&run.report), [source.address()]);
     assert_eq!(
         record.requested,
         [source.address().to_string(), third_party.address().to_string()]
