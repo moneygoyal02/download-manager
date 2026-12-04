@@ -1228,17 +1228,46 @@ fn partial_file_in(folder: &std::path::Path) -> Option<std::path::PathBuf> {
 /// A download of a large file into `folder` over four connections, stopped when a little of it
 /// has arrived. From the moment a second connection writes, the partial file has the length of
 /// the whole file; on a volume that holds sparse files it takes room only for what arrived.
+///
+/// How much room the file takes is read from how much the volume lost while the download ran,
+/// and other programs write to the volume as well: a copy of some hundred mebibytes beside this
+/// test once made it look as if the file had taken most of its length. So the bound is half
+/// the length of the file and not the few mebibytes that arrived, and a measurement that is
+/// above it is made again, with another download, twice at the most. A file that takes its
+/// length is above it every time.
 async fn the_partial_file_takes_no_room_for_what_has_not_arrived(folder: &std::path::Path) {
     const MIB: u64 = 1024 * KIB;
+    const LENGTH: u64 = 768 * MIB;
+    let mut lost = Vec::new();
+    for attempt in 1..=3_u64 {
+        match volume_lost_to_a_download_that_was_stopped_early(folder, LENGTH, attempt).await {
+            // The system does not say how much room this volume has.
+            None => return,
+            Some(taken) if taken < LENGTH / 2 => return,
+            Some(taken) => lost.push(taken),
+        }
+    }
+    panic!("three files of {LENGTH} bytes with a few mebibytes in each took {lost:?} bytes of the volume");
+}
+
+/// One such download. Returns how many bytes the volume lost while it ran, where the system
+/// says how much room a volume has. The partial file is removed at the end.
+async fn volume_lost_to_a_download_that_was_stopped_early(
+    folder: &std::path::Path,
+    length: u64,
+    attempt: u64,
+) -> Option<u64> {
+    const MIB: u64 = 1024 * KIB;
     // Content is generated as it is sent, so a server can offer 768 MiB and send three of them.
-    let content = Content::new(636, 768 * MIB);
+    let content = Content::new(636 + 1_000 * (attempt - 1), length);
     let server = steady_server(content, 256 * KIB);
     let lab = several(4);
     let free_before = platform_services::free_space(folder).unwrap();
 
-    let download = lab
-        .engine()
-        .start(DownloadRequest::new(server.url("/large.bin"), folder));
+    let download = lab.engine().start(DownloadRequest::new(
+        server.url(&format!("/large-{attempt}.bin")),
+        folder,
+    ));
     let mut progress = download.watch_progress();
     while progress.borrow_and_update().bytes < 2 * MIB {
         progress.changed().await.unwrap();
@@ -1254,22 +1283,18 @@ async fn the_partial_file_takes_no_room_for_what_has_not_arrived(folder: &std::p
         facts.file_system,
         facts.sparse_files
     );
-    // Where the system says how much room a volume has, the volume has not lost the length of
-    // the file. Other programs write to it as well, so the bound is half of that length and not
-    // the few mebibytes that arrived.
-    if let (Some(before), Some(during)) = (free_before, platform_services::free_space(folder).unwrap()) {
-        let taken = before.saturating_sub(during);
-        println!(
-            "  the volume lost {taken} bytes while a file of {} bytes held {} of them",
-            content.len(),
-            progress.borrow().bytes
-        );
-        assert!(
-            taken < content.len() / 2,
-            "a file of {} bytes with a few mebibytes in it took {taken} bytes of the volume",
-            content.len()
-        );
-    }
+    let taken = match (free_before, platform_services::free_space(folder).unwrap()) {
+        (Some(before), Some(during)) => {
+            let taken = before.saturating_sub(during);
+            println!(
+                "  the volume lost {taken} bytes while a file of {} bytes held {} of them",
+                content.len(),
+                progress.borrow().bytes
+            );
+            Some(taken)
+        }
+        _ => None,
+    };
 
     download.stop();
     let finished = download.finished().await;
@@ -1279,6 +1304,9 @@ async fn the_partial_file_takes_no_room_for_what_has_not_arrived(folder: &std::p
     assert_eq!(finished.report.partial_path.as_deref(), Some(partial.as_path()));
     assert!(eventually(|| server.open_connections() == 0).await);
     assert_private(&finished.report, &[&server]);
+    // So that a further measurement finds its own partial file, and the volume its room.
+    std::fs::remove_file(&partial).unwrap();
+    taken
 }
 
 /// A download into `folder` over four connections, to its end: the finished file has every byte.

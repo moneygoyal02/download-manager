@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use download_engine::records::{Durability, Field, Record};
 use download_engine::testing::{MemoryRecords, SinkWrapper, Write};
@@ -1331,9 +1331,13 @@ async fn pause_and_resume_in_one_breath() {
     let id = download.id().unwrap();
     download.pause();
     // Asked while the pause is still under way: the download is at work until it has come to
-    // rest, and can be taken up the moment it has.
+    // rest, and can be taken up the moment it has. How long that takes is the disk's affair:
+    // what the download holds is put on the disk before the pause is on record. It is asked
+    // again for as long as half a minute, and not for a number of turns: on a machine that was
+    // busy with other things, two thousand turns were over before the disk was done.
     let mut again = None;
-    for _ in 0..2_000 {
+    let patience = Instant::now() + Duration::from_secs(30);
+    while Instant::now() < patience {
         match engine.resume(id, Resume::default()).await {
             Ok(resumed) => {
                 again = Some(resumed);
