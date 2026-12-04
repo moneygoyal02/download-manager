@@ -132,6 +132,8 @@ Parameters and results are specified as Rust types when each method is implement
 
 Decided on 2026-12-03 (`roadmap.md`, D31): the methods marked 4 above, `engine.set_mode`, `downloads.probe`, `downloads.add` and `.add_batch`, `downloads.get`, `downloads.start`, `.pause`, `.resume` and `.stop`, and the events that go with them, arrive in 5A, when the engine moves into `service-host`. Until then the harness `dlm-engine` calls the engine directly; from Phase 4C on with stored records.
 
+Decided on 2026-12-04 with the plan of Phase 5A (`phase-5a-plan.md`; `roadmap.md`, D50 to D56), not yet built: Phase 5A builds every method marked 4 or 5 above but `downloads.open`, which arrives in 5B with the list that has something to open, as does the event `notify`. `downloads.add_batch` can check a batch without adding it. A download can wait under two more kinds, `cannot_continue` (what is on the disk cannot be continued; the answer is to start over) and `digest_mismatch` (download again, or keep anyway). The envelopes get a third carrier beside the two of section 1.1: `dlm-engine serve` reads requests from its standard input and writes answers and events to its standard output, one envelope a line, for the program that started it and for nobody else (D52). The `dlm` command-line client is built in Phase 7, with the endpoint it needs.
+
 ### 1.7 Events
 
 | Event | Sent when | Rate |

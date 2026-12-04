@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | **For the owner's approval.** Written on 2026-12-04, after the owner had reviewed Phase 4D and asked for this plan. Nothing of it is built |
-| Revision | 1 (2026-12-04): the plan as presented |
+| Status | **Approved by the owner on 2026-12-04**, in full, all thirteen steps together, including the thirteen differences of section 2.7, with the answers recorded in section 14 (decisions D50 to D56 of `roadmap.md`). Being built |
+| Revision | 2 (2026-12-04): the owner's answers recorded in section 14; sections 1 to 13 are the plan as it was presented and approved, unchanged. Revision 1 (2026-12-04): the plan as presented |
 | Builds on | `roadmap.md` §4 (row 5A), D31, D32 and D49; `api.md` §1; `database.md`; `security.md` §8; `download-engine.md` §2, §3, §11, §15 and §16; `architecture.md` §3, §4, §13 and §18; `reports/phase-4c.md`; `reports/phase-4d.md` |
 
 ## 1. Scope, conditions and order
@@ -353,3 +353,17 @@ Risks that are known and carried:
 | `architecture.md` | §4: who may name the engine and the database; §18: the desktop program with the engine inside |
 | `performance.md` | Where S5 and S12 were recorded |
 | `feature-spec.md`, `README.md` | The `dlm` client in Phase 7; what the programs can do |
+
+## 14. The owner's answers (2026-12-04)
+
+The plan is approved in full: all thirteen steps together, and the thirteen differences of section 2.7.
+
+| Decision | The owner's answer | Recorded as | What follows |
+|---|---|---|---|
+| A (section 2.1) | **Option 1:** the key is sealed with Windows' data protection, by `CryptProtectData`, `CryptUnprotectData` and `LocalFree` in `crates/platform-services/src/windows.rs`, nine calls there in all | D50 | `cargo xtask check-architecture` allows nine calls there, by name, and no tenth. No crate for it. macOS and Linux keep secrets in memory in this phase |
+| B (section 2.2) | **Option 1:** the ceiling on active downloads is enforced in this phase, 1, 3 and 5 by mode, by priority and then in the order of asking | D51 | D29 is changed in that point. Step 5 builds it |
+| C (section 2.3) | **Option 1:** `dlm-engine serve`, the protocol on standard input and output, in this phase; the `dlm` client in Phase 7 | D52 | Step 12 builds it. `feature-spec.md` and the row of Phase 7 say where the client is |
+| D (section 2.4) | **Approved:** `md-5` 0.11.0, `sha1` 0.11.0 and `crc` 3.4.0 for the digests a server states | D53 | They are added in step 9, and the licence check confirms them there |
+| E (section 2.5) | **Approved:** about 50 GiB expected, stop and ask at 65 GiB, counted run by run | D54 | Every run goes through the counting script from the first one on; the list is `docs/reports/data/phase-5a/written.csv` |
+| F (section 2.6) | **Approved:** the Ubuntu mini ISO, paused, ended by force and completed, through `dlm-engine serve` | D55 | Made by hand in step 13, after the tests pass |
+| The plan, with section 2.7 | **Approved in full** | D56 | The documents of section 13 are brought into line with what was decided, each marked as decided and not yet built |

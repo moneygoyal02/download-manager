@@ -176,6 +176,13 @@ Rules 7 to 11 are enforced by the compiler and by lint configuration as well as 
 
 As built in Phase 4C (`roadmap.md`, D31): the engine writes the records of its downloads through an interface of its own, in typed values, because no crate that handles the content of files may reach `storage`. The harness `dlm-engine` is the one program that joins that interface to the database (`apps/engine/src/records.rs`); no crate below the harness may name `storage`, and `cargo xtask check-architecture` checks it. In 5A the join moves into `service-host`, and the engine with it; until then the desktop program contains no networking code.
 
+Decided on 2026-12-04 with the plan of Phase 5A (`phase-5a-plan.md`; `roadmap.md`, D50 to D56), not yet built:
+
+- **Who knows the engine and the database.** The join moves into `service-host` and is public there; the harness uses it from there. `service-host` is then the only library crate that names both `download-engine` and `storage` (rule 4), and no crate below it may name `storage`.
+- **When the desktop program gets the engine.** `service-host` reaches `download-engine` through a feature of its own for as long as the phase is being built, and the desktop program does not ask for that feature before step 11 of the plan: until then the program that `pnpm build` makes contains no networking code, and its dependency lists and its import baseline stand as reviewed. At step 11 both are reviewed anew, and the feature goes.
+- **Rule 10 will name nine calls.** The key of the stored credentials is sealed by Windows (`security.md`, section 8), with three more calls in the one file that may hold `unsafe` code: `CryptProtectData`, `CryptUnprotectData` and `LocalFree` (D50). They are added in step 7 and not before; until then the rule and its check stand at six.
+- **`apps/cli`,** the `dlm` client, is created in Phase 7 (D52). In Phase 5A `apps/engine` learns `serve`, the service on its standard input and output.
+
 ## 5. Download engine
 
 Specified in `download-engine.md`. In one paragraph: every download starts on one connection whose first request doubles as the capability probe; ranges are split dynamically by handing unrequested tails to new connections; connections are added only after a measured gain; all segments write to one partial file at their final offsets through a fixed buffer pool that provides backpressure; progress is recorded only after the data is synced; resume revalidates the source and restarts from zero when it changed.

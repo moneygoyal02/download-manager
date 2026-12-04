@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Phase | 2 — Architecture (`settings` in Phase 3; `downloads` and `segments` in Phase 4C; the rest in Phase 5A) |
-| Status | Approved by the project owner on 2026-12-01. Amended on 2026-12-03 with the owner's decision on the plan of Phase 4C (`roadmap.md`, D36): what that phase changes in `downloads` (section 3.2), and which write has which durability (section 5). Built in Phase 4C as the second migration, `crates/storage/migrations/0002_downloads.sql`, with one column more than was decided (section 3.2). Amended on 2026-12-04 with the third migration, which Phase 4D needed for one word (section 3.3; `roadmap.md`, D48) |
+| Status | Approved by the project owner on 2026-12-01. Amended on 2026-12-03 with the owner's decision on the plan of Phase 4C (`roadmap.md`, D36): what that phase changes in `downloads` (section 3.2), and which write has which durability (section 5). Built in Phase 4C as the second migration, `crates/storage/migrations/0002_downloads.sql`, with one column more than was decided (section 3.2). Amended on 2026-12-04 with the third migration, which Phase 4D needed for one word (section 3.3; `roadmap.md`, D48), and with what the plan of Phase 5A decided for the fourth (section 3.4; D50, D56), which is not yet built |
 | Crate | `storage` |
 | Engine | SQLite, bundled with the application through `rusqlite` |
 
@@ -312,6 +312,17 @@ As built in Phase 4D, step 8 (`roadmap.md`, D48), as the third migration, `crate
 - **What does not change:** no column is added, changed or removed, and no value of a row is touched. One test fills a database of version 2 with rows that use every column, migrates it, and compares every row with what was there before; it also checks that nothing refers to a row that is gone and that deleting a download still takes its parts with it. A second test compares the columns, the references and the indexes of a database of version 2 with those of one of version 3, and the words every other list takes.
 - **No proxy is stored.** The setting for proxies belongs to the engine and not to a download: no row names a proxy, a proxy script or a proxy's credentials (`phase-4d-plan.md` §4.1).
 - **A build of an earlier phase refuses the migrated database,** as it refuses every schema it does not know (section 7). The data of development builds is disposable (`roadmap.md`, section 2.2).
+
+### 3.4 What Phase 5A changes
+
+Decided on 2026-12-04 with the plan of Phase 5A (`phase-5a-plan.md`; `roadmap.md`, D50 to D56), not yet built, as the fourth migration.
+
+- **Tables.** `events` and `download_secrets` as section 3 has them, and two that it does not have: `engine_secrets`, of the form of `download_secrets` with a name in place of a download, for secrets that belong to no download (the first is the proxy's user and password); and a table of the words `attention_kind` may hold. The other tables of section 3 still arrive with the phases that write them.
+- **Words in a table.** `downloads` and `segments` are made anew once more, as in section 3.3, for two new kinds, `cannot_continue` and `digest_mismatch`. From then on `attention_kind` refers to the table of words instead of listing them in a `CHECK`: the database still cannot hold a word no build understands, and the next word is a row and not a rebuild. Section 7 says so when it is built.
+- **Columns.** In `downloads`: whether the user allowed this one download to reach the local network (`private_target`), so that the answer holds after a restart and for no other download; and where the reference digest came from, one of three words: the user, a server, a checksum text the user supplied.
+- **A state and its event.** A change of state writes the new state and a row of `events` in one transaction (section 5), which until now wrote the state alone.
+- **Secrets.** A row of `download_secrets` or `engine_secrets` is a nonce and at most 64 KiB of sealed bytes. They are sealed and opened in `storage` with AES-256-GCM under a key that is handed in when the database is opened; the table and the row are part of what is authenticated. The key is never in the database (`security.md`, section 8).
+- **Snapshots and retention** as section 8 has them: a copy with `VACUUM INTO` at a start, at most once a day, three kept, beside the database and nowhere else; `events` cut to an age and a count at a start.
 
 ## 4. Why the additions exist
 

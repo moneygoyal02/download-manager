@@ -36,7 +36,7 @@ Priorities:
 | Refresh download address | Replaces an expired link for an existing partial download | `needs_attention` state with a refresh flow that keeps partial data | P1 | 5B, 7 |
 | Proxy support | HTTP, HTTPS, SOCKS proxies | System proxy by default; manual HTTP(S) and SOCKS5 | P1 | 4 |
 | Site logins | Basic, NTLM, Negotiate, Kerberos | Basic, browser session cookies, custom headers. Digest later. NTLM, Negotiate and Kerberos not in v1 | P1 partly, Out partly | 4, 7 |
-| Command-line parameters | Add and start downloads from scripts | `dlm` CLI over the engine protocol | P1 | 4A, 5A |
+| Command-line parameters | Add and start downloads from scripts | `dlm` CLI over the engine protocol. Placed in Phase 7 on 2026-12-04, where the endpoint it connects to is built (`roadmap.md`, D52); until then the harness `dlm-engine` is the command line, and from Phase 5A it can serve the protocol on its standard input and output | P1 | 7 |
 | Virus check on completion | Runs a scanner on finished files | Files are saved with the OS origin mark so the system's own protection applies (on Windows this also invokes the registered scanner). A custom scanner command later | P1 | 11 |
 | Automatic updates | Checks for new versions | Signed updates. Update checks stay off until the owner decides the default | P1 | 12 |
 | Synchronisation queue | Re-downloads files that changed on the server | Not in the brief | P2 | — |

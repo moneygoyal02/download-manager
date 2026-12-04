@@ -23,7 +23,7 @@ One thing on screen is not the application's own code. The window is drawn by th
 
 ## Status
 
-**Phase 4D, proxies, was delivered and closed on 2026-12-04 ([docs/reports/phase-4d.md](docs/reports/phase-4d.md)). The plan of Phase 5A, local persistence and the engine behind the protocol, is written and waits for the owner's approval ([docs/phase-5a-plan.md](docs/phase-5a-plan.md)); nothing of it is built. Phase 4C, pause, resume and crash recovery, was delivered on 2026-12-03 ([docs/reports/phase-4c.md](docs/reports/phase-4c.md)). Phase 4B, more than one connection per download, was delivered and closed on 2026-12-03 ([docs/reports/phase-4b.md](docs/reports/phase-4b.md)). Phase 4A, the first part of the download engine, was closed by the owner on 2026-12-02 ([docs/reports/phase-4a.md](docs/reports/phase-4a.md)). All of it is built, tested and measured on Windows, on the development machine; since 2026-12-04 the workflow's Windows job passes as well, and its Linux and macOS jobs do not yet.** Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phases 1 and 2 were approved on 2026-12-01.
+**Phase 4D, proxies, was delivered and closed on 2026-12-04 ([docs/reports/phase-4d.md](docs/reports/phase-4d.md)). The plan of Phase 5A, local persistence and the engine behind the protocol, was approved on 2026-12-04 ([docs/phase-5a-plan.md](docs/phase-5a-plan.md)), and the phase is being built. Phase 4C, pause, resume and crash recovery, was delivered on 2026-12-03 ([docs/reports/phase-4c.md](docs/reports/phase-4c.md)). Phase 4B, more than one connection per download, was delivered and closed on 2026-12-03 ([docs/reports/phase-4b.md](docs/reports/phase-4b.md)). Phase 4A, the first part of the download engine, was closed by the owner on 2026-12-02 ([docs/reports/phase-4a.md](docs/reports/phase-4a.md)). All of it is built, tested and measured on Windows, on the development machine; since 2026-12-04 the workflow's Windows job passes as well, and its Linux and macOS jobs do not yet.** Phase 3 (foundation and shell skeleton) is complete on Windows; the owner closed it on 2026-12-02. Phases 1 and 2 were approved on 2026-12-01.
 
 What exists:
 
@@ -65,7 +65,7 @@ Requirements: Rust 1.100.1 (pinned in `rust-toolchain.toml`), Node.js 22 and pnp
 | `pnpm build` | Release build of the desktop program: `target/release/dlm-desktop` |
 | `pnpm dev` | Development build with the interface served from this machine and reloaded on change |
 
-The harness downloads files and reports what happened. It is a test tool for the engine, not the application's command-line client, which comes in Phase 5A.
+The harness downloads files and reports what happened. It is a test tool for the engine, not the application's command-line client, which comes in Phase 7.
 
 ```text
 dlm-engine download <url> --dir <folder> [--name <file name>] [--sha256 <hex>]
@@ -112,7 +112,7 @@ On Windows, ten scripts work on the built programs. None needs elevation. The fi
 | Document | Contents |
 |---|---|
 | [docs/roadmap.md](docs/roadmap.md) | Environment inspection, decision record, implementation order, phases with exit criteria, Definition of Done tracker |
-| [docs/phase-5a-plan.md](docs/phase-5a-plan.md) | Phase 5A as proposed, for the owner's approval: the engine behind the protocol inside `service-host`, the rest of the record, answers to a download that waits, stored credentials, digests a server states; six decisions for the owner, the differences from the approved documents, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
+| [docs/phase-5a-plan.md](docs/phase-5a-plan.md) | Phase 5A as approved: the engine behind the protocol inside `service-host`, the rest of the record, answers to a download that waits, stored credentials, digests a server states; the six decisions and the owner's answers to them, the differences from the approved documents, work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
 | [docs/reports/phase-4d.md](docs/reports/phase-4d.md) | The Phase 4D report: proxies as built, where the build differs from the plan, the tests, the tests of the earlier phases through each kind of proxy and the two older faults of the engine they found, privacy checks, what a proxy costs the engine, what the phase wrote to the disk against what was planned, and the decisions the owner took |
 | [docs/phase-4d-plan.md](docs/phase-4d-plan.md) | Phase 4D as approved: proxies; the five decisions and the owner's answers to them; the way of a request, the address rules and the record of connections with a proxy between; work breakdown, tests, privacy checks, measurements, exit criteria, stop conditions |
 | [docs/reports/phase-4c.md](docs/reports/phase-4c.md) | The Phase 4C report: pause, resume and recovery as built, where the build differs from the plan, the tests, the kill loop and the power cuts, privacy checks, what the records cost, and the decisions the owner took on the way |
