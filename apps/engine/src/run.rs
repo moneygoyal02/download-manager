@@ -3284,117 +3284,124 @@ mod tests {
         const USER: &str = "canary-proxy-user-71c2";
         const PASSWORD: &str = "canary-proxy-pass-0be4";
 
-        let content = Content::new(373, 2 * 1024 * 1024);
-        let server = slow_server(FileResource::new(content), 1024 * 1024);
-        let proxy = test_proxy(ProxyOptions::http().wanting(USER, PASSWORD));
-        let encoded = base64(format!("{USER}:{PASSWORD}").as_bytes());
-        let folder = scratch_dir();
-        let data = scratch_dir();
-        let data_dir = data.path().to_str().unwrap().to_owned();
-        let url = server.url_for_host(SOURCE, "/signed-in.bin");
-        let with_account = format!("http://{USER}:{PASSWORD}@{}", proxy.address());
-        let mut looks = Looks::new(data.path(), &[content], &[USER, PASSWORD, encoded.as_str()]);
+        // An HTTP proxy is given them in a header of every request, which it takes out before
+        // it passes the request on. A SOCKS5 proxy is given them once, and what follows on the
+        // connection is what the source receives: a header of the proxy there would reach it.
+        for options in [ProxyOptions::http(), ProxyOptions::socks5()] {
+            let content = Content::new(373, 2 * 1024 * 1024);
+            let server = slow_server(FileResource::new(content), 1024 * 1024);
+            let proxy = test_proxy(options.wanting(USER, PASSWORD));
+            let what = format!("{:?}", proxy.kind());
+            let encoded = base64(format!("{USER}:{PASSWORD}").as_bytes());
+            let folder = scratch_dir();
+            let data = scratch_dir();
+            let data_dir = data.path().to_str().unwrap().to_owned();
+            let url = server.url_for_host(SOURCE, "/signed-in.bin");
+            let with_account = proxy.url().replacen("://", &format!("://{USER}:{PASSWORD}@"), 1);
+            let mut looks = Looks::new(data.path(), &[content], &[USER, PASSWORD, encoded.as_str()]);
 
-        // Paused when two parts of the file have been asked for, with a record of the download.
-        let mut everything_printed = String::new();
-        let (code, printed) = harness_told(
-            &[
-                "download",
-                &url,
-                "--dir",
-                folder.path().to_str().unwrap(),
+            // Paused when two parts of the file have been asked for, with a record of the download.
+            let mut everything_printed = String::new();
+            let (code, printed) = harness_told(
+                &[
+                    "download",
+                    &url,
+                    "--dir",
+                    folder.path().to_str().unwrap(),
+                    "--data-dir",
+                    &data_dir,
+                    "--checkpoint-interval",
+                    "50",
+                    "--proxy",
+                    &with_account,
+                    "--events",
+                    "json",
+                ],
+                Word::Pause,
+                || {
+                    looks.look();
+                    server.requests().len() >= 2
+                },
+            )
+            .await;
+            assert_eq!(code, EXIT_INTERRUPTED, "{what}: {printed}");
+            everything_printed.push_str(&printed);
+            // Said before anything was sent: the first line of the run.
+            let lines = objects(&printed);
+            assert_eq!(
+                (&lines[0]["event"], &lines[0]["text"]),
+                (&json("note"), &json(PASSWORD_IN_THE_CLEAR)),
+                "{what}: {printed}"
+            );
+            let finished = last_object(&printed);
+            assert_eq!(finished["proxy"], proxy.url(), "{what}: {printed}");
+            assert_eq!(finished["proxy_password_in_the_clear"], true, "{what}: {printed}");
+
+            // Taken up by the next run, which is given the account again: no record holds it.
+            let (code, printed) = harness(&[
+                "resume",
+                "1",
                 "--data-dir",
                 &data_dir,
-                "--checkpoint-interval",
-                "50",
                 "--proxy",
                 &with_account,
                 "--events",
-                "json",
-            ],
-            Word::Pause,
-            || {
-                looks.look();
-                server.requests().len() >= 2
-            },
-        )
-        .await;
-        assert_eq!(code, EXIT_INTERRUPTED, "{printed}");
-        everything_printed.push_str(&printed);
-        // Said before anything was sent: the first line of the run.
-        let lines = objects(&printed);
-        assert_eq!(
-            (&lines[0]["event"], &lines[0]["text"]),
-            (&json("note"), &json(PASSWORD_IN_THE_CLEAR)),
-            "{printed}"
-        );
-        let finished = last_object(&printed);
-        assert_eq!(finished["proxy"], proxy.url(), "{printed}");
-        assert_eq!(finished["proxy_password_in_the_clear"], true, "{printed}");
-
-        // Taken up by the next run, which is given the account again: no record holds it.
-        let (code, printed) = harness(&[
-            "resume",
-            "1",
-            "--data-dir",
-            &data_dir,
-            "--proxy",
-            &with_account,
-            "--events",
-            "text",
-        ])
-        .await;
-        assert_eq!(code, EXIT_COMPLETED, "{printed}");
-        everything_printed.push_str(&printed);
-        assert!(
-            printed.contains(&format!("note: {PASSWORD_IN_THE_CLEAR}")),
-            "{printed}"
-        );
-        assert_eq!(
-            sha256_of(&folder.path().join("signed-in.bin")),
-            content.sha256_hex()
-        );
-        for format in ["text", "json"] {
-            let (code, printed) = harness(&["list", "--data-dir", &data_dir, "--events", format]).await;
-            assert_eq!(code, EXIT_COMPLETED, "{printed}");
+                "text",
+            ])
+            .await;
+            assert_eq!(code, EXIT_COMPLETED, "{what}: {printed}");
             everything_printed.push_str(&printed);
-        }
-
-        // The proxy was given the account with everything it was asked for, and the source
-        // heard nothing of it.
-        let passages = proxy.passages();
-        assert!(!passages.is_empty());
-        for passage in &passages {
-            assert_eq!(
-                passage.asked.offered,
-                Offered::Account {
-                    user: USER.to_owned(),
-                    password: PASSWORD.to_owned()
-                }
-            );
-        }
-        for request in server.requests() {
-            assert!(request.header("proxy-authorization").is_none());
-            assert!(request.header("authorization").is_none());
-        }
-        proxy.assert_downloads_only();
-        server.assert_downloads_only();
-
-        // Neither is in the database or its log, at any look, nor in anything that was printed;
-        // and the record of the download does not name the proxy.
-        looks.look_now();
-        assert!(looks.found.is_empty(), "{:?}", looks.found);
-        assert!(looks.largest > 0);
-        for secret in [USER, PASSWORD, encoded.as_str()] {
             assert!(
-                !everything_printed.contains(secret),
-                "`{secret}` was printed:\n{everything_printed}"
+                printed.contains(&format!("note: {PASSWORD_IN_THE_CLEAR}")),
+                "{what}: {printed}"
             );
+            assert_eq!(
+                sha256_of(&folder.path().join("signed-in.bin")),
+                content.sha256_hex()
+            );
+            for format in ["text", "json"] {
+                let (code, printed) = harness(&["list", "--data-dir", &data_dir, "--events", format]).await;
+                assert_eq!(code, EXIT_COMPLETED, "{what}: {printed}");
+                everything_printed.push_str(&printed);
+            }
+
+            // The proxy was given the account with everything it was asked for, and the source
+            // heard nothing of it.
+            let passages = proxy.passages();
+            assert!(!passages.is_empty(), "{what}");
+            for passage in &passages {
+                assert_eq!(
+                    passage.asked.offered,
+                    Offered::Account {
+                        user: USER.to_owned(),
+                        password: PASSWORD.to_owned()
+                    },
+                    "{what}"
+                );
+            }
+            for request in server.requests() {
+                assert!(request.header("proxy-authorization").is_none(), "{what}");
+                assert!(request.header("authorization").is_none(), "{what}");
+            }
+            proxy.assert_downloads_only();
+            server.assert_downloads_only();
+
+            // Neither is in the database or its log, at any look, nor in anything that was
+            // printed; and the record of the download does not name the proxy.
+            looks.look_now();
+            assert!(looks.found.is_empty(), "{what}: {:?}", looks.found);
+            assert!(looks.largest > 0, "{what}");
+            for secret in [USER, PASSWORD, encoded.as_str()] {
+                assert!(
+                    !everything_printed.contains(secret),
+                    "{what}: `{secret}` was printed:\n{everything_printed}"
+                );
+            }
+            let database = std::fs::read(data.path().join("dlm.sqlite3")).unwrap();
+            assert!(!holds(&database, &proxy.address().to_string()), "{what}");
+            // The search does find what is there: the address of the download.
+            assert!(holds(&database, "/signed-in.bin"), "{what}");
         }
-        let database = std::fs::read(data.path().join("dlm.sqlite3")).unwrap();
-        assert!(!holds(&database, &proxy.address().to_string()));
-        // The search does find what is there: the address of the download.
-        assert!(holds(&database, "/signed-in.bin"));
     }
 
     #[tokio::test]

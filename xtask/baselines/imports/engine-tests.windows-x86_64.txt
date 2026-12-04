@@ -1,12 +1,15 @@
 # What `engine-tests` imports from the operating system on windows-x86_64.
 # Recorded with `cargo xtask audit-binary engine-tests --record` and reviewed by a person.
 # 
-# [libraries]  every library the program is linked against
-# [network]    operating-system networking functions
-# [process]    functions that start another program
-# [dynamic]    functions that load code or system components at run time
+# [libraries]     every library the program is linked against
+# [network]       operating-system networking functions
+# [certificates]  functions of the system's certificate stores and of its own verifier
+# [process]       functions that start another program
+# [dynamic]       functions that load code or system components at run time
+# [registry]      functions of the registry of Windows, which holds the settings of the
+#                 system and of the user
 # 
-# Every entry in the last three sections carries the reason it is present. A difference
+# Every entry in the last five sections carries the reason it is present. A difference
 # between this file and a built program fails `cargo xtask audit-binary engine-tests`.
 
 [libraries]
@@ -27,9 +30,13 @@ vcruntime140.dll
 
 [network]
 
+[certificates]
+
 [process]
 kernel32.dll!CreateProcessW  # Rust's test harness, which can run a test in a child process. An empty test program imports it; a plain Rust program does not. No project crate starts programs
 
 [dynamic]
 kernel32.dll!GetProcAddress  # Rust standard library: looks up optional Windows functions by name. A plain Rust program imports it
 kernel32.dll!LoadLibraryA    # Rust standard library: loads dbghelp.dll to print a backtrace after a panic. A plain Rust program imports it
+
+[registry]

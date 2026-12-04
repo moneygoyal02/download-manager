@@ -172,6 +172,19 @@ jobs:
       # The same tests of the engine with engines that keep no records (see the Windows job).
       - name: Engine tests without records
         run: DLM_TESTS_WITHOUT_RECORDS=1 cargo test --package download-engine --test engine
+      # On Linux the system's proxy setting is the environment of the process
+      # (docs/phase-4d-plan.md, section 5, step 8). What the variables mean is tested as values on
+      # every system. Here the one test that reads the real environment is given a proxy to find,
+      # and must find that one. Nothing is sent to it: the test reads four variables and compares.
+      # Only this test runs with the variables set, and cargo is kept from the network, so that
+      # nothing else of the job is pointed at a proxy that does not exist. Written for Phase 4D;
+      # not yet tried on a runner.
+      - name: The proxy variables of the environment
+        env:
+          HTTPS_PROXY: "http://proxy.invalid:3128"
+          NO_PROXY: "localhost,.internal.example"
+          DLM_TESTS_EXPECT_HTTPS_PROXY: "http://proxy.invalid:3128"
+        run: cargo test --locked --offline --package platform-services --lib -- the_setting_of_this_system_is_read
       # The audits fail here until a baseline has been recorded on this system and reviewed. Each
       # of the three runs whatever the one before it found: an audit without a baseline prints
       # what it would record, and one run of this job then shows all three for the review.
@@ -274,9 +287,10 @@ jobs:
   # asserts what a download does at a certain speed fails for the disk's sake.
   #
   # Then the kill loop (docs/phase-4c-plan.md, section 7.3): the built harness is ended by force
-  # 240 times, as the system ends a program, and what `resume --all` makes of each download is
+  # 280 times, as the system ends a program, and what `resume --all` makes of each download is
   # judged by the test server's own program. Where the runner has a second volume, the round for
-  # it uses it; elsewhere that round runs on the volume of the checkout.
+  # it uses it; elsewhere that round runs on the volume of the checkout. The last forty of the
+  # kills are the round of Phase 4D, in which the downloads go through the proxy of the tests.
   #
   # Written before the first run of this workflow; not yet tried on any runner.
   stress:

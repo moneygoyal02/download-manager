@@ -18,6 +18,12 @@
 //! The tool also notes how far each download was when it was ended: being fetched, whole on
 //! record and being checked, in the copy to another volume, under its final name, or complete.
 //!
+//! The last round runs through a proxy (docs/phase-4d-plan.md, section 5, step 7): the proxy of
+//! the tests stands between the harness and the server as a third program, and the harness asks
+//! for the server by a name that only the proxy knows. What the engine promises about a kill is
+//! the same. The proxy must have been asked for everything by name and for nothing an engine
+//! must never ask, and where it wants a user and a password, every run must have signed in.
+//!
 //! A program that is ended by force loses nothing the system has already taken from it, so this
 //! loop cannot show that a record waits for the sync of what it describes. The power-cut model
 //! in the tests of the engine shows that (section 7.4).
@@ -35,7 +41,7 @@ const USAGE: &str = "\
 usage: cargo xtask kill-loop [--rounds <letters>] [--kills <n>] [--seed <n>] [--skip-build]
                              [--second-volume <folder>] [--results <file>]
 
---rounds <letters>        the rounds to run, as in `--rounds ACE`. All six without it: A to F
+--rounds <letters>        the rounds to run, as in `--rounds ACE`. All seven without it: A to G
 --kills <n>               this many kills in each part of a round, in place of the number of the
                           plan: for a short run
 --seed <n>                the seed of the generator that picks the moments and the sizes. 4 without
@@ -63,6 +69,25 @@ const COMPARED: u64 = 2 * 64 * KIB;
 
 /// How long a run that is not ended by force may take before the loop gives up on it.
 const PATIENCE: Duration = Duration::from_secs(600);
+
+/// What the proxy of the tests can hold, for each connection, of what the server has sent and
+/// the harness has not received: one block of its own, 64 KiB, and what the two sockets more
+/// hold that a proxy puts between a server and its client. It is on the wire when a run is
+/// ended, like what the sockets of a direct connection hold.
+const HELD_BY_A_PROXY: u64 = 256 * KIB;
+
+/// The user and the password of the proxy of a part. They exist nowhere but in this loop.
+const PROXY_USER: &str = "kill-loop-user";
+const PROXY_PASSWORD: &str = "kill-loop-password";
+
+/// The proxy the downloads of a part go through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Through {
+    /// An HTTP proxy that lets nobody through without its user and its password.
+    HttpWithAccount,
+    /// A SOCKS5 proxy that asks for neither.
+    Socks5,
+}
 
 /// When a run is ended by force: a time from the range of the part after its moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,9 +148,26 @@ struct Part {
     interval: Duration,
     /// The most connections a download of this part may have.
     ceiling: u64,
+    /// The proxy the downloads go through, if they go through one.
+    proxy: Option<Through>,
 }
 
 impl Part {
+    /// The name a download of this part asks for its server by, if it goes through a proxy:
+    /// one that the proxy knows and the harness is never to look up. Without TLS it is a name
+    /// that this machine could not look up if it tried. With TLS it is `localhost`, the one
+    /// name the certificate of the test server is issued for.
+    fn name_of_the_server(&self) -> Option<&'static str> {
+        self.proxy
+            .map(|_| if self.tls { "localhost" } else { "files.test" })
+    }
+
+    /// What may be on the wire for each connection when a run is ended, beyond what the sockets
+    /// of a direct connection hold.
+    fn held_on_the_way(&self) -> u64 {
+        if self.proxy.is_some() { HELD_BY_A_PROXY } else { 0 }
+    }
+
     /// Whether a download of this part compares when it is taken up again: its file cannot be
     /// told by a strong entity tag, so the end of what is held is fetched again and compared
     /// with the file before anything new is asked for (docs/download-engine.md, section 10).
@@ -176,6 +218,7 @@ const PARTS: &[Part] = &[
         per_connection: 8 * MIB,
         interval: Duration::from_millis(300),
         ceiling: 1,
+        proxy: None,
     },
     Part {
         name: "B",
@@ -194,6 +237,7 @@ const PARTS: &[Part] = &[
         per_connection: 512 * KIB,
         interval: Duration::from_secs(10),
         ceiling: 16,
+        proxy: None,
     },
     Part {
         name: "C",
@@ -212,6 +256,7 @@ const PARTS: &[Part] = &[
         per_connection: 4 * MIB,
         interval: Duration::from_millis(300),
         ceiling: 4,
+        proxy: None,
     },
     Part {
         name: "D",
@@ -230,6 +275,7 @@ const PARTS: &[Part] = &[
         per_connection: 4 * MIB,
         interval: Duration::from_millis(300),
         ceiling: 4,
+        proxy: None,
     },
     Part {
         name: "E1",
@@ -248,6 +294,7 @@ const PARTS: &[Part] = &[
         per_connection: 8 * MIB,
         interval: Duration::from_millis(300),
         ceiling: 8,
+        proxy: None,
     },
     Part {
         name: "E2",
@@ -266,6 +313,7 @@ const PARTS: &[Part] = &[
         per_connection: 32 * MIB,
         interval: Duration::from_millis(300),
         ceiling: 8,
+        proxy: None,
     },
     Part {
         name: "F1",
@@ -284,6 +332,7 @@ const PARTS: &[Part] = &[
         per_connection: 8 * MIB,
         interval: Duration::from_millis(300),
         ceiling: 8,
+        proxy: None,
     },
     Part {
         name: "F2",
@@ -302,6 +351,46 @@ const PARTS: &[Part] = &[
         per_connection: 32 * MIB,
         interval: Duration::from_millis(300),
         ceiling: 8,
+        proxy: None,
+    },
+    Part {
+        name: "G1",
+        what: "a fixed four connections through an HTTP proxy that wants a user and a password, the server by a \
+               name only the proxy knows",
+        measurement: true,
+        kills: 20,
+        after: (0.1, 3.0),
+        when: When::AfterATime,
+        place: Place::Here,
+        server: &["--validators", "strong"],
+        download: &[],
+        both: &["--connections", "4", "--checkpoint-interval", "300"],
+        tls: false,
+        digest: false,
+        megabytes: (64, 128),
+        per_connection: 4 * MIB,
+        interval: Duration::from_millis(300),
+        ceiling: 4,
+        proxy: Some(Through::HttpWithAccount),
+    },
+    Part {
+        name: "G2",
+        what: "a fixed four connections through a SOCKS5 proxy, over TLS, with a weak tag, the server by name",
+        measurement: true,
+        kills: 20,
+        after: (0.1, 3.0),
+        when: When::AfterATime,
+        place: Place::Here,
+        server: &["--validators", "weak"],
+        download: &[],
+        both: &["--connections", "4", "--checkpoint-interval", "300"],
+        tls: true,
+        digest: false,
+        megabytes: (64, 128),
+        per_connection: 4 * MIB,
+        interval: Duration::from_millis(300),
+        ceiling: 4,
+        proxy: Some(Through::Socks5),
     },
 ];
 
@@ -318,7 +407,7 @@ struct Request {
 
 fn parse(arguments: &[String]) -> Result<Request, String> {
     let mut request = Request {
-        rounds: vec!['A', 'B', 'C', 'D', 'E', 'F'],
+        rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G'],
         kills: None,
         seed: 4,
         skip_build: false,
@@ -331,7 +420,7 @@ fn parse(arguments: &[String]) -> Result<Request, String> {
         match argument.as_str() {
             "--rounds" => {
                 let letters: Vec<char> = value()?.to_ascii_uppercase().chars().collect();
-                if letters.is_empty() || letters.iter().any(|letter| !('A'..='F').contains(letter)) {
+                if letters.is_empty() || letters.iter().any(|letter| !('A'..='G').contains(letter)) {
                     return Err(USAGE.to_owned());
                 }
                 request.rounds = letters;
@@ -574,6 +663,156 @@ impl Server {
         }
         Ok(account)
     }
+}
+
+/// The proxy of the tests, in a process of its own that outlives every kill of the harness.
+struct Proxy {
+    running: Running,
+    address: String,
+    through: Through,
+}
+
+/// What the proxy saw of the downloads that went through it.
+#[derive(Debug, PartialEq, Eq)]
+struct Passed {
+    /// Everything it was asked for.
+    asked: u64,
+    /// How many of those named their host and left the address to the proxy.
+    named: u64,
+    /// How many came with a user and a password.
+    signed_in: u64,
+    /// How many it turned away because they did not sign in.
+    turned_away: u64,
+    peak_connections: u64,
+    /// What it was asked that an engine must never ask.
+    violations: u64,
+}
+
+impl Proxy {
+    /// Starts a proxy that knows `name` as this machine.
+    fn start(program: &Path, repository: &Path, through: Through, name: &str) -> Result<Self, String> {
+        let kind = match through {
+            Through::HttpWithAccount => "http",
+            Through::Socks5 => "socks5",
+        };
+        let mut arguments = vec![
+            "proxy".to_owned(),
+            "--kind".to_owned(),
+            kind.to_owned(),
+            "--name".to_owned(),
+            format!("{name}=127.0.0.1"),
+            // As many connections at full speed as a part has.
+            "--threads".to_owned(),
+            "4".to_owned(),
+        ];
+        if through == Through::HttpWithAccount {
+            arguments.extend(
+                ["--user", PROXY_USER, "--password", PROXY_PASSWORD]
+                    .iter()
+                    .map(|word| (*word).to_owned()),
+            );
+        }
+        let mut running = process::start(program, &arguments, &[], repository, true)?;
+        let line = running.line(Duration::from_secs(30)).ok_or_else(|| {
+            format!(
+                "the test proxy did not say where it listens: {:?}",
+                running.errors()
+            )
+        })?;
+        let info: Value =
+            serde_json::from_str(&line).map_err(|error| format!("the test proxy said `{line}`: {error}"))?;
+        let address = info["address"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("the test proxy did not say its address: {line}"))?;
+        Ok(Self {
+            running,
+            address,
+            through,
+        })
+    }
+
+    /// What a run of the harness is told with `--proxy`.
+    fn way(&self) -> String {
+        match self.through {
+            Through::HttpWithAccount => format!("http://{PROXY_USER}:{PROXY_PASSWORD}@{}", self.address),
+            Through::Socks5 => format!("socks5://{}", self.address),
+        }
+    }
+
+    /// Ends the proxy and returns what it saw.
+    fn stop(mut self) -> Result<Passed, String> {
+        self.running.say("stop")?;
+        let line = self
+            .running
+            .line(Duration::from_secs(30))
+            .ok_or("the test proxy did not say what it saw")?;
+        let passed = passed_from(&line)?;
+        if self.running.wait(Duration::from_secs(30))?.is_none() {
+            self.running.end_by_force()?;
+        }
+        Ok(passed)
+    }
+}
+
+fn passed_from(line: &str) -> Result<Passed, String> {
+    let account: Value =
+        serde_json::from_str(line).map_err(|error| format!("the test proxy said `{line}`: {error}"))?;
+    let number = |name: &str| {
+        account[name]
+            .as_u64()
+            .ok_or_else(|| format!("the account of the test proxy has no {name}: {line}"))
+    };
+    Ok(Passed {
+        asked: number("passages")?,
+        named: number("named")?,
+        signed_in: number("with_credentials")?,
+        turned_away: number("not_signed_in")?,
+        peak_connections: number("peak_connections")?,
+        violations: number("violations")?,
+    })
+}
+
+/// What is wrong with what the proxy of a part saw, if anything is.
+fn problems_of(passed: &Passed, through: Through, ceiling: u64) -> Vec<String> {
+    let mut problems = Vec::new();
+    if passed.asked == 0 {
+        problems.push("the proxy was asked for nothing: the download did not go through it".to_owned());
+    }
+    if passed.named != passed.asked {
+        problems.push(format!(
+            "the proxy was asked for {} things and {} of them by name: the name of the server was looked up \
+             by the harness",
+            passed.asked, passed.named
+        ));
+    }
+    let must_sign_in = through == Through::HttpWithAccount;
+    if must_sign_in && (passed.signed_in != passed.asked || passed.turned_away != 0) {
+        problems.push(format!(
+            "of the {} things the proxy was asked for, {} came with its user and its password, and it turned {} \
+             away",
+            passed.asked, passed.signed_in, passed.turned_away
+        ));
+    }
+    if !must_sign_in && passed.signed_in != 0 {
+        problems.push(format!(
+            "a proxy that wants no user was sent one {} times",
+            passed.signed_in
+        ));
+    }
+    if passed.peak_connections > ceiling {
+        problems.push(format!(
+            "the proxy had {} connections at once, and the ceiling is {ceiling}",
+            passed.peak_connections
+        ));
+    }
+    if passed.violations != 0 {
+        problems.push(format!(
+            "the proxy was asked {} times for something an engine must never ask",
+            passed.violations
+        ));
+    }
+    problems
 }
 
 fn account_from(line: &str) -> Result<Account, String> {
@@ -1153,6 +1392,21 @@ impl Loop<'_> {
         let seed = self.generator.between(1, u64::from(u32::MAX));
         let folders = self.folders(part, file)?;
         let mut server = Server::start(&self.programs.server, self.repository, part, size, seed)?;
+        // A part that goes through a proxy has one of its own for each file, and asks for the
+        // server by the name the proxy knows it by.
+        let proxy = match (part.proxy, part.name_of_the_server()) {
+            (Some(through), Some(known_as)) => Some(Proxy::start(
+                &self.programs.server,
+                self.repository,
+                through,
+                known_as,
+            )?),
+            _ => None,
+        };
+        let address = match part.name_of_the_server() {
+            Some(known_as) => server.url.replacen("127.0.0.1", known_as, 1),
+            None => server.url.clone(),
+        };
         let name = format!("{}-{file}.bin", part.name.to_ascii_lowercase());
         let final_path = folders.destination.join(&name);
         let text = |path: &Path| {
@@ -1171,9 +1425,15 @@ impl Loop<'_> {
         if let Some(authority) = &server.authority {
             shared.extend(["--trust-root".to_owned(), authority.clone()]);
         }
+        // Which way a run goes is said for every run: no record names a proxy. A part without
+        // one says so, whatever the machine the loop runs on is set to.
+        shared.extend([
+            "--proxy".to_owned(),
+            proxy.as_ref().map_or_else(|| "none".to_owned(), Proxy::way),
+        ]);
         let mut first = vec![
             "download".to_owned(),
-            server.url.clone(),
+            address,
             "--dir".to_owned(),
             text(&folders.destination)?,
             "--name".to_owned(),
@@ -1310,7 +1570,7 @@ impl Loop<'_> {
                         interval: part.interval,
                         one_interval: sent_within(&samples, part.interval),
                         promised: sent_within(&samples, within)
-                            + connections * (BLOCK + 256 * KIB)
+                            + connections * (BLOCK + 256 * KIB + part.held_on_the_way())
                             + part.compared(),
                         samples,
                         lost_time: Duration::ZERO,
@@ -1351,6 +1611,10 @@ impl Loop<'_> {
             ));
         }
         let account = server.stop()?;
+        let passed = match proxy {
+            Some(proxy) => Some((proxy.through, proxy.stop()?)),
+            None => None,
+        };
         // The record holds the whole file now: what the last kills cost, and what the last run
         // fetched beyond what was missing.
         let settled = ledger
@@ -1385,6 +1649,9 @@ impl Loop<'_> {
                 part.compared()
             ));
         }
+        if let Some((through, passed)) = &passed {
+            problems.extend(problems_of(passed, *through, part.ceiling));
+        }
         problems.extend(self.left_behind(part, &folders, &name, size)?);
         if !problems.is_empty() {
             return Err(format!(
@@ -1408,6 +1675,13 @@ impl Loop<'_> {
             let _ = write!(
                 line,
                 "; fetched again to compare by the run that was not ended: {unneeded} bytes"
+            );
+        }
+        if let Some((_, passed)) = &passed {
+            let _ = write!(
+                line,
+                "; the proxy was asked {} times, each time by name, and never had more than {} connections",
+                passed.asked, passed.peak_connections
             );
         }
         self.say(&line);
@@ -1794,21 +2068,26 @@ mod tests {
 
     #[test]
     fn the_rounds_of_the_plan_make_two_hundred_and_forty_kills() {
-        let kills: usize = PARTS.iter().map(|part| part.kills).sum();
+        // The six rounds of Phase 4C, as its plan numbers them.
+        let kills: usize = PARTS
+            .iter()
+            .filter(|part| part.proxy.is_none())
+            .map(|part| part.kills)
+            .sum();
         assert_eq!(kills, 240);
-        // Six rounds, two of them in two parts.
+        // Seven rounds, three of them in two parts. The last one is the round of Phase 4D.
         let rounds: Vec<char> = PARTS
             .iter()
             .map(|part| part.name.chars().next().unwrap_or('?'))
             .collect();
-        assert_eq!(rounds, ['A', 'B', 'C', 'D', 'E', 'E', 'F', 'F']);
-        // The two rounds whose file cannot be told by a strong tag compare when they take it up.
+        assert_eq!(rounds, ['A', 'B', 'C', 'D', 'E', 'E', 'F', 'F', 'G', 'G']);
+        // The rounds whose file cannot be told by a strong tag compare when they take it up.
         let comparing: Vec<(&str, u64)> = PARTS
             .iter()
             .filter(|part| part.compares())
             .map(|part| (part.name, part.compared()))
             .collect();
-        assert_eq!(comparing, [("C", 128 * KIB), ("D", 128 * KIB)]);
+        assert_eq!(comparing, [("C", 128 * KIB), ("D", 128 * KIB), ("G2", 128 * KIB)]);
         assert_eq!(PARTS[0].compared(), 0);
 
         // Without a second volume the two parts of round F run here, with kills as in round A,
@@ -1843,7 +2122,7 @@ mod tests {
         assert_eq!(
             parse(&[]).unwrap(),
             Request {
-                rounds: vec!['A', 'B', 'C', 'D', 'E', 'F'],
+                rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G'],
                 kills: None,
                 seed: 4,
                 skip_build: false,
@@ -1862,9 +2141,10 @@ mod tests {
         );
         assert_eq!(request.second_volume, Some(PathBuf::from("D:\\scratch")));
         assert_eq!(request.results, Some(PathBuf::from("out.txt")));
+        assert_eq!(parse(&words("--rounds g")).unwrap().rounds, ['G']);
         for mistake in [
             "--rounds",
-            "--rounds G",
+            "--rounds H",
             "--kills 0",
             "--kills few",
             "--seed x",
@@ -1872,6 +2152,80 @@ mod tests {
         ] {
             assert!(parse(&words(mistake)).is_err(), "{mistake}");
         }
+    }
+
+    #[test]
+    fn the_round_through_a_proxy_asks_for_its_server_by_a_name_the_proxy_knows() {
+        let through: Vec<&Part> = PARTS.iter().filter(|part| part.proxy.is_some()).collect();
+        assert_eq!(
+            through.iter().map(|part| part.name).collect::<Vec<_>>(),
+            ["G1", "G2"]
+        );
+        // Without TLS a name this machine could not look up; with TLS the name of the
+        // certificate. A part that goes to its server asks by its address.
+        assert_eq!(
+            through
+                .iter()
+                .map(|part| (part.proxy, part.tls, part.name_of_the_server()))
+                .collect::<Vec<_>>(),
+            [
+                (Some(Through::HttpWithAccount), false, Some("files.test")),
+                (Some(Through::Socks5), true, Some("localhost")),
+            ]
+        );
+        for part in PARTS {
+            assert_eq!(
+                part.name_of_the_server().is_some(),
+                part.proxy.is_some(),
+                "{}",
+                part.name
+            );
+            // What a proxy can hold is allowed for where there is one, and nowhere else.
+            assert_eq!(
+                part.held_on_the_way(),
+                if part.proxy.is_some() { HELD_BY_A_PROXY } else { 0 },
+                "{}",
+                part.name
+            );
+        }
+    }
+
+    #[test]
+    fn the_account_of_the_proxy_is_read_and_judged() {
+        let line = r#"{"connections":9,"peak_connections":4,"open_connections":0,"failed_handshakes":0,"passages":30,"relayed":30,"tunnels":0,"forwards":30,"with_credentials":30,"not_signed_in":0,"named":30,"bytes_to_sources":4000,"bytes_to_clients":90000,"violations":0}"#;
+        let passed = passed_from(line).unwrap();
+        assert_eq!(
+            passed,
+            Passed {
+                asked: 30,
+                named: 30,
+                signed_in: 30,
+                turned_away: 0,
+                peak_connections: 4,
+                violations: 0,
+            }
+        );
+        assert!(problems_of(&passed, Through::HttpWithAccount, 4).is_empty());
+        // An account without one of the numbers is not guessed at.
+        assert!(passed_from(r#"{"passages":3}"#).is_err());
+        assert!(passed_from("nothing").is_err());
+
+        // Each thing that must not be is named.
+        let judged = |change: fn(&mut Passed), through: Through| {
+            let mut passed = passed_from(line).unwrap();
+            change(&mut passed);
+            problems_of(&passed, through, 4).join("; ")
+        };
+        let http = Through::HttpWithAccount;
+        assert!(judged(|passed| passed.asked = 0, http).contains("did not go through it"));
+        assert!(judged(|passed| passed.named = 29, http).contains("looked up by the harness"));
+        assert!(judged(|passed| passed.signed_in = 29, http).contains("its user and its password"));
+        assert!(judged(|passed| passed.turned_away = 1, http).contains("turned 1"));
+        assert!(judged(|passed| passed.peak_connections = 5, http).contains("5 connections at once"));
+        assert!(judged(|passed| passed.violations = 2, http).contains("must never ask"));
+        // A proxy that wants no user is sent none.
+        assert!(judged(|_| {}, Through::Socks5).contains("was sent one 30 times"));
+        assert!(judged(|passed| passed.signed_in = 0, Through::Socks5).is_empty());
     }
 
     #[test]

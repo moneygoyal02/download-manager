@@ -7,6 +7,10 @@
 //! person has looked at it and updated the baseline. The system's own HTTP stacks are refused
 //! outright: no baseline can record them.
 //!
+//! The functions of the registry of Windows have a section of their own since Phase 4D, when the
+//! engine began to read the user's proxy setting there: a program that could change a setting of
+//! the system is not to be taken for one that only reads.
+//!
 //! What this cannot see: functions reached at run time through `LoadLibrary`/`dlopen`, COM or
 //! WinRT activation. Imports that make that possible are recorded under `[dynamic]`, and the
 //! runtime network tests (layer 4) cover what happens through them.
@@ -33,7 +37,8 @@ programs:
                  without its optional features
 
 --record writes the baseline from what the program imports now. Review the result, give every
-entry under [network], [certificates], [process] and [dynamic] its reason, and commit it.
+entry under [network], [certificates], [process], [dynamic] and [registry] its reason, and commit
+it.
 --list prints every function the program imports, library by library, for that review.
 --at <file> audits the desktop program at that place instead of the one in target/release: a
 build that was made into another folder, as it has to be while the program in target/release is
@@ -52,16 +57,19 @@ struct Imports {
     process: BTreeSet<String>,
     /// Functions that load code or system components at run time.
     dynamic: BTreeSet<String>,
+    /// Functions of the registry of Windows, where the system and the user keep their settings.
+    registry: BTreeSet<String>,
 }
 
 impl Imports {
-    fn sections(&self) -> [(&'static str, &BTreeSet<String>); 5] {
+    fn sections(&self) -> [(&'static str, &BTreeSet<String>); 6] {
         [
             ("libraries", &self.libraries),
             ("network", &self.network),
             ("certificates", &self.certificates),
             ("process", &self.process),
             ("dynamic", &self.dynamic),
+            ("registry", &self.registry),
         ]
     }
 }
@@ -355,6 +363,8 @@ fn read_imports(path: &Path) -> Result<Imports, String> {
             imports.process.insert(entry);
         } else if DYNAMIC_FUNCTIONS.contains(&symbol.as_str()) {
             imports.dynamic.insert(entry);
+        } else if is_registry_function(&library, &symbol) {
+            imports.registry.insert(entry);
         }
     }
     if imports.libraries.is_empty() {
@@ -562,6 +572,45 @@ const DYNAMIC_FUNCTIONS: &[&str] = &[
     "NSClassFromString",
 ];
 
+/// The libraries of Windows whose functions that begin with `Reg` are those of the registry.
+/// Elsewhere the three letters begin other words: `RegisterClassW` makes a kind of window.
+const REGISTRY_LIBRARIES: &[&str] = &["advapi32.dll", "kernelbase.dll"];
+
+/// The functions of the shell's library that read and write the registry under other names.
+const SHELL_REGISTRY_FUNCTIONS: &[&str] = &[
+    "SHCopyKey",
+    "SHDeleteEmptyKey",
+    "SHDeleteKey",
+    "SHDeleteValue",
+    "SHEnumKeyEx",
+    "SHEnumValue",
+    "SHGetValue",
+    "SHOpenRegStream",
+    "SHQueryInfoKey",
+    "SHQueryValueEx",
+    "SHReg",
+    "SHSetValue",
+];
+
+/// Whether a function of Windows reads or changes the registry: by the usual functions, by the
+/// shell's own, or by the ones underneath both. Every one of them is recorded, the ones that
+/// only read included, so that the list of a program shows whether it has one that writes.
+fn is_registry_function(library: &str, symbol: &str) -> bool {
+    let usual = symbol.starts_with("Reg")
+        && (REGISTRY_LIBRARIES.contains(&library) || library.starts_with("api-ms-win-core-registry"));
+    let of_the_shell = library == "shlwapi.dll"
+        && SHELL_REGISTRY_FUNCTIONS
+            .iter()
+            .any(|name| symbol.starts_with(name));
+    // `NtOpenKey`, `NtSetValueKey` and their like; a keyed event is something else.
+    let underneath = library == "ntdll.dll"
+        && ((symbol.starts_with("Nt") || symbol.starts_with("Zw"))
+            && symbol.contains("Key")
+            && !symbol.contains("KeyedEvent")
+            || symbol.contains("Registry"));
+    usual || of_the_shell || underneath
+}
+
 fn compare(found: &Imports, baseline: &[Entry], baseline_file: &str) -> Check {
     let mut check = Check::new("imports match the reviewed baseline");
     let known_sections: Vec<&str> = found.sections().iter().map(|(name, _)| *name).collect();
@@ -650,8 +699,10 @@ fn render_baseline(program: &str, platform: &str, imports: &Imports, previous: &
          [certificates]  functions of the system's certificate stores and of its own verifier\n\
          [process]       functions that start another program\n\
          [dynamic]       functions that load code or system components at run time\n\
+         [registry]      functions of the registry of Windows, which holds the settings of the\n\
+         \x20               system and of the user\n\
          \n\
-         Every entry in the last four sections carries the reason it is present. A difference\n\
+         Every entry in the last five sections carries the reason it is present. A difference\n\
          between this file and a built program fails `cargo xtask audit-binary {program}`."
     );
     listfile::render(&header, &sections)
@@ -725,6 +776,7 @@ mod tests {
             certificates: BTreeSet::new(),
             process: BTreeSet::new(),
             dynamic: set(&["libc.so.6!dlsym"]),
+            registry: BTreeSet::new(),
         };
         let file = "xtask/baselines/imports/engine.linux-x86_64.txt";
         let shown = unrecorded("engine", "linux-x86_64", file, &found);
@@ -814,12 +866,13 @@ mod tests {
             certificates: set(&["crypt32.dll!CertOpenStore"]),
             process: BTreeSet::new(),
             dynamic: set(&["kernel32.dll!GetProcAddress"]),
+            registry: set(&["advapi32.dll!RegGetValueW"]),
         };
         let first = render_baseline("example", "windows-x86_64", &imports, &[]);
         let unexplained = listfile::parse(&first).unwrap();
         // Freshly recorded entries have no reason yet, and the comparison says so.
         let check = compare(&imports, &unexplained, "baseline.txt");
-        assert_eq!(check.problems().len(), 4, "{:?}", check.problems());
+        assert_eq!(check.problems().len(), 5, "{:?}", check.problems());
 
         let explained: Vec<Entry> = unexplained
             .into_iter()
@@ -873,6 +926,84 @@ mod tests {
         assert!(!is_certificate_function("SecRandomCopyBytes"));
         // The library that fetches over the network is a networking library, and a refused one.
         assert!(is_network_library("cryptnet.dll"));
+    }
+
+    #[test]
+    fn the_functions_of_the_registry_have_a_section_of_their_own() {
+        // The usual ones, reading and writing, wherever Windows keeps them.
+        for (library, function) in [
+            ("advapi32.dll", "RegGetValueW"),
+            ("advapi32.dll", "RegOpenKeyExW"),
+            ("advapi32.dll", "RegSetValueExW"),
+            ("advapi32.dll", "RegCreateKeyExW"),
+            ("advapi32.dll", "RegDeleteKeyW"),
+            ("advapi32.dll", "RegConnectRegistryW"),
+            ("kernelbase.dll", "RegQueryValueExW"),
+            ("api-ms-win-core-registry-l1-1-0.dll", "RegCloseKey"),
+            // The shell's, and the ones underneath.
+            ("shlwapi.dll", "SHRegGetValueW"),
+            ("shlwapi.dll", "SHSetValueW"),
+            ("shlwapi.dll", "SHDeleteKeyW"),
+            ("ntdll.dll", "NtSetValueKey"),
+            ("ntdll.dll", "ZwOpenKey"),
+            ("ntdll.dll", "RtlWriteRegistryValue"),
+        ] {
+            assert!(is_registry_function(library, function), "{library}!{function}");
+        }
+        // What only begins with the same letters, or sits in the same library, is something else.
+        for (library, function) in [
+            ("user32.dll", "RegisterClassExW"),
+            ("user32.dll", "RegisterWindowMessageA"),
+            ("ole32.dll", "RegisterDragDrop"),
+            ("advapi32.dll", "SystemFunction036"),
+            ("advapi32.dll", "EventRegister"),
+            ("shlwapi.dll", "SHCreateMemStream"),
+            ("ntdll.dll", "NtCreateFile"),
+            ("ntdll.dll", "NtWaitForKeyedEvent"),
+            ("ntdll.dll", "RtlNtStatusToDosError"),
+            ("libc.so.6", "regcomp"),
+        ] {
+            assert!(!is_registry_function(library, function), "{library}!{function}");
+        }
+
+        // A function of the registry that a baseline does not have is a difference, and one
+        // that is recorded without a reason is one too.
+        let recorded = Imports {
+            libraries: set(&["advapi32.dll"]),
+            registry: set(&["advapi32.dll!RegGetValueW"]),
+            ..Imports::default()
+        };
+        let unexplained =
+            listfile::parse(&render_baseline("example", "windows-x86_64", &recorded, &[])).unwrap();
+        let check = compare(&recorded, &unexplained, "baseline.txt");
+        assert!(
+            check
+                .problems()
+                .join("\n")
+                .contains("without the reason it is there"),
+            "{:?}",
+            check.problems()
+        );
+        let explained: Vec<Entry> = unexplained
+            .into_iter()
+            .map(|mut entry| {
+                if entry.section == "registry" {
+                    entry.note = Some("reads the user's proxy setting".to_owned());
+                }
+                entry
+            })
+            .collect();
+        assert!(compare(&recorded, &explained, "baseline.txt").passed());
+        let writes = Imports {
+            libraries: set(&["advapi32.dll"]),
+            registry: set(&["advapi32.dll!RegGetValueW", "advapi32.dll!RegSetValueExW"]),
+            ..Imports::default()
+        };
+        let problems = compare(&writes, &explained, "baseline.txt").problems().join("\n");
+        assert!(
+            problems.contains("new in [registry]: advapi32.dll!RegSetValueExW"),
+            "{problems}"
+        );
     }
 
     #[test]

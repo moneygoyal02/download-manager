@@ -203,6 +203,50 @@ function Stop-FaultServer {
     return $summary
 }
 
+# Starts the test proxy and returns it together with what it said about itself: its address, its
+# address with its kind in front (`url`), its kind, and, for a proxy that is reached over TLS, the
+# certificate of its authority. It listens on the loopback interface and connects to loopback
+# addresses only, whatever it is asked for (see the top of tests\support\examples\fault-server.rs).
+#
+# `Arguments` are the options of `fault-server proxy`: `--kind http|https|socks5`, `--user` and
+# `--password` for a proxy that lets nobody through who does not sign in, and `--name host=address`
+# for each host name it is to know.
+function Start-FaultProxy {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [string[]]$Arguments = @()
+    )
+    $process = Start-CapturedProgram -Path $Path -Arguments (@("proxy") + $Arguments) -KeepInputOpen
+    $line = $process.StandardOutput.ReadLine()
+    if (-not $line) {
+        throw "The test proxy ended without saying where it listens."
+    }
+    return [pscustomobject]@{ Process = $process; Info = ($line | ConvertFrom-Json) }
+}
+
+# What the test proxy has seen so far, in numbers: connections of clients, what it was asked for
+# and how, how many of those came with a sign-in, and what it was asked that an engine must never
+# ask (`violations`).
+function Get-ProxyAccount {
+    param([Parameter(Mandatory)]$Proxy)
+    return (Send-ServerLine -Server $Proxy -Line "account") | ConvertFrom-Json
+}
+
+# Everything the test proxy was asked for so far: the source by name or by address, in which way,
+# whether a sign-in came with it and as which user, never the password, and where the proxy
+# connected for it.
+function Get-ProxyPassages {
+    param([Parameter(Mandatory)]$Proxy)
+    $log = (Send-ServerLine -Server $Proxy -Line "log") | ConvertFrom-Json
+    return @($log.passages)
+}
+
+# Tells the test proxy to end and returns its account.
+function Stop-FaultProxy {
+    param([Parameter(Mandatory)]$Proxy)
+    return Stop-FaultServer -Server $Proxy
+}
+
 # One line to the test server's standard input, and the line it answers with: `account`, `log`
 # or `served` (see the top of tests\support\examples\fault-server.rs).
 function Send-ServerLine {

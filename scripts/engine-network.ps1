@@ -10,7 +10,7 @@
     connections and which listening or datagram sockets belong to the process, while the process
     downloads a file from the test server at a speed that makes the download last.
 
-    It does so three times. The server gives every connection one mebibyte per second, so a
+    It does so five times. The server gives every connection one mebibyte per second, so a
     download that is left to itself adds connections:
 
       one connection  with `--max-connections 1`: Windows and the server must see one connection
@@ -21,6 +21,16 @@
                       standard input, and the next run of the program takes it up. Both runs are
                       watched: a program that keeps a database must still talk to the test server
                       alone and listen on nothing
+      through a proxy the same download through the test proxy, which runs as a third program and
+                      wants a user and a password, with the server given by a name that only the
+                      proxy knows: every connection Windows shows must go to the proxy, and none
+                      to the server
+      as it comes     a download that is told nothing about proxies and follows the setting of
+                      this machine, which is read and not changed. Whatever that setting is,
+                      following it must open no connection of its own: every connection must go
+                      where the engine says it went
+
+    The first three say `--proxy none`, so that what they show does not depend on the machine.
 
     What this cannot see: a connection that opens and closes between two readings. Seeing every
     connection needs a trace that only an administrator can start, which this script does not do.
@@ -160,7 +170,10 @@ function Watch-Sockets {
 }
 
 # What one watched run showed, with what the engine wrote down of it. What the server counted is
-# added by the caller, who knows which runs used the server.
+# added by the caller, who knows which runs used the server. `ServerAddress` is where every
+# connection of the run is expected to go: the test server, or the proxy of a run that was told
+# to use one. `Requested` is what the engine is expected to say it asked for, where that is not
+# the same: the server by the name a proxy knows it by.
 function New-Watched {
     param(
         [Parameter(Mandatory)][string]$Name,
@@ -170,8 +183,12 @@ function New-Watched {
         [Parameter(Mandatory)]$Result,
         [Parameter(Mandatory)][string]$ServerAddress,
         [Parameter(Mandatory)][bool]$Sha256Matches,
-        $Summary
+        $Summary,
+        [string]$Requested
     )
+    if (-not $Requested) {
+        $Requested = $ServerAddress
+    }
     # What the engine wrote down, and what the server counted. Either may be missing if a
     # program ended badly; the checks then fail on the missing number.
     $reported = @()
@@ -199,6 +216,7 @@ function New-Watched {
         readings_with_a_connection = $Seen.WithConnection
         remote_endpoints           = $Seen.Remotes
         test_server                = $ServerAddress
+        expected_request           = $Requested
         most_connections_at_once   = $Seen.MostAtOnce
         listening_sockets          = $Seen.Listening
         udp_sockets                = $Seen.Datagram
@@ -214,28 +232,92 @@ function New-Watched {
 }
 
 # One download, watched: what Windows showed, what the engine wrote down, what the server counted.
+# `Way` is what the run is told about proxies: none, unless the caller leaves it to the machine.
 function Watch-Download {
     param(
         [Parameter(Mandatory)][string]$Name,
         [Parameter(Mandatory)][int]$MaxConnections,
-        [Parameter(Mandatory)][long]$Bytes
+        [Parameter(Mandatory)][long]$Bytes,
+        [string[]]$Way = @("--proxy", "none")
     )
     $server = Start-FaultServer -Path $programs.Server -Arguments @("--size", "$Bytes", "--seed", "5")
     $serverAddress = $server.Info.address
     $folder = Join-Path $scratch $Name
     $null = New-Item -ItemType Directory -Force -Path $folder
     try {
-        $harness = Start-Harness -Path $programs.Harness -Arguments @(
-            "download", "http://$serverAddress/slow", "--dir", $folder, "--name", "watched.bin",
-            "--max-connections", "$MaxConnections", "--events", "none")
+        $harness = Start-Harness -Path $programs.Harness -Arguments (@(
+                "download", "http://$serverAddress/slow", "--dir", $folder, "--name", "watched.bin",
+                "--max-connections", "$MaxConnections", "--events", "none") + $Way)
         $seen = Watch-Sockets -Process $harness.Process
         $result = Wait-Harness -Started $harness
         $summary = Stop-FaultServer $server
         $file = Join-Path $folder "watched.bin"
         $sameFile = (Test-Path -LiteralPath $file) -and (Get-Sha256 $file) -eq $server.Info.sha256
-        return New-Watched -Name $Name -MaxConnections $MaxConnections -Bytes $Bytes -Seen $seen -Result $result `
+        $watched = New-Watched -Name $Name -MaxConnections $MaxConnections -Bytes $Bytes -Seen $seen -Result $result `
             -ServerAddress $serverAddress -Sha256Matches $sameFile -Summary $summary
+        # Which way the run was told to go, and what the engine says that came to.
+        $watched | Add-Member -NotePropertyName engine_proxy -NotePropertyValue $(if ($null -ne $result.Last) { $result.Last.proxy } else { $null })
+        $watched | Add-Member -NotePropertyName engine_proxy_notes -NotePropertyValue $(if ($null -ne $result.Last) { @($result.Last.proxy_notes) } else { @() })
+        return $watched
     } finally {
+        $null = Stop-FaultServer $server
+    }
+}
+
+# One download through the test proxy, watched: what Windows showed, what the engine wrote down,
+# and what the server and the proxy counted. The server is asked for by a name that the proxy
+# knows and this machine does not, and the proxy lets nobody through without its user and its
+# password.
+function Watch-ProxiedDownload {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][int]$MaxConnections,
+        [Parameter(Mandatory)][long]$Bytes
+    )
+    $user = "network-user-4d"
+    $password = "network-password-4d"
+    $server = Start-FaultServer -Path $programs.Server -Arguments @("--size", "$Bytes", "--seed", "7")
+    $proxy = Start-FaultProxy -Path $programs.Server -Arguments @(
+        "--kind", "http", "--user", $user, "--password", $password, "--name", "files.test=127.0.0.1")
+    $serverAddress = $server.Info.address
+    $proxyAddress = $proxy.Info.address
+    $port = ([Uri]"http://$serverAddress").Port
+    $folder = Join-Path $scratch $Name
+    $null = New-Item -ItemType Directory -Force -Path $folder
+    try {
+        $harness = Start-Harness -Path $programs.Harness -Arguments @(
+            "download", "http://files.test:$port/slow", "--dir", $folder, "--name", "watched.bin",
+            "--max-connections", "$MaxConnections", "--events", "none",
+            "--proxy", "http://${user}:$password@$proxyAddress")
+        $seen = Watch-Sockets -Process $harness.Process
+        $result = Wait-Harness -Started $harness
+        $passages = @(Get-ProxyPassages $proxy)
+        $account = Stop-FaultProxy $proxy
+        $summary = Stop-FaultServer $server
+        $file = Join-Path $folder "watched.bin"
+        $sameFile = (Test-Path -LiteralPath $file) -and (Get-Sha256 $file) -eq $server.Info.sha256
+        $watched = New-Watched -Name $Name -MaxConnections $MaxConnections -Bytes $Bytes -Seen $seen -Result $result `
+            -ServerAddress $proxyAddress -Sha256Matches $sameFile -Summary $summary -Requested "files.test:$port"
+        $resolved = @()
+        if ($null -ne $result.Last) {
+            $resolved = @($result.Last.resolved)
+        }
+        # Where the proxy connected for what it was asked, and whether it was asked by name and
+        # with the user: every entry that is not as it must be.
+        $odd = @($passages | Where-Object {
+                $_.reached -ne $serverAddress -or -not $_.named -or $_.host -ne "files.test" -or $_.user -ne $user })
+        $watched | Add-Member -NotePropertyName source -NotePropertyValue $serverAddress
+        $watched | Add-Member -NotePropertyName engine_resolved -NotePropertyValue $resolved
+        $watched | Add-Member -NotePropertyName proxy_connections -NotePropertyValue $(if ($null -ne $account) { $account.connections } else { $null })
+        $watched | Add-Member -NotePropertyName proxy_most_at_once -NotePropertyValue $(if ($null -ne $account) { $account.peak_connections } else { $null })
+        $watched | Add-Member -NotePropertyName proxy_passages -NotePropertyValue $passages.Count
+        $watched | Add-Member -NotePropertyName proxy_passages_not_as_expected -NotePropertyValue $odd.Count
+        $watched | Add-Member -NotePropertyName proxy_violations -NotePropertyValue $(if ($null -ne $account) { $account.violations } else { $null })
+        $watched | Add-Member -NotePropertyName said -NotePropertyValue ($result.Output + $result.Errors)
+        $watched | Add-Member -NotePropertyName secrets -NotePropertyValue @($user, $password)
+        return $watched
+    } finally {
+        $null = Stop-FaultServer $proxy
         $null = Stop-FaultServer $server
     }
 }
@@ -258,13 +340,14 @@ function Watch-ResumedDownload {
     try {
         $first = Start-Harness -Path $programs.Harness -KeepInputOpen -Arguments @(
             "download", "http://$serverAddress/slow", "--dir", $folder, "--name", "watched.bin",
-            "--max-connections", "$MaxConnections", "--data-dir", $data, "--control", "stdin", "--events", "none")
+            "--max-connections", "$MaxConnections", "--data-dir", $data, "--control", "stdin", "--events", "none",
+            "--proxy", "none")
         $seenFirst = Watch-Sockets -Process $first.Process -Until { param($seconds) $seconds -ge $PauseAfterSeconds }
         Send-HarnessWord -Started $first -Word "pause"
         $paused = Wait-Harness -Started $first
 
         $second = Start-Harness -Path $programs.Harness -Arguments @(
-            "resume", "--all", "--data-dir", $data, "--events", "none")
+            "resume", "--all", "--data-dir", $data, "--events", "none", "--proxy", "none")
         $seenSecond = Watch-Sockets -Process $second.Process
         $resumed = Wait-Harness -Started $second
         $summary = Stop-FaultServer $server
@@ -294,7 +377,11 @@ function Add-SocketChecks {
         ($Watched.readings -gt 0 -and $Watched.readings_with_a_connection -ge [Math]::Floor($Watched.readings * 0.8)) `
         "$($Watched.readings_with_a_connection) of $($Watched.readings)"
     $others = @($Watched.remote_endpoints | Where-Object { $_ -ne $Watched.test_server })
-    Add-Check $checks "${name}: every connection that was seen went to the test server" `
+    $where = "the test server"
+    if ($null -ne $Watched.PSObject.Properties["source"]) {
+        $where = "the proxy, and none to the server"
+    }
+    Add-Check $checks "${name}: every connection that was seen went to $where" `
         ($Watched.remote_endpoints.Count -eq 1 -and $others.Count -eq 0) ($Watched.remote_endpoints -join ", ")
     Add-Check $checks "${name}: the process never listened on a TCP port" ($Watched.listening_sockets.Count -eq 0) ($Watched.listening_sockets -join ", ")
     Add-Check $checks "${name}: the process never had a UDP socket" ($Watched.udp_sockets.Count -eq 0) ($Watched.udp_sockets -join ", ")
@@ -302,8 +389,8 @@ function Add-SocketChecks {
     # sent towards, answered or not.
     Add-Check $checks "${name}: what the engine wrote down agrees with what Windows showed" `
         ($Watched.engine_reported.Count -eq 1 -and $Watched.engine_reported[0] -eq $Watched.test_server -and
-        $Watched.engine_requested.Count -eq 1 -and $Watched.engine_requested[0] -eq $Watched.test_server) `
-        ($Watched.engine_reported -join ", ")
+        $Watched.engine_requested.Count -eq 1 -and $Watched.engine_requested[0] -eq $Watched.expected_request) `
+        "connected to $($Watched.engine_reported -join ', '), asked for $($Watched.engine_requested -join ', ')"
 }
 
 # The checks that hold for a download that was watched from its start to its end, whatever its
@@ -373,6 +460,53 @@ try {
         (($recorded.data_folder -join ",") -eq "dlm.sqlite3,engine.lock" -and ($recorded.destination -join ",") -eq "watched.bin") `
         "$($recorded.data_folder -join ', ') | $($recorded.destination -join ', ')"
 
+    # --- through a proxy --------------------------------------------------------------------------
+    # The download of the ceiling once more, with the test proxy between: what Windows shows of
+    # the harness must be connections to the proxy and to nothing else.
+    $proxied = Watch-ProxiedDownload -Name "through a proxy" -MaxConnections $Ceiling `
+        -Bytes ((Get-MebibytesFetched -InSeconds $Seconds -Connections $Ceiling) * $mebibyte)
+    Add-Check $checks "through a proxy: the download completed and the file has the SHA-256 the server generated" `
+        ($proxied.exit_code -eq 0 -and $proxied.sha256_matches) "exit code $($proxied.exit_code), $($proxied.download_seconds) s"
+    Add-SocketChecks $proxied
+    Add-Check $checks "through a proxy: Windows showed several connections at once, and never more than $Ceiling" `
+        ($proxied.most_connections_at_once -ge 2 -and $proxied.most_connections_at_once -le $Ceiling) `
+        "most at once: $($proxied.most_connections_at_once)"
+    Add-Check $checks "through a proxy: the engine looked up no name, and left the name of the server to the proxy" `
+        ($proxied.engine_resolved.Count -eq 0) "looked up here: $($proxied.engine_resolved.Count)"
+    Add-Check $checks "through a proxy: the proxy counted the connections the engine says it opened, and never more than $Ceiling at once" `
+        ($null -ne $proxied.proxy_connections -and $proxied.proxy_connections -eq $proxied.engine_connections_opened -and
+        $proxied.proxy_most_at_once -ge 2 -and $proxied.proxy_most_at_once -le $Ceiling) `
+        "proxy: $($proxied.proxy_connections), engine: $($proxied.engine_connections_opened), most at once: $($proxied.proxy_most_at_once)"
+    Add-Check $checks "through a proxy: everything the proxy was asked came by name and with its user, and it connected to the test server alone" `
+        ($proxied.proxy_passages -gt 0 -and $proxied.proxy_passages_not_as_expected -eq 0 -and $proxied.proxy_violations -eq 0) `
+        "asked: $($proxied.proxy_passages), not as expected: $($proxied.proxy_passages_not_as_expected)"
+    Add-Check $checks "through a proxy: the server saw as many connections as the proxy made for the engine, and only GET requests without a body" `
+        ($null -ne $proxied.server_connections -and $proxied.server_connections -ge 1 -and
+        $proxied.server_connections -le $proxied.proxy_passages -and $proxied.server_violations -eq 0) `
+        "server: $($proxied.server_connections), requests: $($proxied.server_requests)"
+    $shown = @($proxied.secrets | Where-Object { $proxied.said.Contains($_) })
+    Add-Check $checks "through a proxy: the user and the password of the proxy are in nothing the harness printed" `
+        ($proxied.said.Length -gt 0 -and $shown.Count -eq 0) "$($proxied.said.Length) characters were looked through"
+    # What was printed and the two words looked for are not part of the summary.
+    $proxied.PSObject.Properties.Remove("said")
+    $proxied.PSObject.Properties.Remove("secrets")
+
+    # --- as it comes ------------------------------------------------------------------------------
+    # Told nothing about proxies, the harness reads the setting of this machine and follows it.
+    # Reading it must open nothing, and on a machine that is set to detect a proxy the engine must
+    # not go looking for one: every connection Windows shows is one the engine says it made.
+    $asItComes = Watch-Download -Name "as it comes" -MaxConnections 1 -Bytes ([Math]::Min($Seconds, 10) * $mebibyte) -Way @()
+    Add-Check $checks "as it comes: the harness followed the system's setting and completed the download" `
+        ($asItComes.engine_proxy -eq "system" -and $asItComes.exit_code -eq 0 -and $asItComes.sha256_matches) `
+        "proxy: $($asItComes.engine_proxy), exit code $($asItComes.exit_code), notes: $($asItComes.engine_proxy_notes -join ' | ')"
+    $unaccounted = @($asItComes.remote_endpoints | Where-Object { $asItComes.engine_reported -notcontains $_ })
+    Add-Check $checks "as it comes: every connection Windows showed is one the engine says it made" `
+        ($asItComes.remote_endpoints.Count -ge 1 -and $unaccounted.Count -eq 0) `
+        "Windows: $($asItComes.remote_endpoints -join ', '); the engine: $($asItComes.engine_reported -join ', ')"
+    Add-Check $checks "as it comes: the process never listened on a TCP port and never had a UDP socket" `
+        ($asItComes.listening_sockets.Count -eq 0 -and $asItComes.udp_sockets.Count -eq 0) `
+        "$($asItComes.listening_sockets -join ', ') $($asItComes.udp_sockets -join ', ')"
+
     if ($OutputFile) {
         $folder = Split-Path -Parent $OutputFile
         if ($folder) {
@@ -382,7 +516,7 @@ try {
             measured_at           = (Get-Date).ToString("s")
             profile               = $Profile
             table_reading_ms      = $tableReading
-            downloads             = @($one, $several, $recorded.paused, $recorded.resumed)
+            downloads             = @($one, $several, $recorded.paused, $recorded.resumed, $proxied, $asItComes)
             checks_passed         = $checks.Passed
             checks_failed         = $checks.Failed
             limit                 = "a connection that opens and closes between two readings is not seen by Windows; the server's count has no such gap"

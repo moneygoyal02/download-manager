@@ -1,0 +1,67 @@
+kill loop: rounds G, seed 4
+part G1: a fixed four connections through an HTTP proxy that wants a user and a password, the server by a name only the proxy knows (20 kills; 4096 KiB/s for each connection; a checkpoint every 300 ms)
+  G1  file   1:  104865022 bytes,  6 runs,  5 kills that cost   31205576 bytes; sent twice:   23613904 bytes; the proxy was asked 55 times, each time by name, and never had more than 4 connections
+  G1  file   2:  130069047 bytes,  8 runs,  7 kills that cost   27934026 bytes; sent twice:   24075270 bytes; the proxy was asked 72 times, each time by name, and never had more than 4 connections
+  G1  file   3:   93349259 bytes,  4 runs,  3 kills that cost   11450438 bytes; sent twice:   11450438 bytes; the proxy was asked 33 times, each time by name, and never had more than 4 connections
+  G1  file   4:  113302950 bytes,  6 runs,  5 kills that cost   36154840 bytes; sent twice:   33470504 bytes; the proxy was asked 62 times, each time by name, and never had more than 4 connections
+part G2: a fixed four connections through a SOCKS5 proxy, over TLS, with a weak tag, the server by name (20 kills; 4096 KiB/s for each connection; a checkpoint every 300 ms)
+  G2  file   1:   89166565 bytes,  7 runs,  6 kills that cost   40123720 bytes; sent twice:   19975350 bytes; fetched again to compare by the run that was not ended: 131072 bytes; the proxy was asked 28 times, each time by name, and never had more than 4 connections
+  G2  file   2:  132185515 bytes,  6 runs,  5 kills that cost   23425138 bytes; sent twice:   22754050 bytes; fetched again to compare by the run that was not ended: 131072 bytes; the proxy was asked 24 times, each time by name, and never had more than 4 connections
+  G2  file   3:   96515893 bytes,  4 runs,  3 kills that cost   18129846 bytes; sent twice:   18260918 bytes; fetched again to compare by the run that was not ended: 131072 bytes; the proxy was asked 16 times, each time by name, and never had more than 4 connections
+  G2  file   4:  102777745 bytes,  7 runs,  6 kills that cost   29422982 bytes; sent twice:   26403086 bytes; fetched again to compare by the run that was not ended: 131072 bytes; the proxy was asked 28 times, each time by name, and never had more than 4 connections
+
+every kill: part, file, run, seconds after the start of the run, connections, cost in bytes, the seconds in which that much had arrived, what had arrived in the last checkpoint interval, what the engine promises, how far the download was
+  G1    1   1   2.657  4    5452582   0.55    1339803   11816453  fetching
+  G1    1   2   2.311  4    7717504   0.47    5013617   15402328  fetching
+  G1    1   3   0.778  4    7591686   0.47    4988235   15428482  fetching
+  G1    1   4   2.217  4    6375332   0.39    4947120   15370003  fetching
+  G1    1   5   0.357  4    4068472   0.26    4068472   10359928  fetching
+  G1    2   1   1.717  4    2264922   0.14    4939284   15466746  fetching
+  G1    2   2   0.636  4    5200932   0.32    4928967   15487669  fetching
+  G1    2   3   0.202  4    2264922   0.15    2264922    8556378  fetching
+  G1    2   4   1.941  4    2013256   0.13    4965066   15489828  fetching
+  G1    2   5   0.169  4    1593834   0.10    1593834    7885290  fetching
+  G1    2   6   1.393  4    9563000   0.58    4876478   15463469  fetching
+  G1    2   7   2.863  4    5033160   0.30    5020847   15720619  fetching
+  G1    3   1   2.943  4    5788134   0.36    4843189   15250609  fetching
+  G1    3   2   1.818  4    3732926   0.23    4914189   15468343  fetching
+  G1    3   3   1.816  4    1929378   0.29    2160718   12451877  fetching
+  G1    4   1   2.184  4    5955902   0.36    4922467   15419942  fetching
+  G1    4   2   1.170  4    7843340   0.56    3309813   13903404  fetching
+  G1    4   3   1.504  4    7004472   0.42    4956665   15517561  fetching
+  G1    4   4   1.503  4    6878640   0.43    4736615   15159860  fetching
+  G1    4   5   0.830  4    8472486   0.52    4857938   15490808  fetching
+  G2    1   1   2.943  4    9604944   0.58    4905553   15511013  fetching
+  G2    1   2   0.521  4    2479880   0.15    4812669   13096712  fetching
+  G2    1   3   0.553  4    7177500   0.49    4708016   13600028  fetching
+  G2    1   4   0.374  4    4996464   0.32    4931979   11418992  fetching
+  G2    1   5   2.595  4    8603546   0.52    5068358   15698120  fetching
+  G2    1   6   0.519  4    7261386   0.47    5020145   13683914  fetching
+  G2    2   1   1.269  4    6920588   0.43    4812139   15423004  fetching
+  G2    2   2   2.713  4    5835320   0.35    5100380   15675916  fetching
+  G2    2   3   2.355  4    4535078   0.27    5121981   15668168  fetching
+  G2    2   4   0.148  4     802160   0.09     802160    7224688  fetching
+  G2    2   5   1.420  4    5331992   0.32    5011616   15600775  fetching
+  G2    3   1   2.072  4    3984578   0.25    4884745   15458098  fetching
+  G2    3   2   1.834  4    7638860   0.46    4847585   15497390  fetching
+  G2    3   3   2.792  4    6506408   0.40    4890919   15571410  fetching
+  G2    4   1   0.289  4    3439326   0.23    3439326    9861854  fetching
+  G2    4   2   1.035  4    7256136   0.44    5344210   15525724  fetching
+  G2    4   3   1.370  4    4241474   0.26    4892621   15540454  fetching
+  G2    4   4   2.399  4    4870622   0.31    4766588   15345204  fetching
+  G2    4   5   0.287  4    3150968   0.22    3150968    9573496  fetching
+  G2    4   6   2.483  4    6464456   0.38    5086478   15706728  fetching
+
+what the kills cost, in bytes (measured: the kills of runs that had fetched something; one interval: the most that arrived in the last checkpoint interval before a kill; highest, s: the longest time whose data a kill cost)
+part kills measured  median cost      highest one interval above it above the promise highest, s interval s
+G1      20       20      5788134      9563000      5020847       13                 0       0.58       0.30
+G2      20       20      5835320      9604944      5344210       13                 0       0.58       0.30
+
+how far the downloads were when they were ended
+part before it began        fetching whole on record     in the copy        in place       completed
+G1                 0              20               0               0               0               0
+G2                 0              20               0               0               0               0
+
+40 of the 40 runs that followed a kill found that the database had not been closed, checked it, and found it in order
+40 kills in 76 s
+kill loop: passed

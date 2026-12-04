@@ -24,7 +24,15 @@
     no more (docs/database.md, section 3.1). This part takes about twenty seconds and writes
     280 MiB.
 
-    Both programs talk over the loopback interface only. Files are written below `target\tmp` and
+    A part in between is about proxies. The test proxy runs as a third program, as an HTTP proxy
+    that wants a user and a password and as a SOCKS5 proxy. A download through each must leave
+    the file of the server, every connection of the harness must go to the proxy, the name of
+    the source must be left to the proxy, and the user and the password must be in nothing the
+    harness prints. One download is left to itself: it follows the proxy setting of the machine
+    the script runs on, which the script reads and does not change. Every other download of the
+    script says `--proxy none`, so that what it checks does not depend on that machine.
+
+    The programs talk over the loopback interface only. Files are written below `target\tmp` and
     removed at the end. Nothing is installed and no elevation is needed.
 
 .EXAMPLE
@@ -51,23 +59,34 @@ Write-Host ("PowerShell {0}, console code page {1}" -f $PSVersionTable.PSVersion
 $size = 3 * 1024 * 1024 + 17
 $server = Start-FaultServer -Path $programs.Server -Arguments @("--size", "$size", "--seed", "8")
 $base = "http://$($server.Info.address)"
-# The servers of the later parts: started there, and stopped at the end whatever happens.
+# The servers and the proxies of the later parts: started there, and stopped at the end whatever
+# happens.
 $limited = $null
 $recorded = $null
 $large = $null
+$signedIn = $null
+$socks = $null
 $exitCode = 1
+# The words for a run that goes to its source whatever the machine is set to.
+$noProxy = @("--proxy", "none")
 
-# Starts `download` into a folder of its own and returns at once.
+# Starts `download` into a folder of its own and returns at once. Without a word about proxies in
+# `Options` the download is told to use none; with -AsItComes it is told nothing, and follows the
+# setting of this machine.
 function Start-Download {
     param(
         [Parameter(Mandatory)][string]$Name,
         [Parameter(Mandatory)][string]$Url,
         [string[]]$Options = @(),
-        [string]$Folder
+        [string]$Folder,
+        [switch]$AsItComes
     )
     if (-not $Folder) {
         $Folder = Join-Path $scratch $Name
         $null = New-Item -ItemType Directory -Force -Path $Folder
+    }
+    if (-not $AsItComes -and $Options -notcontains "--proxy") {
+        $Options = $Options + $noProxy
     }
     $started = Start-Harness -Path $programs.Harness -Arguments (@("download", $Url, "--dir", $Folder, "--events", "none") + $Options)
     $started | Add-Member -NotePropertyName Folder -NotePropertyValue $Folder
@@ -88,9 +107,41 @@ function Invoke-Download {
         [Parameter(Mandatory)][string]$Name,
         [Parameter(Mandatory)][string]$Url,
         [string[]]$Options = @(),
-        [string]$Folder
+        [string]$Folder,
+        [switch]$AsItComes
     )
-    return Complete-Download (Start-Download -Name $Name -Url $Url -Options $Options -Folder $Folder)
+    return Complete-Download (Start-Download -Name $Name -Url $Url -Options $Options -Folder $Folder -AsItComes:$AsItComes)
+}
+
+# The entries of a list in the final object, each as text: a destination, an address, or a pair
+# of a destination and the proxy it was asked for through, written as `destination via proxy`. A
+# list that is empty or missing comes back as an empty one.
+function Get-List {
+    param($Object, [Parameter(Mandatory)][string]$Name)
+    $entries = New-Object System.Collections.Generic.List[string]
+    if ($null -ne $Object -and $null -ne $Object.PSObject.Properties[$Name]) {
+        # Read from the property itself, and walked with a loop: a list of one pair that is
+        # passed through a pipeline or returned from a function arrives as the two halves.
+        $value = $Object.PSObject.Properties[$Name].Value
+        if ($null -ne $value) {
+            foreach ($entry in $value) {
+                $entries.Add((@($entry) -join " via "))
+            }
+        }
+    }
+    return $entries.ToArray()
+}
+
+# A port of this machine on which nothing listens: one the system has just given out and taken
+# back.
+function Get-UnusedPort {
+    $listener = New-Object System.Net.Sockets.TcpListener ([System.Net.IPAddress]::Loopback), 0
+    $listener.Start()
+    try {
+        return $listener.LocalEndpoint.Port
+    } finally {
+        $listener.Stop()
+    }
 }
 
 function Get-Field {
@@ -238,11 +289,157 @@ try {
         ($run.ExitCode -eq 0 -and $run.Output -match '^dlm-engine \d+\.\d+\.\d+\s*$') $run.Output.Trim()
 
     # --- inspect ----------------------------------------------------------------------------------
-    $run = Invoke-Harness -Path $programs.Harness -Arguments @("inspect", "$base/file.bin", "--events", "json")
+    $run = Invoke-Harness -Path $programs.Harness -Arguments (@("inspect", "$base/file.bin", "--events", "json") + $noProxy)
     Add-Check $checks "inspect reports the name and the size, and exits with 0" `
         ($run.ExitCode -eq 0 -and (Get-Field $run.Last "file_name") -eq "file.bin" -and (Get-Field $run.Last "total") -eq $size)
-    $run = Invoke-Harness -Path $programs.Harness -Arguments @("inspect", "$base/status/404", "--events", "json")
+    $run = Invoke-Harness -Path $programs.Harness -Arguments (@("inspect", "$base/status/404", "--events", "json") + $noProxy)
     Add-Check $checks "inspect of a missing file exits with 1" ($run.ExitCode -eq 1 -and (Get-Field $run.Last "code") -eq "http_404")
+
+    # --- which way the connections go -------------------------------------------------------------
+    # Left to itself, the harness follows the proxy setting of this machine, which is read and not
+    # changed. On a machine that names no proxy, or none for what is meant for itself, that is a
+    # connection to the test server; what the machine is set to is printed with the check.
+    $run = Invoke-Download -Name "as-it-comes" -Url "$base/file.bin" -AsItComes
+    $followed = Get-Field $run.Last "proxy"
+    $said = @(Get-List $run.Last "proxy_notes")
+    Add-Check $checks "told nothing about proxies, the harness follows the system's setting and says what that came to" `
+        ($followed -eq "system" -and $run.ExitCode -eq 0 -and
+        (Get-Sha256 (Join-Path $run.Folder "file.bin")) -eq $server.Info.sha256) `
+        "proxy: $followed, exit code $($run.ExitCode), went through: $((Get-List $run.Last 'via') -join ', '), notes: $($said -join ' | ')"
+    $run = Invoke-Download -Name "none-by-name" -Url "$base/file.bin"
+    Add-Check $checks "with --proxy none the final object says so, and names no proxy and no note" `
+        ($run.ExitCode -eq 0 -and (Get-Field $run.Last "proxy") -eq "none" -and
+        @(Get-List $run.Last "via").Count -eq 0 -and @(Get-List $run.Last "proxy_notes").Count -eq 0)
+
+    # An HTTP proxy that lets nobody through without its user and its password, and a SOCKS5
+    # proxy that asks for neither. Both know the test server by a name that nothing else knows.
+    $user = "harness-user-4d"
+    $password = "harness-password-4d"
+    $port = ([Uri]$base).Port
+    $named = "http://files.test:$port"
+    $destination = "files.test:$port"
+    $signedIn = Start-FaultProxy -Path $programs.Server -Arguments @(
+        "--kind", "http", "--user", $user, "--password", $password, "--name", "files.test=127.0.0.1")
+    $socks = Start-FaultProxy -Path $programs.Server -Arguments @("--kind", "socks5", "--name", "files.test=127.0.0.1")
+    $withAccount = "http://${user}:$password@$($signedIn.Info.address)"
+    $everythingSaid = ""
+    foreach ($case in @(
+            @{ Name = "an HTTP proxy with a user and a password"; Proxy = $signedIn; Way = $withAccount; InTheClear = $true },
+            @{ Name = "a SOCKS5 proxy"; Proxy = $socks; Way = $socks.Info.url; InTheClear = $false }
+        )) {
+        $folderName = "through-" + $case.Proxy.Info.kind
+        $run = Invoke-Download -Name $folderName -Url "$named/file.bin" -Options @("--proxy", $case.Way)
+        $everythingSaid += $run.Output + $run.Errors
+        $file = Join-Path $run.Folder "file.bin"
+        Add-Check $checks "through $($case.Name): the download completes with the SHA-256 of what the server generated" `
+            ($run.ExitCode -eq 0 -and (Test-Path -LiteralPath $file) -and (Get-Sha256 $file) -eq $server.Info.sha256) `
+            "exit code $($run.ExitCode)"
+        $connected = @(Get-List $run.Last "connected")
+        $opened = @(Get-List $run.Last "opened")
+        Add-Check $checks "through $($case.Name): every connection of the harness went to the proxy" `
+            ($connected.Count -eq 1 -and $connected[0] -eq $case.Proxy.Info.address -and
+            $opened.Count -eq 1 -and $opened[0] -eq $case.Proxy.Info.address) ($opened -join ", ")
+        Add-Check $checks "through $($case.Name): the final object says which way the source was asked for, without the user and the password" `
+            ((Get-Field $run.Last "proxy") -eq $case.Proxy.Info.url -and
+            ((Get-List $run.Last "via") -join ";") -eq "$destination via $($case.Proxy.Info.url)" -and
+            (Get-Field $run.Last "proxy_password_in_the_clear") -eq $case.InTheClear) `
+            "proxy: $(Get-Field $run.Last 'proxy'), via: $((Get-List $run.Last 'via') -join ';')"
+        Add-Check $checks "through $($case.Name): the name of the source was looked up by the proxy and not here, and the object says so" `
+            (@(Get-List $run.Last "resolved").Count -eq 0 -and
+            ((Get-List $run.Last "names_left_to_a_proxy") -join ";") -eq $destination) `
+            "resolved here: $((Get-List $run.Last 'resolved') -join ', ')"
+    }
+
+    # The same in words, with what is said before a password crosses the network unencrypted.
+    $worded = Join-Path $scratch "through-in-words"
+    $null = New-Item -ItemType Directory -Force -Path $worded
+    $run = Invoke-Harness -Path $programs.Harness -Arguments @(
+        "download", "$named/file.bin", "--dir", $worded, "--proxy", $withAccount)
+    $everythingSaid += $run.Output + $run.Errors
+    Add-Check $checks "in words, the run says first that the password will not be hidden, and at its end which way it went" `
+        ($run.ExitCode -eq 0 -and $run.Output.StartsWith("note: the user and the password for the proxy cross the network to it unencrypted") -and
+        $run.Output.Contains("`n  through $($signedIn.Info.url): $destination") -and
+        $run.Output.Contains("`n  names left to the proxy: $destination ("))
+
+    $run = Invoke-Harness -Path $programs.Harness -Arguments @(
+        "inspect", "$named/file.bin", "--events", "json", "--proxy", $withAccount)
+    $everythingSaid += $run.Output + $run.Errors
+    Add-Check $checks "inspect asks through the proxy too" `
+        ($run.ExitCode -eq 0 -and (Get-Field $run.Last "total") -eq $size -and
+        ((Get-List $run.Last "connected") -join ";") -eq $signedIn.Info.address -and
+        ((Get-List $run.Last "via") -join ";") -eq "$destination via $($signedIn.Info.url)")
+
+    # A host of the list is reached without the proxy, which then hears nothing of it.
+    $before = (Get-ProxyAccount $signedIn).connections
+    $run = Invoke-Download -Name "listed" -Url "$base/file.bin" -Options @(
+        "--proxy", $withAccount, "--proxy-bypass", "127.0.0.0/8,.intranet.example")
+    $everythingSaid += $run.Output + $run.Errors
+    Add-Check $checks "a host of --proxy-bypass is reached without the proxy" `
+        ($run.ExitCode -eq 0 -and ((Get-List $run.Last "connected") -join ";") -eq $server.Info.address -and
+        @(Get-List $run.Last "via").Count -eq 0 -and (Get-ProxyAccount $signedIn).connections -eq $before) `
+        "connected to $((Get-List $run.Last 'connected') -join ', ')"
+
+    # A proxy that is given no account, and one that is given the wrong one, leave the download
+    # waiting; the source hears of neither.
+    foreach ($case in @(
+            @{ Name = "no user and no password"; Way = $signedIn.Info.url },
+            @{ Name = "the wrong password"; Way = "http://${user}:not-the-password@$($signedIn.Info.address)" }
+        )) {
+        $run = Invoke-Download -Name ("refused-" + $case.Name.Replace(" ", "-")) -Url "$named/file.bin" -Options @("--proxy", $case.Way)
+        $everythingSaid += $run.Output + $run.Errors
+        Add-Check $checks "a proxy that is given $($case.Name) leaves the download waiting, with exit code 3 (proxy_auth_required)" `
+            ($run.ExitCode -eq 3 -and (Get-Field $run.Last "kind") -eq "credentials" -and
+            (Get-Field $run.Last "code") -eq "proxy_auth_required" -and
+            @(Get-ChildItem -LiteralPath $run.Folder -Force).Count -eq 0) "exit code $($run.ExitCode), $(Get-Field $run.Last 'code')"
+    }
+
+    # A proxy that is not there is no reason to go to the source without it.
+    $nobody = "127.0.0.1:$(Get-UnusedPort)"
+    $nowhere = "http://${user}:$password@$nobody"
+    $run = Invoke-Download -Name "no-such-proxy" -Url "$named/file.bin" -Options @("--proxy", $nowhere, "--max-attempts", "0")
+    $everythingSaid += $run.Output + $run.Errors
+    Add-Check $checks "a proxy that is not there fails the download in words that name the proxy, and nothing is fetched" `
+        ($run.ExitCode -eq 1 -and "$(Get-Field $run.Last 'detail')".StartsWith("the proxy http://$nobody") -and
+        @(Get-List $run.Last "connected").Count -eq 0 -and @(Get-ChildItem -LiteralPath $run.Folder -Force).Count -eq 0) `
+        "exit code $($run.ExitCode), $(Get-Field $run.Last 'code'): $(Get-Field $run.Last 'detail')"
+
+    # Mistakes in the two options, and what the program says of them.
+    foreach ($case in @(
+            @{ Name = "an address without a port"; Arguments = @("--proxy", "http://${user}:$password@127.0.0.1") },
+            @{ Name = "a kind the engine cannot use"; Arguments = @("--proxy", "socks4://${user}:$password@127.0.0.1:1080") },
+            @{ Name = "a list without a proxy that is named"; Arguments = @("--proxy", "system", "--proxy-bypass", "localhost") }
+        )) {
+        $run = Invoke-Harness -Path $programs.Harness -Arguments (@("download", "$named/file.bin", "--dir", $scratch) + $case.Arguments)
+        $everythingSaid += $run.Output + $run.Errors
+        Add-Check $checks "a wrong command line exits with 2 and prints the usage: $($case.Name)" `
+            ($run.ExitCode -eq 2 -and $run.Errors.Contains("Usage:") -and $run.Output -eq "") "exit code $($run.ExitCode)"
+    }
+    Add-Check $checks "the user and the password of the proxy are in nothing the harness printed, on either stream" `
+        ($everythingSaid.Length -gt 0 -and -not $everythingSaid.Contains($user) -and -not $everythingSaid.Contains($password) -and
+        -not $everythingSaid.Contains("not-the-password")) "$($everythingSaid.Length) characters were looked through"
+
+    # What the two proxies saw. Each was asked by name, connected to the test server and to
+    # nothing else, and was asked for nothing an engine must never ask.
+    $passages = @(Get-ProxyPassages $signedIn)
+    $letThrough = @($passages | Where-Object { $_.outcome -eq "reached" })
+    $turnedAway = @($passages | Where-Object { $_.outcome -eq "not_signed_in" })
+    Add-Check $checks "the HTTP proxy let through what came with its user, turned away the two downloads that did not, and reached the test server alone" `
+        ($letThrough.Count -ge 3 -and @($letThrough | Where-Object { $_.offered -ne "account" -or $_.user -ne $user -or $_.reached -ne $server.Info.address }).Count -eq 0 -and
+        $turnedAway.Count -eq 2 -and ($letThrough.Count + $turnedAway.Count) -eq $passages.Count) `
+        "let through: $($letThrough.Count), turned away: $($turnedAway.Count), asked in all: $($passages.Count)"
+    Add-Check $checks "every source the HTTP proxy was asked for was given by name" `
+        (@($passages | Where-Object { -not $_.named -or $_.host -ne "files.test" }).Count -eq 0)
+    $signedInSummary = Stop-FaultProxy $signedIn
+    $socksPassages = @(Get-ProxyPassages $socks)
+    $socksSummary = Stop-FaultProxy $socks
+    Add-Check $checks "the SOCKS5 proxy was asked once, by name, and reached the test server" `
+        ($socksPassages.Count -eq 1 -and $socksPassages[0].way -eq "socks" -and $socksPassages[0].named -eq $true -and
+        $socksPassages[0].host -eq "files.test" -and $socksPassages[0].reached -eq $server.Info.address) `
+        "asked: $($socksPassages.Count)"
+    Add-Check $checks "neither proxy was asked for anything an engine must never ask" `
+        ($null -ne $signedInSummary -and $signedInSummary.violations -eq 0 -and
+        $null -ne $socksSummary -and $socksSummary.violations -eq 0) `
+        "HTTP: $(Get-Field $signedInSummary 'passages') asked, SOCKS5: $(Get-Field $socksSummary 'passages') asked"
 
     # --- what the server saw ----------------------------------------------------------------------
     $summary = Stop-FaultServer $server
@@ -297,7 +494,7 @@ try {
     $data = Join-Path $scratch "data"
     $kept = Join-Path $scratch "recorded"
     $null = New-Item -ItemType Directory -Force -Path $kept
-    $recordedOptions = @("--data-dir", $data, "--events", "json", "--checkpoint-interval", "250")
+    $recordedOptions = @("--data-dir", $data, "--events", "json", "--checkpoint-interval", "250") + $noProxy
 
     # Paused by a word on its standard input, a while in.
     $started = Start-Harness -Path $programs.Harness -KeepInputOpen -Arguments (
@@ -400,7 +597,7 @@ try {
     $exitCode = Complete-CheckList $checks "harness test"
 } finally {
     $null = Stop-FaultServer $server
-    foreach ($other in @($limited, $recorded, $large)) {
+    foreach ($other in @($limited, $recorded, $large, $signedIn, $socks)) {
         if ($null -ne $other) {
             $null = Stop-FaultServer $other
         }

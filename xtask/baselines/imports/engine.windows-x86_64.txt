@@ -6,8 +6,10 @@
 # [certificates]  functions of the system's certificate stores and of its own verifier
 # [process]       functions that start another program
 # [dynamic]       functions that load code or system components at run time
+# [registry]      functions of the registry of Windows, which holds the settings of the
+#                 system and of the user
 # 
-# Every entry in the last four sections carries the reason it is present. A difference
+# Every entry in the last five sections carries the reason it is present. A difference
 # between this file and a built program fails `cargo xtask audit-binary engine`.
 
 [libraries]
@@ -64,3 +66,6 @@ crypt32.dll!CertVerifyTimeValidity           # schannel, for rustls-native-certs
 [dynamic]
 kernel32.dll!GetProcAddress  # Rust standard library: looks up optional Windows functions by name. A plain Rust program imports it
 kernel32.dll!LoadLibraryA    # Rust standard library: loads dbghelp.dll to print a backtrace after a panic. A plain Rust program imports it
+
+[registry]
+advapi32.dll!RegGetValueW  # platform-services (windows.rs, the sixth of its six calls to Windows; docs/roadmap.md, D41): reads one value of the current user's Internet settings at a time, when a download starts or is taken up on an engine that follows the system's proxy setting. It reads and cannot write, and it is the only function of the registry in this program: no function that opens a key for writing, sets or deletes a value, or reaches the registry of another machine is imported
