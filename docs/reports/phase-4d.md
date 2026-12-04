@@ -4,9 +4,9 @@
 |---|---|
 | Phase | 4D, as planned in `phase-4d-plan.md` |
 | Date | 2026-12-04 |
-| State | **Built, tested, measured and documented on Windows. Not yet declared delivered:** the closing run of every check on the final tree has not been made, because the disk writes of the phase reached the 45 GiB at which the plan says "I stop and ask" (`roadmap.md`, D44; section 6.5). It is about 6 GiB of writes, and it waits for the owner's word |
-| Commits | `ae901a9` (step 1) and `09a54fb` to `6f6f9e2` on `main`, and the commit that carries this report. Not pushed (D33) |
-| Verified on | Windows 11, this development machine. Linux and macOS: not built, not run. CI: no job has passed yet (`roadmap.md`, D39); the steps this phase added to the workflow have never run on a runner |
+| State | **Delivered on 2026-12-04.** Built, tested, measured and documented on Windows; every check of the closing run passed on the final tree (section 5.1). The disk writes of the phase had reached the 45 GiB at which the plan says "I stop and ask"; the owner approved the closing run beyond that line, confirmed the error code `proxy_setting` and approved migration 3 of the database (`roadmap.md`, D48 and D49; sections 6.5 and 7.1) |
+| Commits | `ae901a9` (step 1) and `09a54fb` to `6f6f9e2` on `main`; `55eea44`, with the measurements, the documents and this report as it stood before the closing run; and the commit that closes the phase. `main` was on GitHub at `55eea44` before the closing run: it was pushed from this repository at 15:12 that day, and not by me. The commit that closes the phase is pushed after the run (D33) |
+| Verified on | Windows 11, this development machine. Linux and macOS: not verified. `main` has been on GitHub with this phase since the push of `55eea44`, and no run of it has been read yet; no job of the workflow has passed that I have been told of (`roadmap.md`, D39; section 8.3) |
 
 Everything below was actually run, and every number was actually measured, on the machine and under the conditions stated with it. Where something was not run, it says so.
 
@@ -18,8 +18,10 @@ Everything below was actually run, and every number was actually measured, on th
   - Since Phase 4A, a connection that fell silent in the middle of a file was never given up where the stall timeout is longer than the interval at which a block is written. With the settings of a product build it is: thirty seconds against one. Such a connection was waited on for as long as its server kept it open.
   - Since Phase 4B, a connection that worked ended as soon as its own part of the file was fetched. If the other connections of the download then turned out to answer wrongly, the download waited for the user with a part of the file, or began the file anew, although one connection had worked all along.
 - **What a proxy costs the engine**, measured beside the proxy of the tests: nothing that could be told from the spread of the runs for an HTTP or a SOCKS5 proxy; for a proxy that is reached over TLS, about 0.8 seconds of processor time more for each GiB on one connection (1.94 against 1.18), which is the second layer of TLS. Peak memory differs between the ways by about a mebibyte at the most, in either direction; with the buffer pool in full use it differs by less than half a mebibyte and stays 4.0 to 4.4 MiB above the pool, against a ceiling of 8. A first answer comes 0 to 2 ms later through an HTTP or SOCKS5 proxy on this machine, and 2 to 5 ms later through an HTTPS proxy. The machine was in use for other things while this was measured (section 6.1).
-- **Decisions the owner took on the way:** automatic detection alone is followed without a proxy (D47); `proxy_setting` as a seventh kind of decision a download waits for (D48).
-- **For the owner to decide or to know** (section 7.1): the closing run and the disk budget; an error code and a migration of the database that came with D48; and what the tests through a proxy changed in tests that were there.
+- **Every check passed on the final tree** in the closing run: 1,199 Rust tests, the engine's two test programs once more through each kind of proxy, the scripts on the built programs, the smoke test and the page isolation self-test, the three import audits, and forty forced ends through a proxy, none of which cost more than the engine promises (sections 5.1 and 5.2).
+- **Decisions the owner took:** automatic detection alone is followed without a proxy (D47); `proxy_setting` as a seventh kind of decision a download waits for, with an error code of the same name and migration 3 of the database (D48); and the closing run beyond the line the plan had set for the disk writes (D49).
+- **The disk writes went over the plan:** between 51 and 61 GiB, where 30 were expected. I did not keep the count while the tests of the earlier phases ran through the proxies, and stopped and asked later than the plan says (section 6.5).
+- **For the owner to know** (section 7.1): the two older faults, what the tests through a proxy changed in tests that were there, and what a default Windows puts into every report.
 
 ## 1. What was implemented
 
@@ -53,8 +55,8 @@ Everything below was actually run, and every number was actually measured, on th
 | Difference | Why |
 |---|---|
 | "Automatically detect settings" alone is followed without a proxy, and the report says so | D47: it is how Windows is installed, and D42 as written would have made every download on such a machine wait |
-| An error code `proxy_setting` beside the attention kind of that name | Every waiting state is a kind and a code, and no existing code fits. The owner approved the kind by name; **the code is put to him here** (section 7.1) |
-| Migration 3 of the database | The plan said "the database does not change". The column that holds the attention kind lists the words it takes, so a new word needs the list rebuilt. No column and no row changes (`database.md`, section 3.3) |
+| An error code `proxy_setting` beside the attention kind of that name | Every waiting state is a kind and a code, and no existing code fits. The owner approved the kind by name, and confirmed the code on 2026-12-04 (D48) |
+| Migration 3 of the database | The plan said "the database does not change". The column that holds the attention kind lists the words it takes, so a new word needs the list rebuilt. No column and no row changes (`database.md`, section 3.3). The owner approved it on 2026-12-04 (D48) |
 | On Windows, "follow the system" reaches this machine's own hosts without a proxy unless the list says `<-loopback>`; an entry of the list that is not understood is left out, and the report says which | It is what Windows itself does with that setting. Leaving an entry out sends its host through the proxy, never past it |
 | The harness and every test say `--proxy none` except where a proxy is the subject | With "follow the system" as the default, a default Windows puts a note about automatic detection into every report |
 | The kill loop through a proxy came with step 10 and not with step 7 | It needed the harness's `--proxy` of step 9 |
@@ -81,26 +83,50 @@ In `network-manager`: `session.rs`, `connection.rs`, `gate.rs`, `wire.rs`, `log.
 
 ## 4. Tests executed
 
-| What | How | Where |
+Every row but the last three ran in the closing run of 2026-12-04, on Windows, on the tree of `55eea44`: the commit that closes the phase differs from it in documents and in the results file of the kill loop, and in nothing that is built. The third column says where a check had run before.
+
+| What | How | Before the closing run |
 |---|---|---|
-| Format, lints, all Rust tests, the engine's tests without records, the measurement build, the desktop program's tests | `cargo fmt --check`, `cargo clippy -D warnings` twice, `cargo test --workspace`, and the three further runs of the workflow | Windows. All of them at step 10 (`905e3fa`); after that, on each of the two trees with a fix: format, lints, and every test of `network-manager`, `download-engine` and `dlm-engine` |
-| The engine's tests through a proxy | `DLM_TESTS_THROUGH_A_PROXY=http`, `socks5`, `https`: `cargo test -p download-engine --test engine --test resumption` | Windows, on the tree that was committed as `34505a7`. The two tests that `6f6f9e2` changed after it were run each alone, without a proxy |
-| Generated types, architecture, licences | `cargo xtask check-types`, `check-architecture`, `licenses` | Windows, at step 10 |
-| Import audits | `cargo xtask audit-binary engine`, `desktop`, `engine-tests` | Windows, at step 10 |
-| The built harness | `scripts\engine-harness-test.ps1 -Profile release`; `scripts\engine-network.ps1 -Profile release` | Windows, at step 10 |
-| The desktop program | `scripts\smoke-test.ps1`; `scripts\isolation-test.ps1 -NetworkLog` | Windows, at step 10, on the program as rebuilt |
-| The kill loop through a proxy | `cargo xtask kill-loop --rounds G` | Windows, at step 10 |
-| Mistakes on purpose | Each patched in, run, and taken out | Windows |
-| Measurements | `scripts\engine-measure-proxy.ps1` | Windows, on the final engine |
-| **Not run** | The closing run of all of the above on the final tree (section 8.1): what ran on that tree so far is the format check and the architecture check, which pass, the lints of `download-engine`, and the two tests named above. Linux and macOS. A real proxy (D45) | |
+| The interface: types, lints, format, tests | `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm test` | Not in this phase: the interface did not change, except for two generated types |
+| The release build of the desktop program | `pnpm build` | At step 10 |
+| Format, lints, all Rust tests, the engine's tests without records, the measurement build, the desktop program's tests | `cargo fmt --check`, `cargo clippy -D warnings` twice, `cargo test --workspace`, and the three further runs of the workflow | All of them at step 10 (`905e3fa`); on each of the two trees with a fix: format, lints, and every test of `network-manager`, `download-engine` and `dlm-engine` |
+| The engine's tests through a proxy | `DLM_TESTS_THROUGH_A_PROXY=http`, `socks5`, `https`: `cargo test -p download-engine --test engine --test resumption` | On the tree that was committed as `34505a7` |
+| Generated types, architecture, licences | `cargo xtask check-types`, `check-architecture`, `licenses` | At step 10 |
+| Import audits | `cargo xtask audit-binary engine`, `desktop`, `engine-tests` | At step 10 |
+| The built harness | `scripts\engine-harness-test.ps1 -Profile release`; `scripts\engine-network.ps1 -Profile release` | At step 10 |
+| The desktop program | `scripts\smoke-test.ps1`; `scripts\isolation-test.ps1 -NetworkLog` | At step 10 |
+| The kill loop through a proxy | `cargo xtask kill-loop --rounds G` | At step 10, before the two fixes of section 5.4 |
+| Mistakes on purpose | Each patched in, run, and taken out | Not part of the closing run: at step 10, and in the runs through a proxy |
+| Measurements | `scripts\engine-measure-proxy.ps1` | Not part of the closing run: on the final engine, before it |
+| **Not run by me** | Linux and macOS: they are the workflow's, and no run of this phase has been read yet (section 8.3). A real proxy (D45) | |
 
 ## 5. Test results
 
 ### 5.1 Checks
 
+The closing run, on the final tree (2026-12-04). Everything passed.
+
 | Check | Result |
 |---|---|
-| At step 10 (`905e3fa`): format, lints, tests | Passed. 1,194 Rust tests, 2 ignored (they need a second volume) |
+| The interface: types, lints, format | Passed |
+| The interface's tests | 28 passed |
+| The release build of the desktop program | Built: `dlm-desktop.exe`, 11,615,744 bytes, the size it had at step 10 |
+| Format; lints of the workspace, and of the harness with its measurement feature | Passed |
+| All Rust tests | 1,199 passed, 2 ignored (they need a second volume): the 1,194 of step 10 and the five that came with the fixes and with the tests through a proxy |
+| The engine's tests without records | 219 passed, 2 ignored |
+| Through an HTTP proxy, a SOCKS5 proxy, an HTTPS proxy | `engine` 219 passed, 2 ignored; `resumption` 81 passed; each kind |
+| The harness with its measurement feature; the desktop program with its page built in | 85 and 42 passed |
+| Generated types, architecture, licences | Passed: 26 generated files are up to date; 15 checks; no package outside the policy |
+| Import audits of `dlm-engine`, the desktop program and the engine's test program | Passed against their baselines |
+| Harness script, socket watch | 78 and 56 checks passed, on release builds |
+| Smoke test, isolation test with the WebView's network log | 26 and 14 checks passed; no program was left running |
+| The kill loop through a proxy | Passed (section 5.2) |
+
+Before the closing run, in the order in which the work went:
+
+| Check | Result |
+|---|---|
+| At step 10 (`905e3fa`): format, lints, tests | Passed. 1,194 Rust tests, 2 ignored |
 | At step 10: types, architecture, licences, three audits | Passed. No package outside the policy |
 | At step 10: harness script, socket watch | 78 and 56 checks passed, on release builds |
 | At step 10: smoke test, isolation test with the WebView's network log | 26 and 14 checks passed |
@@ -108,13 +134,14 @@ In `network-manager`: `session.rs`, `connection.rs`, `gate.rs`, `wire.rs`, `log.
 | After the fix of the connection that works (`9e9b164`): the same | Passed: 241, 417 and 80 tests |
 | Through an HTTP proxy, a SOCKS5 proxy, an HTTPS proxy (the tree of `34505a7`) | `engine` 219 passed, 2 ignored; `resumption` 81 passed; each kind |
 | After two tests were made independent of what else the machine does (`6f6f9e2`): the lints of `download-engine`, and the two tests, each alone | Passed |
-| **The whole workspace on the final tree** | **Not run** (section 8.1). Five tests are new since step 10, so 1,199 are expected |
 
 ### 5.2 The kill loop through a proxy
 
-Round G, at step 10: the built harness was ended by force 40 times while it downloaded through the proxy of the tests on a fixed four connections, 20 times through an HTTP proxy that wants a user and a password, the server by a name only the proxy knows, and 20 times through a SOCKS5 proxy with TLS to the server inside. Every file was completed correctly by the runs that followed. No kill cost more than the engine promises (one checkpoint interval of data, what was in memory and on the wire, and 256 KiB for each connection for what a proxy holds between its two sockets); 13 of 20 in each part cost more than one interval of data alone, as in the rounds of Phase 4C. All 40 runs after a kill found that the database had not been closed, checked it, and found it in order. The proxy was asked by name every time and never had more than four connections. `data/phase-4d/kill-loop-g.txt`.
+Round G ran twice: at step 10, before the two fixes of section 5.4, and in the closing run, on the final engine. Both passed. The numbers are the closing run's.
 
-It ran before the two fixes of section 5.4. It is part of the closing run.
+The built harness was ended by force 40 times while it downloaded through the proxy of the tests on a fixed four connections, 20 times through an HTTP proxy that wants a user and a password, the server by a name only the proxy knows, and 20 times through a SOCKS5 proxy with TLS to the server inside. Every file was completed correctly by the runs that followed. No kill cost more than the engine promises (one checkpoint interval of data, what was in memory and on the wire, and 256 KiB for each connection for what a proxy holds between its two sockets). The most a kill cost was 10.6 MiB in each part, where the promise for that kill stood at 14.6 and at 14.4 MiB; 12 of 20 and 10 of 20 cost more than one interval of data alone, as in the rounds of Phase 4C (13 of 20 in each part at step 10). All 40 runs after a kill found that the database had not been closed, checked it, and found it in order. The proxy was asked by name every time and never had more than four connections; in the first part everything it was asked for came with its user and its password, and it turned nothing away. 40 kills in 75 seconds.
+
+`data/phase-4d/kill-loop-g.txt` is the closing run's. The file of step 10 is in the history of the repository (`905e3fa`).
 
 ### 5.3 Privacy checks (`phase-4d-plan.md`, section 8)
 
@@ -218,18 +245,39 @@ The ceiling is the pool plus 8 MiB (D22). The most in any of the 116 runs was 4.
 
 In all 87 runs through a proxy the proxy saw at most as many connections at once as the ceiling in force, one or eight, and so did the server behind it; every socket of the download went to the proxy; nothing was looked up here.
 
-**Disk writes (D44).** About 30 GiB were expected, and the plan says that I stop and ask at 45. The count stands between 46 and 55 GiB. About 46 GiB I can account for item by item: 13.5 GiB to the end of step 9; step 10's closing run 2.5 and its kill loop 1.1; the runs through a proxy, with the two faults they found, about 16.5 (some thirty rounds of the two test programs at 0.46 GiB a round, measured with Windows' own counters) and about 9 of rebuilt test programs (some forty rebuilds); the measurements 3.2. The upper figure allows for the runs of step 10 before its closing run, which I am not sure the 13.5 contains. **I did not keep the count while the afternoon's work went on.** A count before the measurements left the rebuilt test programs out and said 34 GiB; counted with them, as the earlier counts of this phase were, it was about 43 GiB before the measurements and is about 46 after them. So the line was passed with the measurements at the latest, and by the upper figure earlier in the afternoon. I stopped before the closing run.
+**Disk writes (D44, D49).** About 30 GiB were expected, and the plan says that I stop and ask at 45. Before the closing run the count stood between 46 and 55 GiB. About 46 GiB I can account for item by item: 13.5 GiB to the end of step 9; step 10's closing run 2.5 and its kill loop 1.1; the runs through a proxy, with the two faults they found, about 16.5 (some thirty rounds of the two test programs at 0.46 GiB a round, measured with Windows' own counters) and about 9 of rebuilt test programs (some forty rebuilds); the measurements 3.2. The upper figure allows for the runs of step 10 before its closing run, which I am not sure the 13.5 contains. **I did not keep the count while the afternoon's work went on.** A count before the measurements left the rebuilt test programs out and said 34 GiB; counted with them, as the earlier counts of this phase were, it was about 43 GiB before the measurements and about 46 after them. So the line was passed with the measurements at the latest, and by the upper figure earlier in the afternoon. I stopped before the closing run and asked, and the owner approved it (D49).
+
+**The closing run was counted while it ran**, each part in a job of Windows of its own, which adds up what every program of the part wrote through the system's calls:
+
+| Part of the closing run | Seconds | Written by its programs, MiB |
+|---|---|---|
+| The interface checks | 37 | 0.1 |
+| The release build of the desktop program | 173 | 49 |
+| Format, lints, every test, the three kinds of proxy, the project's rules, the audits, the two scripts on the harness | 539 | 4,347 |
+| Smoke test and isolation test | 34 | 6 |
+| The kill loop, round G | 78 | 924 |
+| **All of it** | 861 | **5,327: 5.2 GiB** |
+
+That count does not see a file that is written through a mapping, as a linker may write a program: the programs and symbol files that were linked in that time are 0.8 GiB. So the closing run wrote between 5.2 and 6.0 GiB, and **the phase between 51 and 61 GiB**.
+
+**What this way of counting does not hold.** All counts of this phase and of Phase 4C are of what the programs of a run wrote. They are not what reached the drive. In the fourteen minutes of the closing run the volume took 12.0 GiB from every program on the machine together. With nothing of mine running it took about 2 MiB a second when I looked, which would be under 2 GiB of those 12. Whose the remaining 4 to 5 GiB were I cannot tell: other programs' in bursts, or what the file system writes around the many small writes the tests have put on the disk one by one. Section 8.4 says what follows for the next plan.
 
 ## 7. Known issues
 
-### 7.1 For the owner to decide or to know
+### 7.1 Decided with this report, and for the owner to know
 
-1. **The closing run.** Every check on the final tree, with the three kinds of proxy, and round G of the kill loop once more: about 6 GiB of writes, which would bring the phase to between 52 and 61 GiB. Until it has run, the phase is not delivered and `main` is not pushed.
-2. **The error code `proxy_setting`.** You approved the attention kind of that name (D48). The waiting state needs a code as well, and I gave it the same word. Confirm it, or name another.
-3. **Migration 3 of the database**, against the plan's "the database does not change": the list of words a column takes was rebuilt for the new kind. No column and no row changes. One literal in a test of Phase 4C changed with it (schema version 2 to 3).
+Three things were put to the owner with this report as it stood before the closing run, and answered on 2026-12-04:
+
+1. **The closing run, beyond the line of D44: approved** (D49). It ran, and everything passed (section 5.1). The phase wrote between 51 and 61 GiB.
+2. **The error code `proxy_setting`: confirmed** (D48). The word is the attention kind and the error code.
+3. **Migration 3 of the database: approved** (D48), against the plan's "the database does not change": the list of words a column takes was rebuilt for the new kind. No column and no row changes. One literal in a test of Phase 4C changed with it (schema version 2 to 3).
+
+For the owner to know:
+
 4. **The two faults of section 5.4** were in what Phases 4A and 4B delivered. Their reports do not know of them.
 5. **What changed in tests of the earlier phases**, all of it listed in the commits `34505a7`, `6f6f9e2` and `b40bf61`: eight tests say that they cannot run through a proxy; three places ask a helper where the answers came from, which is the download's own record in every ordinary run; two tests that count trusted authorities add the one an HTTPS proxy of the run brings; the cool-down test of section 1.3; three tests keep their lab until their comparison is made; three tests were made independent of what else the machine does (the checkpoint timer, the room on the volume, the pause in one breath); the shared check of a record learned one case (a download taken up while the setting cannot be followed leaves its record as it was). None asserts less than it did in an ordinary run, except the cool-down test, which no longer fails for a second push-back.
 6. **With the default "follow the system", a default Windows puts a note into every report** that automatic detection was not probed. It is D47 at work.
+7. **Two things did not go as the plan says**, and `phase-4d-plan.md`, section 14.2, records both: the tests of the earlier phases through a proxy had no step and were built late; and the count of the disk writes was not kept while that work went on, so that I asked later than at 45 GiB.
 
 ### 7.2 Other known issues
 
@@ -239,7 +287,7 @@ In all 87 runs through a proxy the proxy saw at most as many connections at once
 - **A password for an HTTP or SOCKS5 proxy crosses the network to the proxy unencrypted**, as those protocols have it. The harness says so.
 - **An HTTPS proxy could not be tried with the plain built harness**, which trusts no test authority. It is covered by the tests and by the measurement build.
 - **The harness test that failed once under load** (section 5.5) was not changed.
-- **Linux and macOS:** nothing of this phase has run there. The reading of the environment is tested as values on Windows, and the one test that reads the real environment waits for a runner.
+- **Linux and macOS:** nothing of this phase is known to have run there. The reading of the environment is tested as values on Windows, and the one test that reads the real environment needs a runner; whether a run of `main` has reached it, the owner will see (section 8.3).
 
 ## 8. Remaining tasks
 
@@ -247,8 +295,8 @@ In all 87 runs through a proxy the proxy saw at most as many connections at once
 
 | Criterion | State |
 |---|---|
-| The steps of section 5 are done and committed | Done; the report with this commit |
-| Format, lints, all Rust tests, the interface checks, the architecture check and the licence check pass on Windows | Passed at step 10. **On the final tree: the closing run** |
+| The steps of section 5 are done and committed | Done |
+| Format, lints, all Rust tests, the interface checks, the architecture check and the licence check pass on Windows | Passed on the final tree (section 5.1) |
 | Every test of Phases 4A to 4C passes, unchanged in what it asserts | They pass, also through each kind of proxy; with the changes of section 7.1, item 5 |
 | With a proxy in force, every connection goes to the proxy and nowhere else, for each kind | Met (section 5.3) |
 | Without a proxy, nothing changes | Met |
@@ -256,20 +304,27 @@ In all 87 runs through a proxy the proxy saw at most as many connections at once
 | The address rules hold as far as they can be enforced, and the report says where they cannot | Met |
 | Every privacy check of section 8 passes | Met |
 | The measurements are recorded with their conditions, and the memory ceiling holds | Met, on a machine that was in use |
-| `dlm-engine.exe` matches its reviewed baseline, and the desktop program's baseline is unchanged | Met at step 10: the old sections of both are unchanged; the new registry section is reviewed. **On the final tree: the closing run** |
-| The phase report is delivered | This document, with the closing run open |
+| `dlm-engine.exe` matches its reviewed baseline, and the desktop program's baseline is unchanged | Met on the final tree: the old sections of both are unchanged; the new registry section is reviewed |
+| The phase report is delivered | This document |
 
-### 8.2 The closing run, once the owner says so
+One thing the plan set was not kept: the stop at 45 GiB of disk writes came late (section 6.5).
 
-`step-checks` with the release audits, both scripts, the three kinds of proxy, the smoke and the isolation test; `cargo xtask kill-loop --rounds G`. Then the numbers of sections 4 and 5 are completed, the state at the top is changed, and `main` is pushed.
+### 8.2 Nothing of the phase is left to build
+
+The closing run is made, and `main` is pushed with the commit that closes the phase. What remains is the owner's review, and what the workflow shows (section 8.3).
 
 ### 8.3 The workflow on GitHub (D39)
 
-The branch `ci/repair-workflow` (`6abdfeb`) waits for a run. This phase added two steps to the workflow on `main`: the engine's tests through each kind of proxy, in all three jobs, and on Linux the one test that reads the proxy variables of the real environment. Neither has run on a runner.
+This phase added two steps to the workflow: the engine's tests through each kind of proxy, in all three jobs, and on Linux the one test that reads the proxy variables of the real environment. No run that I have been told of has tried them.
+
+The push of `55eea44` was the first of `main` since `5cd13dc`. It carries the repairs that followed the fourth run of the workflow, which until then were on the branch `ci/repair-workflow` (`6abdfeb`) alone, and everything of this phase. A run of `main` from that push on is therefore the first to try both. What its jobs show, the owner tells me (D33). On Linux and macOS the import audits fail until their baselines are recorded from what such a run prints, reviewed and committed.
+
+The workflow ends a run that is still going when the same branch is pushed again. The commit that closes the phase is such a push: if a run of `55eea44` was still going, it shows as cancelled, and a run of the same code with the final documents takes its place.
 
 ### 8.4 Carried forward
 
 - Phase 5A: the credential store, and with it the proxy's password; the setting in the interface.
+- The plan of Phase 5A: how the disk writes are counted. From its first run on, by a job of Windows for every run, as the closing run of this phase was, and beside it what the volume took; and a line that is checked before a run and not after a day's work (section 6.5).
 - Phase 10: proxy scripts and automatic detection, if wanted; the stall timeout and the connection that waits, looked at again under the profiler; the measurements of this phase on a quiet machine.
 - A real proxy, when there is one to try (D45).
 
@@ -283,6 +338,6 @@ Phase 5A, after its plan has been approved.
 
 | File | What |
 |---|---|
-| `kill-loop-g.txt` | Round G of the kill loop: every kill and the summary |
+| `kill-loop-g.txt` | Round G of the kill loop in the closing run: every kill and the summary |
 | `proxy-runs.csv` | Every measured run |
 | `proxy-summary.json` | Conditions, medians and spreads, the memory target |

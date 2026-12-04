@@ -1,61 +1,61 @@
 kill loop: rounds G, seed 4
 part G1: a fixed four connections through an HTTP proxy that wants a user and a password, the server by a name only the proxy knows (20 kills; 4096 KiB/s for each connection; a checkpoint every 300 ms)
-  G1  file   1:  104865022 bytes,  6 runs,  5 kills that cost   31205576 bytes; sent twice:   23613904 bytes; the proxy was asked 55 times, each time by name, and never had more than 4 connections
-  G1  file   2:  130069047 bytes,  8 runs,  7 kills that cost   27934026 bytes; sent twice:   24075270 bytes; the proxy was asked 72 times, each time by name, and never had more than 4 connections
-  G1  file   3:   93349259 bytes,  4 runs,  3 kills that cost   11450438 bytes; sent twice:   11450438 bytes; the proxy was asked 33 times, each time by name, and never had more than 4 connections
-  G1  file   4:  113302950 bytes,  6 runs,  5 kills that cost   36154840 bytes; sent twice:   33470504 bytes; the proxy was asked 62 times, each time by name, and never had more than 4 connections
+  G1  file   1:  104865022 bytes,  6 runs,  5 kills that cost   32086384 bytes; sent twice:   23781682 bytes; the proxy was asked 62 times, each time by name, and never had more than 4 connections
+  G1  file   2:  130069047 bytes,  8 runs,  7 kills that cost   34141588 bytes; sent twice:   29779520 bytes; the proxy was asked 78 times, each time by name, and never had more than 4 connections
+  G1  file   3:   93349259 bytes,  4 runs,  3 kills that cost   18245190 bytes; sent twice:   18245190 bytes; the proxy was asked 41 times, each time by name, and never had more than 4 connections
+  G1  file   4:  113302950 bytes,  6 runs,  5 kills that cost   28647056 bytes; sent twice:   25543286 bytes; the proxy was asked 71 times, each time by name, and never had more than 4 connections
 part G2: a fixed four connections through a SOCKS5 proxy, over TLS, with a weak tag, the server by name (20 kills; 4096 KiB/s for each connection; a checkpoint every 300 ms)
-  G2  file   1:   89166565 bytes,  7 runs,  6 kills that cost   40123720 bytes; sent twice:   19975350 bytes; fetched again to compare by the run that was not ended: 131072 bytes; the proxy was asked 28 times, each time by name, and never had more than 4 connections
-  G2  file   2:  132185515 bytes,  6 runs,  5 kills that cost   23425138 bytes; sent twice:   22754050 bytes; fetched again to compare by the run that was not ended: 131072 bytes; the proxy was asked 24 times, each time by name, and never had more than 4 connections
-  G2  file   3:   96515893 bytes,  4 runs,  3 kills that cost   18129846 bytes; sent twice:   18260918 bytes; fetched again to compare by the run that was not ended: 131072 bytes; the proxy was asked 16 times, each time by name, and never had more than 4 connections
-  G2  file   4:  102777745 bytes,  7 runs,  6 kills that cost   29422982 bytes; sent twice:   26403086 bytes; fetched again to compare by the run that was not ended: 131072 bytes; the proxy was asked 28 times, each time by name, and never had more than 4 connections
+  G2  file   1:   89166565 bytes,  7 runs,  6 kills that cost   24604796 bytes; sent twice:   17715678 bytes; fetched again to compare by the run that was not ended: 131072 bytes; the proxy was asked 25 times, each time by name, and never had more than 4 connections
+  G2  file   2:  132185515 bytes,  6 runs,  5 kills that cost   28458308 bytes; sent twice:   27871106 bytes; fetched again to compare by the run that was not ended: 131072 bytes; the proxy was asked 24 times, each time by name, and never had more than 4 connections
+  G2  file   3:   96515893 bytes,  4 runs,  3 kills that cost   18804706 bytes; sent twice:   18935778 bytes; fetched again to compare by the run that was not ended: 131072 bytes; the proxy was asked 16 times, each time by name, and never had more than 4 connections
+  G2  file   4:  102777745 bytes,  7 runs,  6 kills that cost   26531437 bytes; sent twice:   23511541 bytes; fetched again to compare by the run that was not ended: 131072 bytes; the proxy was asked 28 times, each time by name, and never had more than 4 connections
 
 every kill: part, file, run, seconds after the start of the run, connections, cost in bytes, the seconds in which that much had arrived, what had arrived in the last checkpoint interval, what the engine promises, how far the download was
-  G1    1   1   2.657  4    5452582   0.55    1339803   11816453  fetching
-  G1    1   2   2.311  4    7717504   0.47    5013617   15402328  fetching
-  G1    1   3   0.778  4    7591686   0.47    4988235   15428482  fetching
-  G1    1   4   2.217  4    6375332   0.39    4947120   15370003  fetching
-  G1    1   5   0.357  4    4068472   0.26    4068472   10359928  fetching
-  G1    2   1   1.717  4    2264922   0.14    4939284   15466746  fetching
-  G1    2   2   0.636  4    5200932   0.32    4928967   15487669  fetching
-  G1    2   3   0.202  4    2264922   0.15    2264922    8556378  fetching
-  G1    2   4   1.941  4    2013256   0.13    4965066   15489828  fetching
-  G1    2   5   0.169  4    1593834   0.10    1593834    7885290  fetching
-  G1    2   6   1.393  4    9563000   0.58    4876478   15463469  fetching
-  G1    2   7   2.863  4    5033160   0.30    5020847   15720619  fetching
-  G1    3   1   2.943  4    5788134   0.36    4843189   15250609  fetching
-  G1    3   2   1.818  4    3732926   0.23    4914189   15468343  fetching
-  G1    3   3   1.816  4    1929378   0.29    2160718   12451877  fetching
-  G1    4   1   2.184  4    5955902   0.36    4922467   15419942  fetching
-  G1    4   2   1.170  4    7843340   0.56    3309813   13903404  fetching
-  G1    4   3   1.504  4    7004472   0.42    4956665   15517561  fetching
-  G1    4   4   1.503  4    6878640   0.43    4736615   15159860  fetching
-  G1    4   5   0.830  4    8472486   0.52    4857938   15490808  fetching
-  G2    1   1   2.943  4    9604944   0.58    4905553   15511013  fetching
-  G2    1   2   0.521  4    2479880   0.15    4812669   13096712  fetching
-  G2    1   3   0.553  4    7177500   0.49    4708016   13600028  fetching
-  G2    1   4   0.374  4    4996464   0.32    4931979   11418992  fetching
-  G2    1   5   2.595  4    8603546   0.52    5068358   15698120  fetching
-  G2    1   6   0.519  4    7261386   0.47    5020145   13683914  fetching
-  G2    2   1   1.269  4    6920588   0.43    4812139   15423004  fetching
-  G2    2   2   2.713  4    5835320   0.35    5100380   15675916  fetching
-  G2    2   3   2.355  4    4535078   0.27    5121981   15668168  fetching
-  G2    2   4   0.148  4     802160   0.09     802160    7224688  fetching
-  G2    2   5   1.420  4    5331992   0.32    5011616   15600775  fetching
-  G2    3   1   2.072  4    3984578   0.25    4884745   15458098  fetching
-  G2    3   2   1.834  4    7638860   0.46    4847585   15497390  fetching
-  G2    3   3   2.792  4    6506408   0.40    4890919   15571410  fetching
-  G2    4   1   0.289  4    3439326   0.23    3439326    9861854  fetching
-  G2    4   2   1.035  4    7256136   0.44    5344210   15525724  fetching
-  G2    4   3   1.370  4    4241474   0.26    4892621   15540454  fetching
-  G2    4   4   2.399  4    4870622   0.31    4766588   15345204  fetching
-  G2    4   5   0.287  4    3150968   0.22    3150968    9573496  fetching
-  G2    4   6   2.483  4    6464456   0.38    5086478   15706728  fetching
+  G1    1   1   2.459  4    6165610   0.38    4821661   15226977  fetching
+  G1    1   2   2.157  4    5620358   0.34    4944774   15534520  fetching
+  G1    1   3   0.696  4    6543112   0.38    5033048   15619465  fetching
+  G1    1   4   2.213  4    6878648   0.40    5029859   15662813  fetching
+  G1    1   5   0.488  4    6878656   0.41    5094572   13170112  fetching
+  G1    2   1   1.729  4    2600466   0.17    4805563   15306912  fetching
+  G1    2   2   0.650  4    5536480   0.35    4801705   15279205  fetching
+  G1    2   3   0.214  4    2181036   0.14    2181036    8472492  fetching
+  G1    2   4   1.943  4    2181032   0.14    4893252   15535128  fetching
+  G1    2   5   0.188  4    2348808   0.14    2348808    8640264  fetching
+  G1    2   6   1.315  4    8178880   0.49    5033069   15532348  fetching
+  G1    2   7   2.980  4   11114886   0.67    4882587   15281831  fetching
+  G1    3   1   2.924  4    9898536   0.61    4679654   15311866  fetching
+  G1    3   2   1.820  4    4194298   0.26    4870444   15415157  fetching
+  G1    3   3   1.812  4    4152356   0.25    5078079   15466836  fetching
+  G1    4   1   2.168  4    3858756   0.25    4871946   15261935  fetching
+  G1    4   2   0.987  4    3355440   0.20    5001223   15404906  fetching
+  G1    4   3   1.513  4    7717504   0.46    5099431   15523511  fetching
+  G1    4   4   1.498  4    7298074   0.44    5015203   15426805  fetching
+  G1    4   5   0.695  4    6417282   0.38    5065008   15581386  fetching
+  G2    1   1   3.014  4   11156826   0.70    4396100   15120666  fetching
+  G2    1   2   0.527  4    2983196   0.18    4989954   13600028  fetching
+  G2    1   3   0.410  4    1137704   0.07    4819476   11754536  fetching
+  G2    1   4   0.379  4    4912578   0.32    4843022   11335106  fetching
+  G2    1   5   2.559  4    3696218   0.23    4945161   15505759  fetching
+  G2    1   6   0.497  4     718274   0.16    3082710   11363334  fetching
+  G2    2   1   1.277  4    7465850   0.45    5009470   15602893  fetching
+  G2    2   2   2.714  4    6086978   0.36    4935182   15574585  fetching
+  G2    2   3   2.373  4    8729382   0.53    4860665   15535435  fetching
+  G2    2   4   0.136  4     718274   0.07     718274    7140802  fetching
+  G2    2   5   1.429  4    5457824   0.35    4621417   15280253  fetching
+  G2    3   1   2.055  4    3774866   0.23    4904076   15597927  fetching
+  G2    3   2   1.833  4    7764698   0.48    4730421   15422682  fetching
+  G2    3   3   2.791  4    7265142   0.45    4656314   15270003  fetching
+  G2    4   1   0.289  4    3607098   0.21    3607098   10029626  fetching
+  G2    4   2   1.029  4    3523208   0.21    5061360   15577876  fetching
+  G2    4   3   1.367  4    4786736   0.28    5144357   15644262  fetching
+  G2    4   4   2.424  4    5751424   0.34    5037263   15701878  fetching
+  G2    4   5   0.291  4    3150968   0.22    3150968    9573496  fetching
+  G2    4   6   2.496  4    5712003   0.42    3824745   14336835  fetching
 
 what the kills cost, in bytes (measured: the kills of runs that had fetched something; one interval: the most that arrived in the last checkpoint interval before a kill; highest, s: the longest time whose data a kill cost)
 part kills measured  median cost      highest one interval above it above the promise highest, s interval s
-G1      20       20      5788134      9563000      5020847       13                 0       0.58       0.30
-G2      20       20      5835320      9604944      5344210       13                 0       0.58       0.30
+G1      20       20      6165610     11114886      5099431       12                 0       0.67       0.30
+G2      20       20      4912578     11156826      5144357       10                 0       0.70       0.30
 
 how far the downloads were when they were ended
 part before it began        fetching whole on record     in the copy        in place       completed
@@ -63,5 +63,5 @@ G1                 0              20               0               0            
 G2                 0              20               0               0               0               0
 
 40 of the 40 runs that followed a kill found that the database had not been closed, checked it, and found it in order
-40 kills in 76 s
+40 kills in 75 s
 kill loop: passed

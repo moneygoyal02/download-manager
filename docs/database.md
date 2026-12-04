@@ -304,7 +304,7 @@ base_name     TEXT    CHECK (base_name IS NULL OR octet_length(base_name) <= 255
 
 ### 3.3 What Phase 4D changes: one word
 
-As built in Phase 4D, step 8 (`roadmap.md`, D48), as the third migration, `crates/storage/migrations/0003_attention_proxy_setting.sql`.
+As built in Phase 4D, step 8 (`roadmap.md`, D48), as the third migration, `crates/storage/migrations/0003_attention_proxy_setting.sql`. The plan of the phase had said that the database does not change; the owner approved the migration on 2026-12-04, with the report of the phase.
 
 - **What changes:** `attention_kind` may hold one more word, `proxy_setting`: the download waits because the engine follows the system's proxy setting and that setting cannot be followed (`roadmap.md`, D42 and D47).
 - **Why that needs a migration:** the column lists the words it takes in a `CHECK`, so that the database cannot hold a word no build understands. SQLite cannot change the `CHECK` of a table that exists.
