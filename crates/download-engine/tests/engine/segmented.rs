@@ -714,6 +714,89 @@ async fn a_host_that_answers_further_connections_wrongly_is_left_with_the_one_th
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_connection_that_works_stays_until_the_others_have_shown_what_they_are() {
+    /// What every connection but the first gets in answer to a request for a range, after a wait.
+    #[derive(Clone, Copy, Debug)]
+    enum Late {
+        AnotherRange,
+        AnotherFile,
+    }
+    // The further connections are slow to answer, as connections are that have a long way to
+    // their server or go through a proxy. The first one has fetched its quarter of the file long
+    // before, and nothing of the rest is free. If it ended there, for want of work, the file
+    // would be left to three connections that have shown nothing: each of them would fail, and
+    // the last would be taken for the only connection of the download. The download would wait
+    // for the user with a third of the file, or start the file over, although the connection
+    // that works had worked all along.
+    for late in [Late::AnotherRange, Late::AnotherFile] {
+        let content = Content::new(640, 500_000);
+        let file = FileResource::new(content);
+        let mut another = FileResource::new(content.replaced_by(641));
+        another.last_modified = Some("Wed, 02 Dec 2026 08:30:00 GMT".to_owned());
+        let first_to_ask = std::sync::Mutex::new(std::collections::HashMap::<String, u64>::new());
+        let server = TestServer::start_with(
+            Options::new().limits(Limits::none().per_connection(1024 * KIB)),
+            move |request| {
+                let good = *first_to_ask
+                    .lock()
+                    .unwrap()
+                    .entry(request.path().to_owned())
+                    .or_insert(request.connection);
+                if request.connection == good {
+                    return file.respond(request);
+                }
+                let wrong = match (late, request.range()) {
+                    (Late::AnotherRange, Some((first, Some(last)))) => file.part(first + 1, last + 1, true),
+                    (Late::AnotherFile, _) => another.respond(request),
+                    (Late::AnotherRange, _) => Reply::empty(400),
+                };
+                wrong.delayed(Duration::from_millis(400))
+            },
+        );
+        let lab = several(4);
+        let url = server.url("/proven.bin");
+
+        let run = lab.fetch(&url).await;
+
+        // The file is the one the first connection was fetching, whole, and it was never begun
+        // again.
+        assert_file_is(&run.completed().path, content);
+        assert_eq!(run.report.generation, 0, "{late:?}");
+        assert!(
+            run.fresh_starts().is_empty(),
+            "{late:?}: {:?}",
+            run.fresh_starts()
+        );
+        assert_eq!(
+            run.report.one_connection,
+            Some(OneConnection::RangesNotTrusted),
+            "{late:?}"
+        );
+        // Every byte of it came over the connection that works: it took what the others were
+        // given when they were given up.
+        let good: u64 = server
+            .served()
+            .iter()
+            .filter(|served| served.connection == 0)
+            .map(|served| served.sent)
+            .sum();
+        assert_eq!(good, content.len(), "{late:?}");
+        // At least one of the others asked three times and was given up, and the download said
+        // so. The rest may have been overtaken: what a connection has asked for in vain is free
+        // while it waits to ask again, and the connection that works takes it.
+        let given_up = run
+            .notes()
+            .iter()
+            .filter(|note| {
+                note.starts_with("a connection was given up because its answers could not be used")
+            })
+            .count();
+        assert!((1..=3).contains(&given_up), "{late:?}: {:?}", run.notes());
+        assert_private(&run.report, &[&server]);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // What concerns the whole download
 // ---------------------------------------------------------------------------------------------

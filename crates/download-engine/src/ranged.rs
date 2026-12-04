@@ -219,6 +219,14 @@ pub(crate) struct Transfer {
     retries: AtomicU32,
     /// The workers that have not ended.
     live: AtomicUsize,
+    /// Those of them that have had no answer yet which passed the checks. While there are any,
+    /// a connection that has shown that it works stays although nothing is left for it: see
+    /// [`Worker::stays_for_the_others`].
+    unproven: AtomicUsize,
+    /// Moves on whenever a worker has its first answer that passed the checks, or ends, and
+    /// whenever work that somebody had is free again. A connection that waits for either looks
+    /// again when it does.
+    news: watch::Sender<u64>,
     /// Permits that rest on the lines of workers which have not opened their connection yet.
     spare: AtomicUsize,
     /// Held while one worker finds out whether it is one too many, so that of several that ask
@@ -353,6 +361,7 @@ impl Transfer {
     ) -> Self {
         let (wind_down, _) = watch::channel(false);
         let (answered, _) = watch::channel(false);
+        let (news, _) = watch::channel(0);
         Self {
             config: parts.config,
             clock: parts.clock,
@@ -375,6 +384,8 @@ impl Transfer {
             walk: tokio::sync::Mutex::new(()),
             retries: AtomicU32::new(0),
             live: AtomicUsize::new(0),
+            unproven: AtomicUsize::new(0),
+            news,
             spare: AtomicUsize::new(0),
             shedding: Mutex::new(()),
             target: AtomicUsize::new(parts.target.max(1)),
@@ -437,6 +448,11 @@ impl Transfer {
     /// How many workers have not ended.
     pub(crate) fn live(&self) -> usize {
         self.live.load(Ordering::Acquire)
+    }
+
+    /// Wakes the connections that wait to see what becomes of the others.
+    fn tells_the_waiting(&self) {
+        self.news.send_modify(|count| *count = count.wrapping_add(1));
     }
 
     pub(crate) fn target(&self) -> usize {
@@ -525,6 +541,7 @@ impl Transfer {
             let _ = map.release(segment, worker);
             map.coalesce();
         }
+        self.tells_the_waiting();
     }
 
     /// Goes on over one connection, in order: everything but what has arrived without a gap
@@ -601,6 +618,8 @@ impl Transfer {
         permit: Option<Permit>,
     ) -> Worker {
         self.live.fetch_add(1, Ordering::AcqRel);
+        // Until its first answer has passed the checks.
+        self.unproven.fetch_add(1, Ordering::AcqRel);
         let wire = if id == FIRST_WORKER {
             Wire::Own(Arc::clone(&self.net))
         } else {
@@ -889,8 +908,36 @@ impl Worker {
         // Nothing stays open that nobody uses, and no permit is kept that nobody needs.
         self.wire.line().close();
         self.uses_its_permit();
+        if !self.proven {
+            self.transfer.unproven.fetch_sub(1, Ordering::AcqRel);
+        }
         self.transfer.live.fetch_sub(1, Ordering::AcqRel);
+        // Whoever waited to see what became of this connection sees it now.
+        self.transfer.tells_the_waiting();
         (self.id, end)
+    }
+
+    /// An answer on this connection has passed the checks.
+    fn has_shown_that_it_works(&mut self) {
+        if !self.proven {
+            self.proven = true;
+            self.transfer.unproven.fetch_sub(1, Ordering::AcqRel);
+            self.transfer.tells_the_waiting();
+        }
+    }
+
+    /// Whether this connection stays although nothing is left for it to fetch.
+    ///
+    /// It does while it has shown that it works and another connection of the download has not.
+    /// What that one was given comes back if its answers cannot be used, and "the download goes
+    /// on with the connections that work" (docs/download-engine.md, section 7) only if one of
+    /// them is still there. A connection that worked and ended for want of work would leave the
+    /// rest of the file to connections nobody knows anything about, and the last of those would
+    /// be judged as the only connection of a download is: by giving the file up, or by starting
+    /// it over. So it waits, with its connection at rest, until the others have had an answer
+    /// that can be used or are gone, and takes what is free then.
+    fn stays_for_the_others(&self) -> bool {
+        self.proven && self.transfer.unproven.load(Ordering::Acquire) > 0
     }
 
     /// The permit that rested on this worker's line is spare no longer: a connection is about
@@ -1028,8 +1075,21 @@ impl Worker {
             .config
             .spans
             .span_length(self.meter.bytes_per_second(), self.meter.response_time());
-        let Some(span) = self.next_span(length)? else {
-            return Ok(false);
+        let span = loop {
+            // Subscribed to before the work is looked at: what changes between the look and the
+            // wait is not missed.
+            let mut news = self.transfer.news.subscribe();
+            if let Some(span) = self.next_span(length)? {
+                break span;
+            }
+            if !self.stays_for_the_others() {
+                return Ok(false);
+            }
+            tokio::select! {
+                biased;
+                () = self.stop.raised() => return Err(Halt::Stopped.into()),
+                _ = news.changed() => {}
+            }
         };
         let range = ByteRange::Span {
             first: span.first,
@@ -1181,7 +1241,7 @@ impl Worker {
                 )));
             }
             // The server keeps its word, and the address works.
-            self.proven = true;
+            self.has_shown_that_it_works();
             self.range_faults = 0;
             self.transfer.has_compared(overlap.first);
             if !accepted.surplus {
@@ -1238,11 +1298,14 @@ impl Worker {
 
     /// Gives up what this worker asked for and did not receive, and its segment with it.
     fn let_go(&mut self) {
-        if let Some(segment) = self.segment.take()
-            && let Ledger::Map(map) = &mut *self.transfer.ledger()
-        {
-            // A segment that became complete, or a map that began anew, knows the worker no more.
-            let _ = map.release(segment, self.id);
+        if let Some(segment) = self.segment.take() {
+            if let Ledger::Map(map) = &mut *self.transfer.ledger() {
+                // A segment that became complete, or a map that began anew, knows the worker no
+                // more.
+                let _ = map.release(segment, self.id);
+            }
+            // What it had not fetched is free for a connection that waits for work.
+            self.transfer.tells_the_waiting();
         }
     }
 
@@ -1646,7 +1709,7 @@ impl Worker {
             .answered
             .send_if_modified(|answered| !std::mem::replace(answered, true));
         if !self.proven {
-            self.proven = true;
+            self.has_shown_that_it_works();
             if self.id != FIRST_WORKER {
                 // The host has answered a range request on a further connection as it should.
                 transfer
