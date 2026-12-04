@@ -45,6 +45,9 @@ pub enum ErrorCode {
     AuthRequired,
     /// A proxy asks for credentials (`407`).
     ProxyAuthRequired,
+    /// The engine was told to follow the system's proxy setting and cannot: the setting names a
+    /// proxy script, or is in a form the engine does not read. Nothing was connected to.
+    ProxySetting,
     /// The server refused the request (`403`) before any data arrived.
     #[serde(rename = "http_403")]
     Http403,
@@ -114,6 +117,7 @@ impl ErrorCode {
         Self::TlsError,
         Self::AuthRequired,
         Self::ProxyAuthRequired,
+        Self::ProxySetting,
         Self::Http403,
         Self::Http404,
         Self::Http429,
@@ -156,6 +160,7 @@ impl ErrorCode {
             Self::TlsError => "tls_error",
             Self::AuthRequired => "auth_required",
             Self::ProxyAuthRequired => "proxy_auth_required",
+            Self::ProxySetting => "proxy_setting",
             Self::Http403 => "http_403",
             Self::Http404 => "http_404",
             Self::Http429 => "http_429",

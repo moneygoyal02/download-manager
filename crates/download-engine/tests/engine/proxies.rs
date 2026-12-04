@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use download_engine::{
-    AttentionKind, Credentials, DownloadState, ErrorCode, Finished, IntegrityLevel, Outcome, Proxy,
-    ProxySetting, Sha256Digest, TransferMode,
+    AttentionKind, Credentials, DownloadState, EnvironmentSetting, ErrorCode, Finished, IntegrityLevel,
+    Outcome, Proxy, ProxySetting, RequestOrigin, Sha256Digest, SystemProxy, TransferMode, WindowsSetting,
 };
 use test_support::{
     Answer, Content, FileResource, Leaf, Limits, Offered, Options, ProxyKind, ProxyOptions, Reply,
@@ -20,8 +20,8 @@ use test_support::{
 };
 
 use crate::common::{
-    KIB, LOOPBACK, Lab, SPAN, Watched, assert_file_is, assert_headers_are_the_documented_ones,
-    assert_private, assert_private_through, eventually, lab_with, proxy_knowing_the_sources,
+    KIB, LOOPBACK, Lab, Run, SPAN, Watched, assert_file_is, assert_headers_are_the_documented_ones,
+    assert_private, assert_private_through, eventually, lab_following, lab_with, proxy_knowing_the_sources,
 };
 
 /// The same, through the test proxy by its address and without a list of exceptions.
@@ -671,22 +671,425 @@ async fn without_a_proxy_nothing_goes_through_one_and_the_list_alone_changes_not
     assert_eq!(proxy.connections(), 0);
 }
 
-#[tokio::test]
-async fn an_engine_that_is_told_to_follow_the_system_connects_to_nothing_while_it_cannot_read_the_setting() {
-    let server = source(Content::new(770, 10_000), None, None);
-    let mut lab = Lab::new();
-    lab.config.proxy = ProxySetting::System;
+// ---------------------------------------------------------------------------------------------
+// An engine that follows the system's own setting (docs/roadmap.md, D42 and D47)
+// ---------------------------------------------------------------------------------------------
 
-    let run = lab.fetch(&server.url("/file.bin")).await;
+/// The flags of a connection of Windows that is set to nothing but "automatically detect
+/// settings": the state Windows is installed in.
+const DIRECT_AND_DETECT: u8 = 0x09;
 
-    // It does not take "cannot read" for "no proxy".
-    let failure = match &run.outcome {
-        Outcome::Failed(failure) => failure,
-        other => panic!("{other:?}"),
-    };
-    assert_eq!(failure.code, ErrorCode::Internal);
-    assert!(failure.detail.contains("the system's proxy setting"), "{failure}");
-    assert_eq!(server.connections(), 0);
-    assert!(run.report.connections.requested.is_empty());
+/// The settings of a Windows user who switched a proxy on at `server`.
+fn windows_with<'setting>(server: &'setting str, bypass: Option<&'setting str>) -> WindowsSetting<'setting> {
+    WindowsSetting {
+        enabled: Some(1),
+        server: Some(server),
+        bypass,
+        script: None,
+        connection_flags: Some(0x03),
+    }
+}
+
+/// Asserts that a download waits for the user because the system's setting cannot be followed,
+/// and that it reached out to nothing. Returns the reason it gave.
+#[track_caller]
+fn assert_waits_for_the_setting(run: &Run, lab: &Lab, watched: &Watched, servers: &[&TestServer]) -> String {
+    let (kind, failure) = run.attention();
+    assert_eq!(
+        (kind, failure.code),
+        (AttentionKind::ProxySetting, ErrorCode::ProxySetting),
+        "{failure}"
+    );
+    // What can be done about it is said with it.
+    assert!(
+        failure
+            .detail
+            .ends_with("Name a proxy for the engine, or tell it to connect directly"),
+        "{failure}"
+    );
+    assert_eq!(run.report.state, DownloadState::NeedsAttention);
+    assert!(
+        !run.states().contains(&DownloadState::Connecting),
+        "{:?}",
+        run.states()
+    );
+    // Nothing was asked for, nothing was looked up and no socket was opened: the download did
+    // not go to its source directly because it could not tell which proxy to use.
+    let record = &run.report.connections;
+    assert!(
+        record.requested.is_empty() && record.resolved.is_empty() && record.opened.is_empty(),
+        "{record:?}"
+    );
+    assert_eq!((run.report.requests, run.report.connections_opened), (0, 0));
+    assert_eq!(watched.asked(), Vec::<String>::new());
+    for server in servers {
+        assert_eq!(server.connections(), 0);
+    }
     assert_eq!(lab.files(), Vec::<String>::new());
+    assert!(run.report.proxy_notes.is_empty());
+    // An engine that keeps records has the download on record, waiting for exactly that, and
+    // holding nothing.
+    if let Some(on_record) = &run.record {
+        assert_eq!(on_record.state, DownloadState::NeedsAttention);
+        assert_eq!(on_record.attention, Some(AttentionKind::ProxySetting));
+        assert_eq!(
+            on_record.error.as_ref().map(|(code, _)| *code),
+            Some(ErrorCode::ProxySetting)
+        );
+        assert_eq!((on_record.bytes, on_record.partial_path.as_deref()), (0, None));
+    }
+    failure.detail.clone()
+}
+
+#[tokio::test]
+async fn a_system_that_is_only_set_to_detect_a_proxy_is_followed_directly_and_the_report_says_so() {
+    let content = Content::new(770, 300_000);
+    let server = source(content, None, None);
+    let (lab, watched, system) = lab_following(SystemProxy::from_windows(&WindowsSetting {
+        enabled: Some(0),
+        connection_flags: Some(DIRECT_AND_DETECT),
+        ..WindowsSetting::default()
+    }));
+
+    let run = lab
+        .fetch(&server.url_for_host("files.test", "/detected.bin"))
+        .await;
+
+    assert_file_is(&run.completed().path, content);
+    // Directly: the name of the source looked up here, the socket to the source, and nothing
+    // through anything.
+    assert!(run.report.connections.via.is_empty());
+    assert_eq!(watched.asked(), ["files.test"]);
+    assert_private(&run.report, &[&server]);
+    // And said: when the way was chosen, and in the report.
+    let [note] = run.report.proxy_notes.as_slice() else {
+        panic!("{:?}", run.report.proxy_notes);
+    };
+    assert!(note.contains("detect a proxy automatically"), "{note}");
+    assert!(note.contains("does not look for one"), "{note}");
+    assert_eq!(
+        run.notes().iter().filter(|said| *said == note).count(),
+        1,
+        "{:?}",
+        run.notes()
+    );
+    assert_eq!(system.times_read(), 1);
+
+    // A system that is set to nothing at all has nothing to say.
+    let server = source(content, None, None);
+    let (lab, _, _) = lab_following(SystemProxy::from_windows(&WindowsSetting::default()));
+    let run = lab.fetch(&server.url_for_host("files.test", "/plain.bin")).await;
+    assert_file_is(&run.completed().path, content);
+    assert_private(&run.report, &[&server]);
+    assert!(run.report.proxy_notes.is_empty());
+    assert!(
+        run.notes().iter().all(|said| !said.contains("proxy")),
+        "{:?}",
+        run.notes()
+    );
+}
+
+#[tokio::test]
+async fn a_proxy_the_system_names_is_used_and_the_hosts_of_its_list_are_reached_without_it() {
+    let content = Content::new(771, 200_000);
+    for what in ["windows", "environment"] {
+        let proxy = proxy_knowing_the_sources(ProxyOptions::http());
+        let setting = if what == "windows" {
+            // As Windows keeps it: `host:port` for every source, and a list with semicolons.
+            let place = proxy.address().to_string();
+            SystemProxy::from_windows(&windows_with(
+                &place,
+                Some("mirror.test;*.intranet.example;<local>"),
+            ))
+        } else {
+            // As the environment says it: an address for each kind, and a list with commas.
+            let address = proxy.url();
+            SystemProxy::from_environment(&EnvironmentSetting {
+                https_proxy: Some(&address),
+                http_proxy: Some(&address),
+                all_proxy: None,
+                no_proxy: Some("mirror.test,.intranet.example"),
+            })
+        };
+        let (lab, watched, system) = lab_following(setting);
+
+        // A source that is not on the list goes through the proxy, and nobody here is asked
+        // for its name.
+        let server = source(content, None, None);
+        let through = lab.fetch(&server.url_for_host("files.test", "/named.bin")).await;
+        assert_file_is(&through.completed().path, content);
+        assert_private_through(&[&through.report], &proxy, &[&server]);
+        assert_eq!(
+            through.report.connections.via,
+            [(format!("files.test:{}", server.port()), proxy.url())],
+            "{what}"
+        );
+        assert_eq!(watched.asked(), Vec::<String>::new(), "{what}");
+        assert!(through.report.proxy_notes.is_empty(), "{what}");
+
+        // A source that is on the list is reached as without a proxy.
+        let listed = source(content, None, None);
+        let before = proxy.connections();
+        let direct = lab
+            .fetch(&listed.url_for_host("mirror.test", "/listed.bin"))
+            .await;
+        assert_file_is(&direct.completed().path, content);
+        assert!(direct.report.connections.via.is_empty(), "{what}");
+        assert_private(&direct.report, &[&listed]);
+        assert_eq!(proxy.connections(), before, "{what}");
+        assert_eq!(watched.asked(), ["mirror.test"], "{what}");
+
+        // Each download asked for the setting once, when it started.
+        assert_eq!(system.times_read(), 2, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn what_is_meant_for_this_machine_goes_to_no_proxy_of_windows_unless_its_list_says_so() {
+    let content = Content::new(772, 100_000);
+
+    // Windows itself sends nothing for this machine to a proxy, and so does the engine that
+    // follows its setting: a source at a loopback address is reached directly.
+    let server = source(content, None, None);
+    let proxy = proxy_knowing_the_sources(ProxyOptions::http());
+    let place = proxy.address().to_string();
+    let (lab, _, _) = lab_following(SystemProxy::from_windows(&windows_with(&place, None)));
+    let run = lab.fetch(&server.url("/here.bin")).await;
+    assert_file_is(&run.completed().path, content);
+    assert!(run.report.connections.via.is_empty());
+    assert_private(&run.report, &[&server]);
+    assert_eq!(proxy.connections(), 0);
+
+    // `<-loopback>` in the list takes that exception away.
+    let server = source(content, None, None);
+    let proxy = proxy_knowing_the_sources(ProxyOptions::http());
+    let place = proxy.address().to_string();
+    let (lab, _, _) = lab_following(SystemProxy::from_windows(&windows_with(
+        &place,
+        Some("<-loopback>"),
+    )));
+    let run = lab.fetch(&server.url("/through.bin")).await;
+    assert_file_is(&run.completed().path, content);
+    assert_private_through(&[&run.report], &proxy, &[&server]);
+    assert!(proxy.connections() > 0);
+
+    // The environment makes no such exception: a proxy it names is used for every source that
+    // `NO_PROXY` does not name.
+    let server = source(content, None, None);
+    let proxy = proxy_knowing_the_sources(ProxyOptions::http());
+    let address = proxy.url();
+    let (lab, _, _) = lab_following(SystemProxy::from_environment(&EnvironmentSetting {
+        http_proxy: Some(&address),
+        ..EnvironmentSetting::default()
+    }));
+    let run = lab.fetch(&server.url("/through-too.bin")).await;
+    assert_file_is(&run.completed().path, content);
+    assert_private_through(&[&run.report], &proxy, &[&server]);
+    assert!(proxy.connections() > 0);
+}
+
+#[tokio::test]
+async fn an_entry_of_the_systems_list_that_is_not_understood_is_left_out_and_the_report_says_which() {
+    let content = Content::new(773, 100_000);
+    let server = source(content, None, None);
+    let proxy = proxy_knowing_the_sources(ProxyOptions::http());
+    let place = proxy.address().to_string();
+    let (lab, watched, _) = lab_following(SystemProxy::from_windows(&windows_with(
+        &place,
+        Some("mirror.test;http://files.test/;files.test:8080"),
+    )));
+
+    let run = lab
+        .fetch(&server.url_for_host("files.test", "/left-out.bin"))
+        .await;
+
+    // The host an entry may have been meant for goes through the proxy: the engine does not
+    // guess that it was to be reached without one.
+    assert_file_is(&run.completed().path, content);
+    assert_private_through(&[&run.report], &proxy, &[&server]);
+    assert_eq!(watched.asked(), Vec::<String>::new());
+    let notes = &run.report.proxy_notes;
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    for note in notes {
+        assert!(
+            note.contains("It was left out: a host it was meant for goes through the proxy"),
+            "{note}"
+        );
+        assert_eq!(run.notes().iter().filter(|said| *said == note).count(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_system_that_is_set_to_a_proxy_script_makes_the_download_wait_and_nothing_is_connected_to() {
+    let server = source(Content::new(774, 10_000), None, None);
+    let proxy = proxy_knowing_the_sources(ProxyOptions::http());
+    let place = proxy.address().to_string();
+    // A script is named. That a proxy is named beside it changes nothing: Windows would ask
+    // the script first, and the engine cannot tell what it would answer.
+    let (lab, watched, system) = lab_following(SystemProxy::from_windows(&WindowsSetting {
+        script: Some("http://wpad.test/proxy.pac"),
+        connection_flags: Some(0x0F),
+        ..windows_with(&place, None)
+    }));
+
+    let run = lab.fetch(&server.url_for_host("files.test", "/waits.bin")).await;
+
+    let why = assert_waits_for_the_setting(&run, &lab, &watched, &[&server]);
+    assert!(why.contains("proxy script"), "{why}");
+    // The script was not fetched and its address is not repeated; the proxy heard nothing.
+    assert!(!why.contains("wpad"), "{why}");
+    assert_eq!(proxy.connections(), 0);
+    assert_eq!(system.times_read(), 1);
+}
+
+#[tokio::test]
+async fn a_setting_that_cannot_be_read_or_is_not_understood_makes_the_download_wait_too() {
+    let refused = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+    let cases = [
+        ("could not be read", SystemProxy::unreadable(&refused)),
+        ("is not read on this system", SystemProxy::not_read_here()),
+        // By `socks=` Windows means a proxy it speaks SOCKS4 to, which the engine does not.
+        (
+            "SOCKS4",
+            SystemProxy::from_windows(&windows_with("socks=127.0.0.1:1080", None)),
+        ),
+        (
+            "is not understood",
+            SystemProxy::from_windows(&windows_with("ftp://proxy.test:21", None)),
+        ),
+        (
+            "HTTPS_PROXY is not understood",
+            SystemProxy::from_environment(&EnvironmentSetting {
+                https_proxy: Some("socks4://127.0.0.1:1080"),
+                ..EnvironmentSetting::default()
+            }),
+        ),
+    ];
+    for (words, setting) in cases {
+        let server = source(Content::new(775, 10_000), None, None);
+        let (lab, watched, _) = lab_following(setting);
+
+        let run = lab.fetch(&server.url_for_host("files.test", "/waits.bin")).await;
+
+        // "Cannot tell" is never taken for "no proxy".
+        let why = assert_waits_for_the_setting(&run, &lab, &watched, &[&server]);
+        assert!(why.contains(words), "{words}: {why}");
+    }
+}
+
+#[tokio::test]
+async fn the_systems_setting_is_read_when_a_download_starts_and_at_no_other_time() {
+    let content = Content::new(776, 200_000);
+    let proxy = proxy_knowing_the_sources(ProxyOptions::socks5());
+    let (mut lab, watched, system) = lab_following(SystemProxy::direct());
+
+    // The system names no proxy: directly.
+    let first_source = source(content, None, None);
+    let first = lab
+        .fetch(&first_source.url_for_host("files.test", "/first.bin"))
+        .await;
+    assert_file_is(&first.completed().path, content);
+    assert_private(&first.report, &[&first_source]);
+    assert_eq!((system.times_read(), proxy.connections()), (1, 0));
+    let looked_up = watched.asked().len();
+    assert!(looked_up > 0);
+
+    // "The user named a proxy in the settings of the system." The next download follows it.
+    let rules = download_engine::ProxyRules::through(
+        Proxy::parse(&proxy.url()).unwrap(),
+        download_engine::BypassList::none(),
+    );
+    system.set(SystemProxy::Follow {
+        rules: Box::new(rules),
+        notes: Vec::new(),
+    });
+    let server = source(content, None, None);
+    let second = lab.fetch(&server.url_for_host("files.test", "/second.bin")).await;
+    assert_file_is(&second.completed().path, content);
+    assert_private_through(&[&second.report], &proxy, &[&server]);
+    assert_eq!(system.times_read(), 2);
+    assert_eq!(watched.asked().len(), looked_up);
+
+    // An engine that is told which proxy to use, or to use none, does not ask the system.
+    let through_the_proxy = proxy.connections();
+    let told = [
+        ("/told-none.bin", ProxySetting::Direct),
+        (
+            "/told-one.bin",
+            ProxySetting::Named {
+                proxy: Proxy::parse(&proxy.url()).unwrap(),
+                bypass: download_engine::BypassList::none(),
+            },
+        ),
+    ];
+    for (path, setting) in told {
+        lab.config.proxy = setting;
+        let run = lab.fetch(&server.url_for_host("files.test", path)).await;
+        assert_file_is(&run.completed().path, content);
+        assert!(run.report.proxy_notes.is_empty());
+    }
+    assert_eq!(system.times_read(), 2);
+    assert!(proxy.connections() > through_the_proxy);
+}
+
+#[tokio::test]
+async fn a_preflight_follows_the_systems_setting_as_a_download_does() {
+    let content = Content::new(777, 50_000);
+
+    // Set to detect: asked directly, and the answer says that no proxy was looked for.
+    let server = source(content, None, None);
+    let (lab, _, system) = lab_following(SystemProxy::from_windows(&WindowsSetting {
+        enabled: Some(0),
+        connection_flags: Some(DIRECT_AND_DETECT),
+        ..WindowsSetting::default()
+    }));
+    let inspection = lab
+        .engine()
+        .inspect(
+            &server.url_for_host("files.test", "/asked.bin"),
+            RequestOrigin::Typed,
+        )
+        .await
+        .unwrap();
+    assert_eq!(inspection.total, Some(content.len()));
+    assert!(inspection.connections.via.is_empty());
+    assert_eq!(inspection.proxy_notes.len(), 1, "{:?}", inspection.proxy_notes);
+    assert_eq!(system.times_read(), 1);
+
+    // A proxy is named: asked through it.
+    let server = source(content, None, None);
+    let proxy = proxy_knowing_the_sources(ProxyOptions::http());
+    let place = proxy.address().to_string();
+    let (lab, watched, _) = lab_following(SystemProxy::from_windows(&windows_with(&place, None)));
+    let inspection = lab
+        .engine()
+        .inspect(
+            &server.url_for_host("files.test", "/asked.bin"),
+            RequestOrigin::Typed,
+        )
+        .await
+        .unwrap();
+    assert_eq!(inspection.total, Some(content.len()));
+    assert_eq!(inspection.connections.connected, [proxy.address()]);
+    assert_eq!(watched.asked(), Vec::<String>::new());
+    assert!(inspection.proxy_notes.is_empty());
+
+    // A script is named: nothing is asked, and the preflight says why.
+    let server = source(content, None, None);
+    let (lab, watched, _) = lab_following(SystemProxy::from_windows(&WindowsSetting {
+        script: Some("http://wpad.test/proxy.pac"),
+        ..WindowsSetting::default()
+    }));
+    let failure = lab
+        .engine()
+        .inspect(
+            &server.url_for_host("files.test", "/asked.bin"),
+            RequestOrigin::Typed,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failure.code, ErrorCode::ProxySetting);
+    assert!(failure.detail.contains("proxy script"), "{failure}");
+    assert_eq!(server.connections(), 0);
+    assert_eq!(watched.asked(), Vec::<String>::new());
 }

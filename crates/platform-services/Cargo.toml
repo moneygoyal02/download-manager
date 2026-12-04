@@ -12,15 +12,17 @@ directories = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
-# Five calls to Windows that have no safe form in Rust's standard library (docs/roadmap.md, D26):
-# what a volume can do, marking a file sparse, free space, the processor time of this process and
-# the memory of the system. They are made in src/windows.rs and nowhere else. A sixth call, or a
-# feature beyond these, needs a new decision of the owner.
+# Six calls to Windows that have no safe form in Rust's standard library (docs/roadmap.md, D26
+# and D41): what a volume can do, marking a file sparse, free space, the processor time of this
+# process, the memory of the system, and one value of the user's settings in the registry, where
+# the system's proxy setting is kept. They are made in src/windows.rs and nowhere else. A seventh
+# call, or a feature beyond these, needs a new decision of the owner.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
+    "Win32_System_Registry",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
 ] }

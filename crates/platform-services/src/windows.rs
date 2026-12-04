@@ -1,9 +1,9 @@
-//! The five calls to Windows that have no safe form in Rust's standard library
-//! (docs/roadmap.md, decision D26).
+//! The six calls to Windows that have no safe form in Rust's standard library
+//! (docs/roadmap.md, decisions D26 and D41).
 //!
 //! This is the only file of the project that contains `unsafe` code. The compiler refuses it in
 //! every other crate, and in every other file of this one; `cargo xtask check-architecture` checks
-//! that this file is the only one that allows it, and that the calls made here are these five:
+//! that this file is the only one that allows it, and that the calls made here are these six:
 //!
 //! | Call | For |
 //! |---|---|
@@ -12,13 +12,15 @@
 //! | `GetDiskFreeSpaceExW` | The free space of a volume, before a file is given its length |
 //! | `GetProcessTimes` | The processor time this process has used |
 //! | `GlobalMemoryStatusEx` | How much memory the system has, and how much of it is free |
+//! | `RegGetValueW` | One value of the user's settings in the registry: the system's proxy setting is kept there (D41) |
 //!
 //! Each is behind a function that is safe to call, with the reason written at the call. None of
-//! them opens a connection, reads the content of a file or starts a program. A sixth call, or
-//! `unsafe` code in a second file, needs a new decision of the owner.
+//! them opens a connection, reads the content of a file or starts a program, and none writes a
+//! setting of the system. A seventh call, or `unsafe` code in a second file, needs a new decision
+//! of the owner.
 //!
 //! The form of the `unsafe` blocks is fixed, so that a program can check it: each block is one of
-//! the five calls and nothing else, each call is made in one place, and its arguments are names,
+//! the six calls and nothing else, each call is made in one place, and its arguments are names,
 //! borrows and numbers that were prepared in safe code before it. Nothing is computed, called or
 //! dereferenced inside a block.
 #![allow(unsafe_code)]
@@ -33,6 +35,7 @@ use std::time::Duration;
 use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
 use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumeInformationByHandleW};
 use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_ANY, RegGetValueW};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::GetProcessTimes;
 
@@ -48,6 +51,17 @@ const NAME_LENGTH: usize = 261;
 /// The pseudo handle that stands for the calling process wherever a process handle is asked for.
 /// It is what `GetCurrentProcess` returns, a constant that needs no call and is never closed.
 const THIS_PROCESS: HANDLE = std::ptr::without_provenance_mut(usize::MAX);
+
+/// What `RegGetValueW` answers that is told apart here (`winerror.h`): the value was read; the
+/// key or the value is not there; the value is larger than the room it was given.
+const ERROR_SUCCESS: u32 = 0;
+const ERROR_FILE_NOT_FOUND: u32 = 2;
+const ERROR_MORE_DATA: u32 = 234;
+
+/// The room a value is given at first, and the largest value that is read at all. The values
+/// that are asked for are a number, three short texts and a few dozen bytes.
+const FIRST_ROOM: usize = 512;
+const LARGEST_VALUE: usize = 64 * 1024;
 
 /// The flags of the volume that holds `file`, and the name of its filesystem, for example `NTFS`.
 pub(crate) fn volume_information(file: &File) -> io::Result<(u32, String)> {
@@ -111,16 +125,22 @@ pub(crate) fn set_sparse(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-/// The bytes that the user of this process may still write to the volume that holds `folder`.
-pub(crate) fn free_bytes(folder: &Path) -> io::Result<u64> {
-    let mut wide: Vec<u16> = folder.as_os_str().encode_wide().collect();
+/// A text as Windows takes it: in 16-bit units, with a zero at its end.
+fn wide(text: &std::ffi::OsStr) -> io::Result<Vec<u16>> {
+    let mut wide: Vec<u16> = text.encode_wide().collect();
     if wide.contains(&0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "the path contains a zero character",
+            "the text contains a zero character",
         ));
     }
     wide.push(0);
+    Ok(wide)
+}
+
+/// The bytes that the user of this process may still write to the volume that holds `folder`.
+pub(crate) fn free_bytes(folder: &Path) -> io::Result<u64> {
+    let wide = wide(folder.as_os_str())?;
     let mut available = 0_u64;
     let path = wide.as_ptr();
     let no_number: *mut u64 = std::ptr::null_mut();
@@ -163,6 +183,67 @@ pub(crate) fn process_times() -> io::Result<(Duration, Duration)> {
 fn span_of(time: FILETIME) -> Duration {
     let units = u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
     Duration::from_nanos(units.saturating_mul(100))
+}
+
+/// One value of the settings of the user who runs this process, in the registry: its kind, as
+/// Windows numbers them, and its bytes. `None` if the key or the value is not there.
+///
+/// The value is read. Nothing is written or created, no key is left open, and nothing but the
+/// registry of this machine is asked.
+pub(crate) fn user_registry_value(key: &str, name: &str) -> io::Result<Option<(u32, Vec<u8>)>> {
+    user_registry_value_in(key, name, FIRST_ROOM)
+}
+
+/// The same, with `room` bytes for the value at the first try.
+fn user_registry_value_in(key: &str, name: &str, room: usize) -> io::Result<Option<(u32, Vec<u8>)>> {
+    let key = wide(key.as_ref())?;
+    let name = wide(name.as_ref())?;
+    let mut bytes = vec![0_u8; room];
+    loop {
+        let mut kind = 0_u32;
+        let mut length = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        let key_text = key.as_ptr();
+        let name_text = name.as_ptr();
+        let data: *mut core::ffi::c_void = bytes.as_mut_ptr().cast();
+        // SAFETY: the key of the current user is a constant that is always open and never closed.
+        // The two names are strings of 16-bit units that end in a zero and live across the call.
+        // The kind and the length point to locals; the length holds the true size of the buffer
+        // the data pointer leads to, which lives across the call, so that no more is written
+        // than it has room for. The function reads the registry and changes nothing.
+        let outcome = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                key_text,
+                name_text,
+                RRF_RT_ANY,
+                &raw mut kind,
+                data,
+                &raw mut length,
+            )
+        };
+        let length = length as usize;
+        match outcome {
+            ERROR_SUCCESS => {
+                bytes.truncate(length.min(bytes.len()));
+                return Ok(Some((kind, bytes)));
+            }
+            ERROR_FILE_NOT_FOUND => return Ok(None),
+            // The function has said how much room the value needs. It is asked once more with
+            // that much, in the same place.
+            ERROR_MORE_DATA if length > bytes.len() && length <= LARGEST_VALUE => bytes.resize(length, 0),
+            ERROR_MORE_DATA => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "a value of the registry is larger than any that is read here",
+                ));
+            }
+            other => {
+                return Err(io::Error::from_raw_os_error(
+                    i32::try_from(other).unwrap_or(i32::MAX),
+                ));
+            }
+        }
+    }
 }
 
 /// The size of the structure `GlobalMemoryStatusEx` fills, which it wants to be told.
@@ -215,5 +296,63 @@ mod tests {
         assert_eq!(FSCTL_SET_SPARSE, (9 << 16) | (49 << 2));
         assert_eq!(FILE_SUPPORTS_SPARSE_FILES, 64);
         assert_eq!(THIS_PROCESS.addr(), usize::MAX);
+        // What `RegGetValueW` answers, as the declarations of Windows number it.
+        use windows_sys::Win32::Foundation as foundation;
+        assert_eq!(
+            (ERROR_SUCCESS, ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA),
+            (
+                foundation::ERROR_SUCCESS,
+                foundation::ERROR_FILE_NOT_FOUND,
+                foundation::ERROR_MORE_DATA
+            )
+        );
+    }
+
+    /// The text of a value that is text: 16-bit units up to the zero at its end.
+    fn text_of(bytes: &[u8]) -> String {
+        let units: Vec<u16> = bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| u16::from_le_bytes(*pair))
+            .take_while(|unit| *unit != 0)
+            .collect();
+        String::from_utf16_lossy(&units)
+    }
+
+    #[test]
+    fn a_value_of_the_users_settings_is_read_and_one_that_is_not_there_is_no_error() {
+        // Every user of Windows has this value: where the user's temporary files go. It is kept
+        // with the name of another variable in it, and comes with that name filled in.
+        let (kind, bytes) = user_registry_value("Environment", "TEMP")
+            .unwrap()
+            .expect("the user has a folder for temporary files");
+        assert_eq!(kind, windows_sys::Win32::System::Registry::REG_SZ);
+        let folder = text_of(&bytes);
+        assert!(!folder.is_empty() && !folder.contains('%'), "{folder}");
+
+        // The same value with room for two bytes at first: the function is asked again with the
+        // room the value needs, and what comes back is the same.
+        let (again_kind, again) = user_registry_value_in("Environment", "TEMP", 2).unwrap().unwrap();
+        assert_eq!((again_kind, text_of(&again)), (kind, folder));
+
+        // A value that is not there, and a key that is not there: neither is a failure.
+        assert_eq!(
+            user_registry_value(
+                "Environment",
+                "no value of this name, the tests of dlm ask for it"
+            )
+            .unwrap(),
+            None
+        );
+        assert_eq!(
+            user_registry_value("Software\\no key of this name\\the tests of dlm", "Anything").unwrap(),
+            None
+        );
+        // A name that cannot be a name is refused before Windows is asked.
+        assert_eq!(
+            user_registry_value("Environment", "TE\0MP").unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
     }
 }

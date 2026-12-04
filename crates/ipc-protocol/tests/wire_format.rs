@@ -89,6 +89,7 @@ fn error_codes_are_stable_strings() {
         (ErrorCode::TlsError, "tls_error"),
         (ErrorCode::AuthRequired, "auth_required"),
         (ErrorCode::ProxyAuthRequired, "proxy_auth_required"),
+        (ErrorCode::ProxySetting, "proxy_setting"),
         (ErrorCode::Http403, "http_403"),
         (ErrorCode::Http404, "http_404"),
         (ErrorCode::Http429, "http_429"),
@@ -166,7 +167,8 @@ fn download_vocabulary_matches_the_names_in_the_design_documents() {
             "file_exists",
             "disk_full",
             "source_changed",
-            "private_target"
+            "private_target",
+            "proxy_setting"
         ]
     );
     assert_eq!(

@@ -15,7 +15,7 @@ use network_manager::{
 };
 
 use crate::config::{EngineConfig, Environment};
-use crate::coordinator::new_session;
+use crate::coordinator::{Halt, new_session};
 use crate::naming::{NameSources, choose_file_name, hides_an_executable};
 use crate::types::Failure;
 
@@ -45,14 +45,18 @@ pub struct Inspection {
     pub requests: u32,
     /// Every destination the preflight reached out to.
     pub connections: ConnectionRecord,
+    /// What there is to say about how the way of the requests was arrived at, for an engine that
+    /// follows the system's setting for proxies (see `Report::proxy_notes`).
+    pub proxy_notes: Vec<String>,
 }
 
 /// Asks the server at `url` about its file.
 ///
 /// # Errors
 ///
-/// `url_invalid` for an address the engine does not accept; otherwise the failure of the request,
-/// or what the server's status means.
+/// `url_invalid` for an address the engine does not accept; `proxy_setting` if the engine follows
+/// the system's setting for proxies and that setting cannot be followed; otherwise the failure of
+/// the request, or what the server's status means.
 pub(crate) async fn inspect(
     config: &EngineConfig,
     environment: &Environment,
@@ -62,7 +66,18 @@ pub(crate) async fn inspect(
 ) -> Result<Inspection, Failure> {
     let parsed = parse_url(url).map_err(|error| Failure::new(ErrorCode::UrlInvalid, error.to_string()))?;
     // A preflight opens a connection like any download, and needs a permit for it like any.
-    let session = new_session(config, environment, origin, connections.register(1)).await?;
+    let (session, proxy_notes) = match new_session(config, environment, origin, connections.register(1)).await
+    {
+        Ok(made) => made,
+        // A preflight waits for nobody: what a download would wait for is its failure.
+        Err(Halt::Failed(failure) | Halt::Attention(_, failure)) => return Err(failure),
+        Err(Halt::Completed(_) | Halt::Skipped { .. } | Halt::Stopped) => {
+            return Err(Failure::new(
+                ErrorCode::Internal,
+                "making the session of a preflight ended like a download",
+            ));
+        }
+    };
 
     let asked_first = fetch(
         &session,
@@ -121,6 +136,7 @@ pub(crate) async fn inspect(
         asked_with_get: answer.asked_with_get,
         requests: session.requests(),
         connections: session.connections(),
+        proxy_notes,
     })
 }
 

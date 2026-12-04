@@ -24,7 +24,7 @@ use network_manager::headers::{ContentCoding, ContentRange, EntityTag, LastModif
 use network_manager::{
     Accepted, AddressPolicy, Body, ByteRange, CheckedUrl, Credentials, DownloadSlot, Expectation, Fetched,
     Framing, NetworkError, RangeTrust, Request, RequestOrigin, ResponseHead, Session, SessionConfig,
-    Violation, check_partial, fetch, parse_url, status_error,
+    SystemProxy, Violation, check_partial, fetch, parse_url, status_error,
 };
 use platform_services::{OriginMark, SparseFiles, mark_as_downloaded};
 use resource_manager::{Controller, Epoch, Reason, Sampler};
@@ -152,25 +152,42 @@ pub(crate) async fn blocking<T: Send + 'static>(
 ///
 /// Which way its requests go is read from the engine's setting here, at this moment: a download
 /// that starts, or is taken up again, goes the way the setting says then
-/// (docs/phase-4d-plan.md, section 4.4).
+/// (docs/phase-4d-plan.md, section 4.4). An engine that follows the system reads the system's
+/// setting here, and at no other time.
+///
+/// With the session comes what the report should say about how that way was arrived at
+/// ([`Report::proxy_notes`]).
 ///
 /// # Errors
 ///
-/// If the TLS set-up cannot be built, or the setting for proxies cannot be followed.
+/// A wait for the user, if the engine follows the system and the system's setting cannot be
+/// followed: nothing is connected to then, by a proxy or without one (docs/roadmap.md, D42). A
+/// failure, if the TLS set-up cannot be built.
 pub(crate) async fn new_session(
     config: &EngineConfig,
     environment: &Environment,
     origin: RequestOrigin,
     slot: DownloadSlot,
-) -> Result<Session, Failure> {
-    // The system's setting is read in a later step of the phase (docs/phase-4d-plan.md, section
-    // 5, step 8). Until then an engine that is told to follow the system says that it cannot,
-    // and connects to nothing: it does not take "cannot read" for "no proxy".
-    let Some(proxy) = config.proxy.rules() else {
-        return Err(Failure::new(
-            ErrorCode::Internal,
-            "the engine was told to follow the system's proxy setting, which this build cannot read yet",
-        ));
+) -> Result<(Session, Vec<String>), Halt> {
+    let (proxy, proxy_notes) = match config.proxy.rules() {
+        // The engine was told which proxy to use, or to use none.
+        Some(rules) => (rules, Vec::new()),
+        None => {
+            let read = Arc::clone(&environment.system_proxy);
+            // Asking the system may block.
+            match blocking(move || read()).await? {
+                SystemProxy::Follow { rules, notes } => {
+                    tracing::debug!(direct = rules.is_direct(), "the system's proxy setting was read");
+                    (*rules, notes)
+                }
+                SystemProxy::CannotFollow { why } => {
+                    return Err(Halt::Attention(
+                        AttentionKind::ProxySetting,
+                        Failure::new(ErrorCode::ProxySetting, why),
+                    ));
+                }
+            }
+        }
     };
     let mut policy = AddressPolicy::new(origin);
     policy.allow_link_local = config.allow_link_local;
@@ -191,7 +208,10 @@ pub(crate) async fn new_session(
         session.test_roots = environment.hooks.roots.clone();
     }
     // Building the session reads the system's list of certificate authorities, which blocks.
-    Ok(blocking(move || Session::new(session)).await??)
+    let session = blocking(move || Session::new(session))
+        .await?
+        .map_err(Failure::from)?;
+    Ok((session, proxy_notes))
 }
 
 /// Told to stop, or left alone by everyone who could tell.
@@ -248,6 +268,8 @@ pub(crate) struct Net {
     pub(crate) referrer: Option<CheckedUrl>,
     /// The destination folder, absolute.
     destination: PathBuf,
+    /// What the report says about how the way of the requests was arrived at.
+    proxy_notes: Vec<String>,
 }
 
 /// What the current generation knows about the file on the server.
@@ -1099,13 +1121,17 @@ impl Coordinator {
             tracing::info!(download = %id, "download recorded");
         }
 
-        let session = new_session(
+        let (session, proxy_notes) = new_session(
             &self.config,
             &self.environment,
             self.request.origin,
             self.slot.clone(),
         )
         .await?;
+        // Said when the way is chosen, and again in the report.
+        for note in &proxy_notes {
+            self.board.note(note.clone());
+        }
         if let Some(limit) = self.request.max_connections {
             // Fewer connections than the mode allows, for this download.
             self.slot.set_limit(Some(limit.max(1)));
@@ -1116,6 +1142,7 @@ impl Coordinator {
             original: Request::get(parsed.url).with_credentials(credentials),
             referrer,
             destination,
+            proxy_notes,
         })
     }
 
@@ -2703,6 +2730,7 @@ impl Coordinator {
                 one_connection: self.one_connection,
                 trust: net.map(|net| net.session.trust().clone()),
                 pool,
+                proxy_notes: net.map(|net| net.proxy_notes.clone()).unwrap_or_default(),
             },
         }
     }

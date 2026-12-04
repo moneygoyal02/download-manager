@@ -282,6 +282,13 @@ pub struct Report {
     pub trust: Option<TrustSummary>,
     /// How much of the buffer pool was used.
     pub pool: Option<PoolStatistics>,
+    /// What there is to say about how the way of the requests was arrived at, for an engine that
+    /// follows the system's setting for proxies: that the system is set to detect a proxy and
+    /// the engine did not look for one, or that an entry of the system's list of hosts that need
+    /// no proxy was not understood and was left out. Empty for an engine that was told which
+    /// proxy to use, or to use none. Which way each connection went is in
+    /// [`Report::connections`].
+    pub proxy_notes: Vec<String>,
 }
 
 impl Report {
@@ -306,6 +313,7 @@ impl Report {
             one_connection: None,
             trust: None,
             pool: None,
+            proxy_notes: Vec::new(),
         }
     }
 }

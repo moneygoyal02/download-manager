@@ -4,7 +4,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use network_manager::{Ceilings, ProxySetting, Resolver, SystemResolver};
+use network_manager::{
+    Ceilings, EnvironmentSetting, ProxySetting, Resolver, SystemProxy, SystemResolver, WindowsSetting,
+};
+use platform_services::proxy::SystemProxyValues;
 use resource_manager::{Mode, Tuning};
 use segment_manager::{SMALLEST_SEGMENT, SpanLimits};
 
@@ -76,6 +79,9 @@ pub struct EngineConfig {
     /// (docs/phase-4d-plan.md, section 4.1). The setting is the engine's and not a download's:
     /// it is read when a download starts and when one is taken up again, and no record of a
     /// download names a proxy.
+    ///
+    /// An engine that is told nothing follows the system's own setting, where the engine can
+    /// read it ([`Environment::system_proxy`]), and uses no proxy where it cannot.
     pub proxy: ProxySetting,
 }
 
@@ -120,12 +126,20 @@ impl EngineConfig {
             max_attempts: Some(30),
             max_restarts: 3,
             allow_link_local: false,
-            // No proxy, until the system's setting can be read (docs/phase-4d-plan.md, section 5,
-            // step 8): from then on the engine follows the system unless it is told otherwise.
-            proxy: ProxySetting::Direct,
+            // The system's setting, where it is read (docs/phase-4d-plan.md, section 2.6). On a
+            // system whose setting is not read, an engine told to follow it would let every
+            // download wait for the user: there it uses no proxy until it is told of one.
+            proxy: if platform_services::proxy::system_setting_is_read() {
+                ProxySetting::System
+            } else {
+                ProxySetting::Direct
+            },
         }
     }
 }
+
+/// Says what the system's own setting for proxies comes to, at the moment it is asked.
+pub type SystemProxyReader = Arc<dyn Fn() -> SystemProxy + Send + Sync>;
 
 /// What the engine is given from the world around it.
 #[derive(Clone)]
@@ -133,6 +147,10 @@ pub struct Environment {
     /// Turns host names into addresses.
     pub resolver: Arc<dyn Resolver>,
     pub clock: Arc<dyn Clock>,
+    /// The system's setting for proxies. An engine that follows the system asks whenever a
+    /// download starts or is taken up again, and at no other time: a setting that changes is
+    /// followed by the next download, and by one that is at work when it is next taken up.
+    pub system_proxy: SystemProxyReader,
     /// Folders that a cloud client synchronises. A download into one keeps its partial file out.
     pub cloud_roots: Vec<PathBuf>,
     /// The application's folder for partial files that may not sit next to their destination.
@@ -143,17 +161,41 @@ pub struct Environment {
 }
 
 impl Environment {
-    /// The real surroundings: the system's resolver and clock, and the synchronised folders the
-    /// current process can see.
+    /// The real surroundings: the system's resolver, clock and proxy setting, and the
+    /// synchronised folders the current process can see.
     pub fn system(partials_folder: Option<PathBuf>) -> Self {
         Self {
             resolver: Arc::new(SystemResolver),
             clock: Arc::new(SystemClock::new()),
+            system_proxy: Arc::new(proxy_setting_of_this_system),
             cloud_roots: platform_services::cloud::cloud_sync_roots(),
             partials_folder,
             #[cfg(feature = "testing")]
             hooks: testing::Hooks::default(),
         }
+    }
+}
+
+/// What the proxy setting of the system this program runs on comes to, read now. The values
+/// are read by `platform-services`, as the system keeps them; what they mean is decided by the
+/// rules of `network-manager`, which are the same on every system.
+fn proxy_setting_of_this_system() -> SystemProxy {
+    match platform_services::proxy::system_proxy_values() {
+        Ok(SystemProxyValues::Windows(values)) => SystemProxy::from_windows(&WindowsSetting {
+            enabled: values.enabled,
+            server: values.server.as_deref(),
+            bypass: values.bypass.as_deref(),
+            script: values.script.as_deref(),
+            connection_flags: values.connection_flags,
+        }),
+        Ok(SystemProxyValues::Environment(values)) => SystemProxy::from_environment(&EnvironmentSetting {
+            https_proxy: values.https_proxy.as_deref(),
+            http_proxy: values.http_proxy.as_deref(),
+            all_proxy: values.all_proxy.as_deref(),
+            no_proxy: values.no_proxy.as_deref(),
+        }),
+        Ok(SystemProxyValues::NotRead) => SystemProxy::not_read_here(),
+        Err(problem) => SystemProxy::unreadable(&problem),
     }
 }
 
@@ -469,6 +511,30 @@ mod tests {
         assert_eq!(config.progress_interval, Duration::from_millis(250));
         assert_eq!(config.spans, SpanLimits::default());
         assert!(!config.allow_link_local);
+    }
+
+    #[test]
+    fn an_engine_that_is_told_nothing_follows_the_system_exactly_where_its_setting_is_read() {
+        let read_here = platform_services::proxy::system_setting_is_read();
+        for mode in Mode::ALL {
+            let follows = EngineConfig::for_mode(mode).proxy == ProxySetting::System;
+            assert_eq!(follows, read_here, "{mode}");
+            // Where the setting is not read, the engine uses no proxy until it is told of one.
+            if !read_here {
+                assert_eq!(EngineConfig::for_mode(mode).proxy, ProxySetting::Direct, "{mode}");
+            }
+        }
+
+        // The real setting of the machine this test runs on, read as an engine reads it. Whatever
+        // it is, the answer is one of the two; and a system whose setting is not read is never
+        // taken for one without a proxy.
+        let surroundings = Environment::system(None);
+        let real = (surroundings.system_proxy)();
+        if !read_here {
+            assert!(matches!(real, SystemProxy::CannotFollow { .. }), "{real:?}");
+        }
+        // Asked again, it says the same: reading the setting changes nothing.
+        assert_eq!((surroundings.system_proxy)(), real);
     }
 
     #[test]

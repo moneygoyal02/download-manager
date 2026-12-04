@@ -34,6 +34,7 @@ mod resolver;
 mod response;
 mod session;
 mod socks;
+mod system_proxy;
 #[cfg(feature = "testing")]
 pub mod testing;
 mod trust;
@@ -42,7 +43,7 @@ mod validate;
 mod wire;
 
 pub use address::{AddressClass, AddressPolicy, Hop, Refusal, RequestOrigin, classify};
-pub use bypass::{BypassError, BypassList, MAX_BYPASS_BYTES, MAX_BYPASS_ENTRIES};
+pub use bypass::{BypassError, BypassList, MAX_BYPASS_BYTES, MAX_BYPASS_ENTRIES, SystemList};
 pub use checked_url::{
     CheckedUrl, Credentials, MAX_URL_BYTES, Origin, ParsedUrl, Scheme, UrlError, parse as parse_url,
     percent_decode,
@@ -60,5 +61,6 @@ pub use request::{ByteRange, Get, Head, Request};
 pub use resolver::{Resolver, Resolving, SystemResolver};
 pub use response::{Body, Framing, Response, ResponseHead};
 pub use session::{Line, Session, SessionConfig};
+pub use system_proxy::{DETECTS_AUTOMATICALLY, EnvironmentSetting, SystemProxy, WindowsSetting};
 pub use trust::TrustSummary;
 pub use validate::{Accepted, Change, Expectation, Violation, check_partial, compare_validators};

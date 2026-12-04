@@ -242,15 +242,15 @@ const UNSAFE_BODY: &str =
     "pub fn probe(value: &u8) -> u8 {\n    let pointer: *const u8 = value;\n    unsafe { *pointer }\n}\n";
 
 /// What the rule on the one file's content must refuse, written as that file. `{calls}` stands
-/// for the five approved calls, each in a block of its own.
+/// for the approved calls, each in a block of its own.
 struct ContentProbe {
     what: &'static str,
     /// The path the text is given as.
     path: &'static str,
-    /// Added to the five approved calls.
+    /// Added to the approved calls.
     extra: &'static str,
-    /// Whether the five approved calls are in the text at all.
-    with_the_five: bool,
+    /// Whether the approved calls are in the text at all.
+    with_the_approved: bool,
     /// What the refusal has to say.
     expected: &'static str,
 }
@@ -260,48 +260,48 @@ const CONTENT_PROBES: &[ContentProbe] = &[
         what: "`unsafe` code in a second file",
         path: "crates/platform-services/src/files.rs",
         extra: "pub fn probe(value: &u8) -> u8 {\n    let pointer: *const u8 = value;\n    unsafe { *pointer }\n}\n",
-        with_the_five: false,
+        with_the_approved: false,
         expected: "only crates/platform-services/src/windows.rs may contain any",
     },
     ContentProbe {
-        what: "a sixth call in the one file",
+        what: "a call that is not approved in the one file",
         path: UNSAFE_FILE,
-        extra: "fn sixth(name: *const u16) {\n    unsafe { DeleteFileW(name) };\n}\n",
-        with_the_five: true,
+        extra: "fn one_more(name: *const u16) {\n    unsafe { DeleteFileW(name) };\n}\n",
+        with_the_approved: true,
         expected: "it must consist of one of the approved calls",
     },
     ContentProbe {
         what: "an approved call made in a second place",
         path: UNSAFE_FILE,
         extra: "fn again(status: *mut MEMORYSTATUSEX) {\n    unsafe { GlobalMemoryStatusEx(status) };\n}\n",
-        with_the_five: true,
+        with_the_approved: true,
         expected: "GlobalMemoryStatusEx is called in 2 places",
     },
     ContentProbe {
         what: "an `unsafe` function",
         path: UNSAFE_FILE,
         extra: "unsafe fn read(pointer: *const u8) -> u8 {\n    *pointer\n}\n",
-        with_the_five: true,
+        with_the_approved: true,
         expected: "used for something other than a block",
     },
     ContentProbe {
         what: "a second statement inside an `unsafe` block",
         path: UNSAFE_FILE,
         extra: "",
-        with_the_five: false,
+        with_the_approved: false,
         expected: "holds more than that one call",
     },
     ContentProbe {
         what: "a call inside the arguments of an approved call",
         path: UNSAFE_FILE,
         extra: "",
-        with_the_five: false,
+        with_the_approved: false,
         expected: "nothing may be called, dereferenced or computed inside an `unsafe` block",
     },
 ];
 
-/// The five approved calls, each in a block of its own, as a source text.
-fn the_five_calls() -> String {
+/// The approved calls, each in a block of its own, as a source text.
+fn the_approved_calls() -> String {
     UNSAFE_CALLS
         .iter()
         .map(|call| {
@@ -315,19 +315,19 @@ fn the_five_calls() -> String {
 
 /// The text of a content probe.
 fn content_of(probe: &ContentProbe) -> String {
-    let five = the_five_calls();
+    let approved = the_approved_calls();
     match probe.expected {
         // The first call gets a statement after it inside its block.
-        "holds more than that one call" => five.replacen(
+        "holds more than that one call" => approved.replacen(
             "(argument, &raw mut output) }",
             "(argument, &raw mut output); argument.len() }",
             1,
         ),
         // The first call gets an argument that is itself a call.
         "nothing may be called, dereferenced or computed inside an `unsafe` block" => {
-            five.replacen("(argument,", "(argument.as_ptr(),", 1)
+            approved.replacen("(argument,", "(argument.as_ptr(),", 1)
         }
-        _ if probe.with_the_five => format!("{five}{}", probe.extra),
+        _ if probe.with_the_approved => format!("{approved}{}", probe.extra),
         _ => probe.extra.to_owned(),
     }
 }
@@ -369,15 +369,15 @@ pub fn restrictions(workspace: &Workspace) -> Result<Check, String> {
     }
 
     // The rule on what the one file contains, given a file that breaks it in each way.
-    let five = the_five_calls();
-    if !sources::unsafe_code_problems([(UNSAFE_FILE, five.as_str())]).is_empty() {
+    let approved = the_approved_calls();
+    if !sources::unsafe_code_problems([(UNSAFE_FILE, approved.as_str())]).is_empty() {
         check.problem("the rule on the one file with `unsafe` code rejects the form it is meant to accept");
     }
     for probe in CONTENT_PROBES {
         let text = content_of(probe);
         let mut files = vec![(probe.path, text.as_str())];
         if probe.path != UNSAFE_FILE {
-            files.push((UNSAFE_FILE, five.as_str()));
+            files.push((UNSAFE_FILE, approved.as_str()));
         }
         let problems = sources::unsafe_code_problems(files);
         if !problems.iter().any(|problem| problem.contains(probe.expected)) {
@@ -642,15 +642,15 @@ mod tests {
 
     #[test]
     fn the_form_the_rule_accepts_and_each_way_of_breaking_it() {
-        let five = the_five_calls();
-        assert!(sources::unsafe_code_problems([(UNSAFE_FILE, five.as_str())]).is_empty());
+        let approved = the_approved_calls();
+        assert!(sources::unsafe_code_problems([(UNSAFE_FILE, approved.as_str())]).is_empty());
 
         for probe in CONTENT_PROBES {
             let text = content_of(probe);
-            assert_ne!(text, five, "{}: the probe changes nothing", probe.what);
+            assert_ne!(text, approved, "{}: the probe changes nothing", probe.what);
             let mut files = vec![(probe.path, text.as_str())];
             if probe.path != UNSAFE_FILE {
-                files.push((UNSAFE_FILE, five.as_str()));
+                files.push((UNSAFE_FILE, approved.as_str()));
             }
             let problems = sources::unsafe_code_problems(files);
             assert!(

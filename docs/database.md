@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Phase | 2 — Architecture (`settings` in Phase 3; `downloads` and `segments` in Phase 4C; the rest in Phase 5A) |
-| Status | Approved by the project owner on 2026-12-01. Amended on 2026-12-03 with the owner's decision on the plan of Phase 4C (`roadmap.md`, D36): what that phase changes in `downloads` (section 3.2), and which write has which durability (section 5). Built in Phase 4C as the second migration, `crates/storage/migrations/0002_downloads.sql`, with one column more than was decided (section 3.2) |
+| Status | Approved by the project owner on 2026-12-01. Amended on 2026-12-03 with the owner's decision on the plan of Phase 4C (`roadmap.md`, D36): what that phase changes in `downloads` (section 3.2), and which write has which durability (section 5). Built in Phase 4C as the second migration, `crates/storage/migrations/0002_downloads.sql`, with one column more than was decided (section 3.2). Amended on 2026-12-04 with the third migration, which Phase 4D needed for one word (section 3.3; `roadmap.md`, D48) |
 | Crate | `storage` |
 | Engine | SQLite, bundled with the application through `rusqlite` |
 
@@ -72,7 +72,8 @@ CREATE TABLE downloads (
   completed_at     INTEGER,                             -- added
   error_detail     TEXT,                                -- added
   attention_kind   TEXT,                                -- added: url_expired, credentials, file_exists,
-                                                        --        disk_full, source_changed, private_target
+                                                        --        disk_full, source_changed, private_target,
+                                                        --        proxy_setting (section 3.3)
   source_kind      TEXT    NOT NULL DEFAULT 'http'
                      CHECK (source_kind IN ('http', 'media_native', 'media_delegated')),  -- added
   parent_id        INTEGER REFERENCES downloads(id) ON DELETE CASCADE,                    -- added
@@ -301,6 +302,17 @@ base_name     TEXT    CHECK (base_name IS NULL OR octet_length(base_name) <= 255
 - A row of `segments` is a part of the file that is on the disk for sure, with the gap behind it: `start_byte` is where the part begins, `completed_bytes` how long it is, `end_byte` where the gap ends. `status` is `done` for a row without a gap and `pending` otherwise. `retry_count` and the status `failed` are created as designed and not used: since Phase 4B a failure belongs to a connection, not to a part of the file, and the download's own failures in a row are in `downloads.retry_count`.
 - A file whose size no answer has stated has no rows in `segments`: `downloads.downloaded_size` is its cursor.
 
+### 3.3 What Phase 4D changes: one word
+
+As built in Phase 4D, step 8 (`roadmap.md`, D48), as the third migration, `crates/storage/migrations/0003_attention_proxy_setting.sql`.
+
+- **What changes:** `attention_kind` may hold one more word, `proxy_setting`: the download waits because the engine follows the system's proxy setting and that setting cannot be followed (`roadmap.md`, D42 and D47).
+- **Why that needs a migration:** the column lists the words it takes in a `CHECK`, so that the database cannot hold a word no build understands. SQLite cannot change the `CHECK` of a table that exists.
+- **How:** `downloads` and `segments` are made anew with the same columns in the same order, every row is copied, the old tables are dropped and the new ones take their names, and the four indexes are made again. All of it is one transaction. `segments` is made anew too because it refers to `downloads`.
+- **What does not change:** no column is added, changed or removed, and no value of a row is touched. One test fills a database of version 2 with rows that use every column, migrates it, and compares every row with what was there before; it also checks that nothing refers to a row that is gone and that deleting a download still takes its parts with it. A second test compares the columns, the references and the indexes of a database of version 2 with those of one of version 3, and the words every other list takes.
+- **No proxy is stored.** The setting for proxies belongs to the engine and not to a download: no row names a proxy, a proxy script or a proxy's credentials (`phase-4d-plan.md` §4.1).
+- **A build of an earlier phase refuses the migrated database,** as it refuses every schema it does not know (section 7). The data of development builds is disposable (`roadmap.md`, section 2.2).
+
 ## 4. Why the additions exist
 
 | Addition | Reason |
@@ -348,6 +360,7 @@ As built in Phase 4C (`phase-4c-plan.md` §4.1; `roadmap.md`, D36):
 - Numbered, forward-only SQL files embedded in the binary; the version is tracked in `PRAGMA user_version`; each migration runs in a transaction.
 - A database with a version newer than the binary supports is not opened. The user is told to update instead.
 - Every migration has a test that upgrades a fixture database created by the previous version.
+- A column that lists the words it takes needs a migration for every word the protocol adds. A test writes each kind of decision a download can wait for through the storage layer and reads it back, so a word that was added to `ipc-protocol` without its migration fails there and not in a user's database.
 
 ## 8. Recovery and maintenance
 

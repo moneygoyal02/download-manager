@@ -737,7 +737,8 @@ async fn a_database_of_the_first_version_gains_the_tables_and_keeps_its_settings
 
     let database = Database::open(&path).unwrap();
     assert_eq!(database.schema_version().await.unwrap(), LATEST_SCHEMA_VERSION);
-    assert_eq!(LATEST_SCHEMA_VERSION, 2);
+    // The tables of Phase 4C, and the word Phase 4D added to one of their lists.
+    assert_eq!(LATEST_SCHEMA_VERSION, 3);
     assert_eq!(database.load_settings().await.unwrap().general.theme, Theme::Dark);
     let id = database
         .add_download(plain("http://example.org/a"))
@@ -893,4 +894,27 @@ async fn the_hash_of_an_address_is_the_same_everywhere() {
         })
         .unwrap();
     assert_eq!(stored.cast_unsigned(), 0xaf63_dc4c_8601_ec8c);
+}
+
+#[tokio::test]
+async fn every_decision_a_download_can_wait_for_can_be_written_and_read_back() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+
+    // The schema lists the words it takes. A word that the protocol has and the schema lacks is
+    // refused here, and says that a migration is missing (docs/database.md, section 3).
+    for kind in AttentionKind::ALL {
+        let id = database
+            .add_download(plain(&format!("http://example.org/{kind}")))
+            .await
+            .unwrap();
+        let waiting = DownloadPatch::new()
+            .status(DownloadState::NeedsAttention)
+            .attention(Some(*kind));
+        database
+            .update_download(id, waiting, Durability::Full)
+            .await
+            .unwrap_or_else(|error| panic!("{kind}: {error}"));
+        assert_eq!(row_of(&database, id).await.attention_kind, Some(*kind), "{kind}");
+    }
 }

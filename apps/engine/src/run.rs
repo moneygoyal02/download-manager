@@ -256,6 +256,9 @@ fn config(
     checkpoint_interval: Option<Duration>,
 ) -> EngineConfig {
     let mut config = EngineConfig::for_mode(mode);
+    // The harness connects directly until it has an option for proxies
+    // (docs/phase-4d-plan.md, section 5, step 9).
+    config.proxy = download_engine::ProxySetting::Direct;
     if let Some(limit) = max_attempts {
         config.max_attempts = Some(limit);
     }

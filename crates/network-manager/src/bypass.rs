@@ -17,6 +17,10 @@
 //! address as an address, and **nothing is ever looked up to decide**: a source that is given by
 //! name is not covered by an entry for the address the name may stand for. A lookup would tell the
 //! local network which hosts are downloaded from, which a proxy is often there to prevent.
+//!
+//! The list of a system is written by the system's own convention ([`BypassList::of_a_system`]).
+//! In the environment a plain name stands for the host and for every host below it; in the
+//! settings of Windows it stands for that host alone, as it does in the table above.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -38,6 +42,17 @@ pub enum BypassError {
     TooMany { count: usize },
     #[error("`{entry}` in the list of hosts that need no proxy: {problem}")]
     Entry { entry: String, problem: &'static str },
+}
+
+/// The convention by which a system writes its list of hosts that need no proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SystemList {
+    /// The settings of a Windows user: entries separated by semicolons, a name for that host
+    /// alone, patterns with `*`, and `<local>` for names without a dot.
+    Windows,
+    /// The variable `NO_PROXY`: entries separated by commas, a name for the host and for every
+    /// host below it, addresses and ranges, and `*` for everything.
+    Environment,
 }
 
 /// One entry of a list.
@@ -99,6 +114,60 @@ impl BypassList {
             }
         }
         Ok(Self { rules })
+    }
+
+    /// Reads the list of a system, which nobody wrote for this engine. `how` says by which
+    /// convention it is written. An entry that is not understood is left out and returned with
+    /// the reason: a host it was meant for then goes through the proxy, which is never more
+    /// direct than the setting says. Entries beyond the limits of a list are left out likewise.
+    pub fn of_a_system(text: &str, how: SystemList) -> (Self, Vec<BypassError>) {
+        let mut rules = Vec::new();
+        let mut left_out = Vec::new();
+        if text.len() > MAX_BYPASS_BYTES {
+            left_out.push(BypassError::TooLong { length: text.len() });
+            return (Self { rules }, left_out);
+        }
+        let separates = |character: char| match how {
+            SystemList::Windows => character == ';' || character.is_whitespace(),
+            SystemList::Environment => character == ',' || character.is_whitespace(),
+        };
+        for entry in text.split(separates).filter(|entry| !entry.is_empty()) {
+            let rule = match read(entry) {
+                // In the environment a name is a domain: itself and what lies below it.
+                Ok(Rule::Host(name)) if how == SystemList::Environment => Rule::Domain(name),
+                Ok(rule) => rule,
+                Err(problem) => {
+                    left_out.push(BypassError::Entry {
+                        entry: shown(entry),
+                        problem,
+                    });
+                    continue;
+                }
+            };
+            if rules.contains(&rule) {
+                continue;
+            }
+            if rules.len() == MAX_BYPASS_ENTRIES {
+                left_out.push(BypassError::TooMany {
+                    count: MAX_BYPASS_ENTRIES + 1,
+                });
+                break;
+            }
+            rules.push(rule);
+        }
+        (Self { rules }, left_out)
+    }
+
+    /// This list with the entries of `other` added that it does not have. Entries beyond the
+    /// most a list may have are not added.
+    #[must_use]
+    pub fn and(mut self, other: &Self) -> Self {
+        for rule in &other.rules {
+            if self.rules.len() < MAX_BYPASS_ENTRIES && !self.rules.contains(rule) {
+                self.rules.push(rule.clone());
+            }
+        }
+        self
     }
 
     /// Whether the list has no entry.
@@ -572,6 +641,111 @@ mod tests {
             })
         );
         assert_eq!(list(&many[1..].join(",")).len(), MAX_BYPASS_ENTRIES);
+    }
+
+    #[test]
+    fn the_list_of_a_system_is_read_by_the_systems_convention_and_what_is_not_understood_is_left_out() {
+        // In the environment a name is a domain, with or without a dot in front of it.
+        let (environment, left_out) = BypassList::of_a_system(
+            "localhost, example.com,.corp.example ,10.0.0.0/8, 192.0.2.7,[::1]",
+            SystemList::Environment,
+        );
+        assert!(left_out.is_empty(), "{left_out:?}");
+        assert_eq!(
+            environment.to_string(),
+            ".localhost, .example.com, .corp.example, 10.0.0.0/8, 192.0.2.7, ::1"
+        );
+        for covered in [
+            "localhost",
+            "example.com",
+            "www.example.com",
+            "a.b.corp.example",
+            "10.9.8.7",
+            "192.0.2.7",
+            "::1",
+        ] {
+            assert!(environment.covers(covered), "{covered}");
+        }
+        for not_covered in ["notexample.com", "example.org", "192.0.2.8", "11.0.0.1"] {
+            assert!(!environment.covers(not_covered), "{not_covered}");
+        }
+
+        // In the settings of Windows a name is that host alone, and the separator is another.
+        let (windows, left_out) = BypassList::of_a_system(
+            "example.com;*.corp.example; 192.168.*;<local>",
+            SystemList::Windows,
+        );
+        assert!(left_out.is_empty(), "{left_out:?}");
+        assert_eq!(
+            windows.to_string(),
+            "example.com, *.corp.example, 192.168.*, <local>"
+        );
+        assert!(windows.covers("example.com") && !windows.covers("www.example.com"));
+        assert!(
+            windows.covers("build.corp.example") && windows.covers("192.168.7.7") && windows.covers("nas")
+        );
+        // A comma separates nothing there, and a semicolon nothing in the environment: each is
+        // an entry that is not understood by the other's convention.
+        let (list, left_out) = BypassList::of_a_system("a.example,b.example", SystemList::Windows);
+        assert!(list.is_empty());
+        assert_eq!(left_out.len(), 1);
+
+        // What is not understood is left out, with the reason, and the rest is read. A host
+        // such an entry was meant for is not covered: it goes through the proxy.
+        let (list, left_out) = BypassList::of_a_system(
+            "fine.example, example.com:8080, http://other.example, 192.168.1, also-fine.example",
+            SystemList::Environment,
+        );
+        assert_eq!(list.to_string(), ".fine.example, .also-fine.example");
+        let said: Vec<String> = left_out.iter().map(ToString::to_string).collect();
+        assert_eq!(said.len(), 3, "{said:?}");
+        assert!(
+            said[0].contains("`example.com:8080`") && said[0].contains("no port"),
+            "{said:?}"
+        );
+        assert!(!list.covers("example.com") && !list.covers("other.example"));
+
+        // The star for everything, in both.
+        for how in [SystemList::Windows, SystemList::Environment] {
+            let (everything, left_out) = BypassList::of_a_system("*", how);
+            assert!(left_out.is_empty());
+            assert!(everything.covers("anything.example") && everything.covers("192.0.2.1"));
+            let (nothing, left_out) = BypassList::of_a_system(" ", how);
+            assert!(nothing.is_empty() && left_out.is_empty());
+        }
+
+        // A list beyond the limits: nothing of a list that is too long is read, and of one with
+        // too many entries those beyond the limit are left out. Both say so.
+        let long = "a.example,".repeat(MAX_BYPASS_BYTES / 10 + 1);
+        let (list, left_out) = BypassList::of_a_system(&long, SystemList::Environment);
+        assert!(list.is_empty());
+        assert_eq!(left_out, [BypassError::TooLong { length: long.len() }]);
+        let many: Vec<String> = (0..MAX_BYPASS_ENTRIES + 5)
+            .map(|number| format!("h{number}.example"))
+            .collect();
+        let (list, left_out) = BypassList::of_a_system(&many.join(";"), SystemList::Windows);
+        assert_eq!(list.len(), MAX_BYPASS_ENTRIES);
+        assert_eq!(
+            left_out,
+            [BypassError::TooMany {
+                count: MAX_BYPASS_ENTRIES + 1
+            }]
+        );
+    }
+
+    #[test]
+    fn two_lists_are_joined_without_an_entry_twice() {
+        let joined = list("intranet.example, 10.0.0.0/8").and(&list("localhost, 10.0.0.0/8, ::1"));
+        assert_eq!(joined.to_string(), "intranet.example, 10.0.0.0/8, localhost, ::1");
+        assert_eq!(BypassList::none().and(&BypassList::none()), BypassList::none());
+        let full: Vec<String> = (0..MAX_BYPASS_ENTRIES)
+            .map(|number| format!("h{number}.example"))
+            .collect();
+        let full = list(&full.join(","));
+        assert_eq!(
+            full.clone().and(&list("one-more.example")).len(),
+            MAX_BYPASS_ENTRIES
+        );
     }
 
     /// Whether `text` fits `pattern`, tried in the plainest way there is: a star takes nothing, or

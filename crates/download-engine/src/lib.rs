@@ -1,9 +1,9 @@
 //! The coordinator of a download (docs/download-engine.md).
 //!
 //! An [`Engine`] holds the settings and the things it is given from outside: a resolver, a clock,
-//! the folders a cloud client synchronises. [`Engine::start`] begins one download and returns a
-//! [`Download`], through which the caller follows it and can stop it. [`Engine::inspect`] is the
-//! advisory preflight.
+//! the system's setting for proxies, the folders a cloud client synchronises. [`Engine::start`]
+//! begins one download and returns a [`Download`], through which the caller follows it and can
+//! stop it. [`Engine::inspect`] is the advisory preflight.
 //!
 //! An engine that is given a place for its records ([`Engine::with_records`]) writes down what
 //! each download was asked to do, what the server showed of the file, which parts of the file are
@@ -42,14 +42,15 @@ use tokio::task::JoinHandle;
 pub use clock::{Clock, Sleeping, SystemClock};
 #[cfg(feature = "testing")]
 pub use config::testing;
-pub use config::{EngineConfig, Environment};
+pub use config::{EngineConfig, Environment, SystemProxyReader};
 pub use inspect::Inspection;
 pub use ipc_protocol::{
     AttentionKind, ConflictPolicy, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, RangeSupport,
 };
 pub use network_manager::{
     BypassError, BypassList, Ceilings, ConnectionCount, ConnectionManager, ConnectionRecord, Credentials,
-    Proxy, ProxyError, ProxyKind, ProxyRules, ProxySetting, RequestOrigin, Resolver, TrustSummary,
+    EnvironmentSetting, Proxy, ProxyError, ProxyKind, ProxyRules, ProxySetting, RequestOrigin, Resolver,
+    SystemProxy, TrustSummary, WindowsSetting,
 };
 pub use placement::PARTIAL_EXTENSION;
 pub use platform_services::OriginMark;
@@ -343,8 +344,9 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// `url_invalid` for an address the engine does not accept; otherwise the failure of the
-    /// request, or what the server's status means.
+    /// `url_invalid` for an address the engine does not accept; `proxy_setting` if the engine
+    /// follows the system's setting for proxies and that setting cannot be followed; otherwise
+    /// the failure of the request, or what the server's status means.
     pub async fn inspect(&self, url: &str, origin: RequestOrigin) -> Result<Inspection, Failure> {
         inspect::inspect(&self.config, &self.environment, &self.connections, url, origin).await
     }

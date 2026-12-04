@@ -257,3 +257,19 @@ The plan is approved, with the seven differences of section 2.6.
 | D (section 2.4) | **About 30 GiB expected; I stop and ask at 45 GiB** | D44 | Counted while the work goes on |
 | E (section 2.5) | **No:** there is no real proxy to supply. The tests use local proxies only | D45 | The report says so. No address outside this machine is contacted in this phase |
 | The plan, with section 2.6 | **Approved** | D46 | The documents of section 13 are brought into line with what was decided, each marked as decided and not yet built |
+
+### 14.1 Decided while the phase was built (2026-12-04)
+
+Found while step 8 was prepared: this machine, like every Windows as it is installed, has "Automatically detect settings" switched on and names no proxy and no script. D42 as approved would have let every download on such a machine wait, with the engine following the system by default (section 2.6, difference 1). The two could not both stand, and the owner chose.
+
+| Question | The owner's answer | Recorded as | What follows |
+|---|---|---|---|
+| A system that is set to detect a proxy automatically, and names none | **A direct connection, and the report of the download says that no proxy was looked for.** A proxy script that is named still makes the download wait (D42) | D47 | The engine follows the system by default on Windows and Linux. On a default Windows the report of every download carries the note. The engine never sends a discovery request to the network |
+| The word for a download that waits because the system's setting cannot be followed | **`proxy_setting`,** a new kind of decision in `ipc-protocol` | D48 | Built with it and reported with step 8: an error code of the same name; migration 3 of the database, which lets the column `attention_kind` take the word and changes no column and no row |
+
+What step 8 built beyond what sections 4.4 and 5 say, each put to the owner with the report of the step:
+
+- **Windows itself sends nothing that is meant for this machine to a proxy,** unless the list of exceptions holds `<-loopback>`. An engine that follows the setting of Windows does the same: `localhost`, `127.0.0.0/8` and `::1` are reached directly. The proxy variables of the environment make no such exception, and neither does the engine when it follows them.
+- **An entry of the system's list that is not understood is left out,** and the report says which: a host it was meant for then goes through the proxy, which is never more direct than the setting says. An *address of a proxy* that is not understood is not left out: the download waits.
+- **`socks=` in the setting of Windows** means a proxy Windows speaks SOCKS4 to, which the engine does not speak. Where a source would have to go through it, the download waits and says how a SOCKS5 proxy is named to the engine.
+- **A download that is taken up again** while the setting cannot be followed waits with its record as it was: it ends before it looks at its file.

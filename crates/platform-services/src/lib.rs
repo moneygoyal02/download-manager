@@ -6,9 +6,9 @@
 //! tested on any of them.
 //!
 //! It is also the only crate that contains `unsafe` code, and it contains it in one file:
-//! `windows.rs`, with five calls to Windows that have no safe form (rule 10; docs/roadmap.md, D26).
-//! Everything else here, and everything outside, reaches those calls through the safe functions of
-//! [`volume`] and [`system`].
+//! `windows.rs`, with six calls to Windows that have no safe form (rule 10; docs/roadmap.md, D26
+//! and D41). Everything else here, and everything outside, reaches those calls through the safe
+//! functions of [`volume`], [`system`] and [`proxy`].
 
 pub mod cloud;
 pub mod files;
@@ -17,6 +17,7 @@ mod lock;
 pub mod moving;
 pub mod origin;
 pub mod paths;
+pub mod proxy;
 pub mod system;
 pub mod volume;
 #[cfg(windows)]
@@ -28,5 +29,6 @@ pub use lock::{FolderLock, LockError};
 pub use moving::{MoveError, Moved, move_replacing, move_without_replacing, staging_path};
 pub use origin::{OriginMark, mark_as_downloaded};
 pub use paths::{AppPaths, PathsError};
+pub use proxy::{ProxyEnvironment, SystemProxyValues, WindowsProxyValues, system_proxy_values};
 pub use system::{ProcessorTime, SystemMemory, processor_time, system_memory};
 pub use volume::{SparseFiles, VolumeFacts, free_space, largest_file_on, mark_sparse, volume_facts};

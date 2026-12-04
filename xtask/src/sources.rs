@@ -143,7 +143,7 @@ const EXCEPTIONS: &[Exception] = &[
     Exception {
         path: UNSAFE_FILE,
         lint: "unsafe_code",
-        reason: "the one file with `unsafe` code: five calls to Windows that have no safe form, each behind a safe function (docs/roadmap.md, D26)",
+        reason: "the one file with `unsafe` code: six calls to Windows that have no safe form, each behind a safe function (docs/roadmap.md, D26 and D41)",
     },
     Exception {
         path: "tests/support/src/sockets.rs",
@@ -369,27 +369,29 @@ pub fn own_lint_table_problems(workspace_manifest: &str, crate_manifest: &str) -
 }
 
 // ---------------------------------------------------------------------------------------------
-// Rule 10: `unsafe` code in one file, and five calls in it
+// Rule 10: `unsafe` code in one file, and six calls in it
 // ---------------------------------------------------------------------------------------------
 
-/// The one file that may contain `unsafe` code (docs/roadmap.md, decision D26).
+/// The one file that may contain `unsafe` code (docs/roadmap.md, decisions D26 and D41).
 pub const UNSAFE_FILE: &str = "crates/platform-services/src/windows.rs";
 
 /// The manifest of the crate that file belongs to: the one crate with lint tables of its own.
 pub const UNSAFE_CRATE_MANIFEST: &str = "crates/platform-services/Cargo.toml";
 
-/// The calls that file may make. A sixth needs a decision of the owner, and then a line here.
+/// The calls that file may make: the five of D26, and the one of D41 that reads a value of the
+/// user's settings in the registry. A seventh needs a decision of the owner, and then a line here.
 pub const UNSAFE_CALLS: &[&str] = &[
     "GetVolumeInformationByHandleW",
     "DeviceIoControl",
     "GetDiskFreeSpaceExW",
     "GetProcessTimes",
     "GlobalMemoryStatusEx",
+    "RegGetValueW",
 ];
 
 pub fn unsafe_code(workspace: &Workspace) -> Check {
     let mut check =
-        Check::new("`unsafe` code is in one file, which makes the five approved calls and no other");
+        Check::new("`unsafe` code is in one file, which makes the six approved calls and no other");
     let mut sources: Vec<(&str, String)> = Vec::new();
     for path in workspace.files_ending_with(&[".rs"]) {
         if let Some(source) = workspace.read(path) {
@@ -1141,11 +1143,11 @@ mod tests {
     #[test]
     fn the_word_unsafe_is_found_in_code_and_not_in_comments_text_or_longer_words() {
         let elsewhere = "crates/storage/src/lib.rs";
-        let five: String = UNSAFE_CALLS
+        let approved: String = UNSAFE_CALLS
             .iter()
             .map(|call| format!("fn f() {{ unsafe {{ {call}(handle, &raw mut output) }}; }}\n"))
             .collect();
-        let the_file = (UNSAFE_FILE, five.as_str());
+        let the_file = (UNSAFE_FILE, approved.as_str());
 
         // Comments, strings, and words that only contain it are not code that is unsafe.
         let harmless = "#![forbid(unsafe_code)]\n// unsafe { }\nconst TEXT: &str = \"unsafe { }\";\nfn unsafe_free() {}\n";
@@ -1171,12 +1173,15 @@ mod tests {
                 "fn f() {{\n    let _ = unsafe {{\n        {call}(\n            handle,\n            &raw mut output,\n        )\n    }};\n}}\n"
             )
         };
-        let five: String = UNSAFE_CALLS.iter().map(|call| block(call)).collect();
-        assert!(unsafe_code_problems([(UNSAFE_FILE, five.as_str())]).is_empty());
+        // The list is the six calls the owner approved, by name: a call that is added here
+        // without a decision changes this number.
+        assert_eq!(UNSAFE_CALLS.len(), 6);
+        let approved: String = UNSAFE_CALLS.iter().map(|call| block(call)).collect();
+        assert!(unsafe_code_problems([(UNSAFE_FILE, approved.as_str())]).is_empty());
 
-        // One of the five is missing.
-        let four: String = UNSAFE_CALLS[1..].iter().map(|call| block(call)).collect();
-        let problems = unsafe_code_problems([(UNSAFE_FILE, four.as_str())]);
+        // One of them is missing.
+        let all_but_one: String = UNSAFE_CALLS[1..].iter().map(|call| block(call)).collect();
+        let problems = unsafe_code_problems([(UNSAFE_FILE, all_but_one.as_str())]);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("GetVolumeInformationByHandleW is approved and is not called"));
 
@@ -1196,7 +1201,7 @@ mod tests {
                 "something other than a block",
             ),
         ] {
-            let text = format!("{five}{addition}");
+            let text = format!("{approved}{addition}");
             let problems = unsafe_code_problems([(UNSAFE_FILE, text.as_str())]);
             assert!(
                 problems.iter().any(|problem| problem.contains(expected)),
@@ -1208,14 +1213,14 @@ mod tests {
             ("*pointer", "`*`"),
             ("{ let x = 1; x }", "`{`"),
         ] {
-            let text = five.replacen("handle,", &format!("{argument},"), 1);
+            let text = approved.replacen("handle,", &format!("{argument},"), 1);
             let problems = unsafe_code_problems([(UNSAFE_FILE, text.as_str())]);
             assert!(
                 problems.iter().any(|problem| problem.contains(found)),
                 "{argument}: {problems:?}"
             );
         }
-        let text = five.replacen(")\n    };", ");\n        other()\n    };", 1);
+        let text = approved.replacen(")\n    };", ");\n        other()\n    };", 1);
         let problems = unsafe_code_problems([(UNSAFE_FILE, text.as_str())]);
         assert!(
             problems[0].contains("holds more than that one call"),

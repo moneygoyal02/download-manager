@@ -11,6 +11,7 @@
 use std::collections::BTreeSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -19,7 +20,7 @@ use download_engine::testing::{Hooks, MemoryRecords, RecordingClock, Witness};
 use download_engine::{
     AttentionKind, BypassList, Completed, ConnectionRecord, DownloadRequest, Engine, EngineConfig,
     Environment, ErrorCode, Event, Failure, Finished, Outcome, Proxy, ProxySetting, Report, SpanLimits,
-    TransferMode,
+    SystemProxy, TransferMode,
 };
 use network_manager::testing::StaticResolver;
 use network_manager::{Resolver, Resolving};
@@ -108,6 +109,10 @@ impl Lab {
         let environment = Environment {
             resolver: Arc::new(names()),
             clock: Arc::clone(&clock) as _,
+            // The system of the tests names no proxy, whatever the machine they run on is set
+            // to: an engine that follows the system, as one with the product's settings does,
+            // connects directly. A test of the system's setting brings one ([`lab_following`]).
+            system_proxy: Arc::new(SystemProxy::direct),
             cloud_roots: Vec::new(),
             partials_folder: None,
             hooks: Hooks::default(),
@@ -238,14 +243,17 @@ report: {report:#?}"
         next = part.last + 1;
     }
     // A download whose partial file is gone waits for the user with its record as it was: the
-    // file may be on a drive that is not there at the moment.
-    let file_is_gone = matches!(
+    // file may be on a drive that is not there at the moment. So does one that could not tell
+    // which way its requests were to go (Phase 4D): it ended before it looked at its file, and
+    // what its record says of the file is what the run before left.
+    let record_as_it_was = matches!(
         outcome,
-        Outcome::NeedsAttention { failure, .. } if failure.code == ErrorCode::PartMissing
+        Outcome::NeedsAttention { failure, .. }
+            if matches!(failure.code, ErrorCode::PartMissing | ErrorCode::ProxySetting)
     );
     // Never more than the download had: the record follows the disk.
     assert!(
-        record.bytes <= report.bytes || file_is_gone,
+        record.bytes <= report.bytes || record_as_it_was,
         "more on record than was written{}",
         said()
     );
@@ -292,7 +300,7 @@ report: {report:#?}"
         }
     }
 
-    if !matches!(outcome, Outcome::Completed(_)) && !file_is_gone {
+    if !matches!(outcome, Outcome::Completed(_)) && !record_as_it_was {
         // A partial file that was left behind is the one on record, and one that holds bytes
         // the record claims is as long as they reach. A file that arrived as one stream cannot
         // be continued, and nothing of it is on record.
@@ -633,6 +641,45 @@ pub fn lab_with(setting: Proxy, bypass: &str) -> (Lab, Watched) {
     };
     lab.environment.resolver = Arc::new(watched.clone());
     (lab, watched)
+}
+
+/// The system's setting for proxies as the engines of a lab find it: what the test says it comes
+/// to at the moment, and a count of how often it was asked for.
+#[derive(Clone)]
+pub struct SystemSetting {
+    now: Arc<Mutex<SystemProxy>>,
+    read: Arc<AtomicUsize>,
+}
+
+impl SystemSetting {
+    /// "The user changed the setting of the system."
+    pub fn set(&self, setting: SystemProxy) {
+        *self.now.lock().unwrap() = setting;
+    }
+
+    /// How often an engine has asked for the setting so far.
+    pub fn times_read(&self) -> usize {
+        self.read.load(Ordering::SeqCst)
+    }
+}
+
+/// A place for a download whose engine follows the system's setting for proxies, which comes to
+/// `setting` until the test changes it, with the resolver that watches.
+pub fn lab_following(setting: SystemProxy) -> (Lab, Watched, SystemSetting) {
+    let watched = Watched::new();
+    let system = SystemSetting {
+        now: Arc::new(Mutex::new(setting)),
+        read: Arc::default(),
+    };
+    let mut lab = Lab::new();
+    lab.config.proxy = ProxySetting::System;
+    lab.environment.resolver = Arc::new(watched.clone());
+    let asked = system.clone();
+    lab.environment.system_proxy = Arc::new(move || {
+        asked.read.fetch_add(1, Ordering::SeqCst);
+        asked.now.lock().unwrap().clone()
+    });
+    (lab, watched, system)
 }
 
 /// A proxy that knows the names the tests give their sources.

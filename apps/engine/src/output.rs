@@ -776,6 +776,7 @@ mod tests {
                 one_connection,
                 trust: None,
                 pool: None,
+                proxy_notes: Vec::new(),
             },
         }
     }

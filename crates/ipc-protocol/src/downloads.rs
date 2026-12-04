@@ -93,6 +93,10 @@ vocabulary! {
         SourceChanged => "source_changed",
         /// The address leads to a private network and was not typed by the user.
         PrivateTarget => "private_target",
+        /// The system's proxy setting cannot be followed: it names a proxy script, which the
+        /// engine does not run, or it is in a form the engine does not read. The user names a
+        /// proxy, or chooses a direct connection.
+        ProxySetting => "proxy_setting",
     }
 }
 
