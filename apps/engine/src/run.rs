@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use download_engine::{
     Download, DownloadId, DownloadRequest, DownloadState, Engine, EngineConfig, Environment, ErrorCode,
-    Event, Finished, Mode, Outcome, Progress, Records, RequestOrigin, Resume, ResumeError,
+    Event, Finished, Mode, Outcome, Progress, ProxySetting, Records, RequestOrigin, Resume, ResumeError,
 };
 use platform_services::{AppIdentity, AppPaths, FolderLock};
 use storage::Database;
@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
 use crate::arguments::{Command, DownloadArguments, EventFormat, ResumeArguments, Which};
-use crate::output::{Asked, Printer};
+use crate::output::{Asked, AskedProxy, PASSWORD_IN_THE_CLEAR, Printer};
 use crate::records::SqliteRecords;
 
 /// The download completed, or was skipped by the policy the user chose.
@@ -101,7 +101,7 @@ pub async fn run_told(command: Command, out: impl Write, keyboard: Keyboard) -> 
         Command::Download(arguments) => download(*arguments, out, keyboard).await,
         Command::Resume(arguments) => resume(*arguments, out, keyboard).await,
         Command::List { data_dir, events } => list(&data_dir, events, out).await,
-        Command::Inspect { url, events } => inspect(&url, events, out).await,
+        Command::Inspect { url, events, proxy } => inspect(&url, events, proxy, out).await,
         Command::Help | Command::Version => EXIT_COMPLETED,
     }
 }
@@ -248,17 +248,20 @@ impl Watch {
     fn write(&self) {}
 }
 
-/// The settings of the engine of a run.
+/// The settings of the engine of a run. `proxy` is what the run was told about proxies, if it
+/// was told anything: without a word the engine's own default holds, which follows the system's
+/// setting where the engine reads it.
 fn config(
     mode: Mode,
     max_attempts: Option<u32>,
     connections: Option<usize>,
     checkpoint_interval: Option<Duration>,
+    proxy: Option<ProxySetting>,
 ) -> EngineConfig {
     let mut config = EngineConfig::for_mode(mode);
-    // The harness connects directly until it has an option for proxies
-    // (docs/phase-4d-plan.md, section 5, step 9).
-    config.proxy = download_engine::ProxySetting::Direct;
+    if let Some(setting) = proxy {
+        config.proxy = setting;
+    }
     if let Some(limit) = max_attempts {
         config.max_attempts = Some(limit);
     }
@@ -613,15 +616,18 @@ async fn download(arguments: DownloadArguments, out: impl Write, keyboard: Keybo
         arguments.max_attempts,
         arguments.connections,
         arguments.checkpoint_interval,
+        arguments.proxy,
     );
     let asked = Asked {
         mode: arguments.mode,
         max_connections: arguments.max_connections,
         fixed_connections: arguments.connections,
         threads: arguments.threads.unwrap_or(crate::ASYNC_THREADS),
+        proxy: AskedProxy::of(&config.proxy),
     };
     // The printer's clock is the clock of the download: what it prints says when it happened.
     let mut printer = Printer::new(out, arguments.events);
+    warn_of_a_password_in_the_clear(&asked.proxy, &mut printer);
     let watch = Watch::of(arguments.timings.as_deref(), &printer);
     let store = match &arguments.data_dir {
         Some(folder) => match Store::open(folder, &mut printer) {
@@ -688,6 +694,7 @@ async fn resume(arguments: ResumeArguments, out: impl Write, keyboard: Keyboard)
         arguments.max_attempts,
         arguments.connections,
         arguments.checkpoint_interval,
+        arguments.proxy,
     );
     let asked = Asked {
         mode: arguments.mode,
@@ -695,8 +702,11 @@ async fn resume(arguments: ResumeArguments, out: impl Write, keyboard: Keyboard)
         max_connections: None,
         fixed_connections: arguments.connections,
         threads: arguments.threads.unwrap_or(crate::ASYNC_THREADS),
+        // Which way it goes is not: it is said for this run.
+        proxy: AskedProxy::of(&config.proxy),
     };
     let mut printer = Printer::new(out, arguments.events);
+    warn_of_a_password_in_the_clear(&asked.proxy, &mut printer);
     let watch = Watch::of(arguments.timings.as_deref(), &printer);
     let store = match Store::open(&arguments.data_dir, &mut printer) {
         Ok(store) => store,
@@ -841,12 +851,26 @@ async fn list(data_dir: &Path, events: EventFormat, out: impl Write) -> u8 {
     code
 }
 
-async fn inspect(url: &str, events: EventFormat, out: impl Write) -> u8 {
+/// Says, before anything is sent, that the password of the proxy will not be hidden on its way.
+fn warn_of_a_password_in_the_clear(proxy: &AskedProxy, printer: &mut Printer<impl Write>) {
+    if proxy.password_in_the_clear() {
+        printer.about(None);
+        printer.note(PASSWORD_IN_THE_CLEAR);
+    }
+}
+
+async fn inspect(url: &str, events: EventFormat, proxy: Option<ProxySetting>, out: impl Write) -> u8 {
     let mut printer = Printer::new(out, events);
-    let engine = Engine::new(EngineConfig::default(), Environment::system(None));
+    let mut config = EngineConfig::default();
+    if let Some(setting) = proxy {
+        config.proxy = setting;
+    }
+    let asked = AskedProxy::of(&config.proxy);
+    warn_of_a_password_in_the_clear(&asked, &mut printer);
+    let engine = Engine::new(config, Environment::system(None));
     match engine.inspect(url, RequestOrigin::Typed).await {
         Ok(inspection) => {
-            printer.inspection(&inspection);
+            printer.inspection(&inspection, &asked);
             EXIT_COMPLETED
         }
         Err(failure) => {
@@ -867,11 +891,30 @@ mod tests {
     use crate::arguments::parse;
 
     /// Runs the harness as its command line would, and returns its exit code and what it printed.
+    ///
+    /// A command that connects is told to use no proxy unless the test says which way it goes:
+    /// without a word the harness follows the setting of the machine the tests run on, and what
+    /// a test finds must not depend on that.
     async fn harness(words: &[&str]) -> (u8, String) {
-        let command = parse(words.iter().map(|word| (*word).to_owned())).unwrap();
         let mut printed = Vec::new();
-        let code = run(command, &mut printed).await;
+        let code = run(command_of(words), &mut printed).await;
         (code, String::from_utf8(printed).unwrap())
+    }
+
+    /// The command these words are, with `--proxy none` for one that connects and does not say
+    /// which way.
+    fn command_of(words: &[&str]) -> Command {
+        let mut words: Vec<String> = words.iter().map(|word| (*word).to_owned()).collect();
+        let connects = matches!(
+            words.first().map(String::as_str),
+            Some("download" | "resume" | "inspect")
+        );
+        let says_which_way = words.iter().any(|word| word.starts_with("--proxy"));
+        if connects && !says_which_way {
+            // In front of a `--`, after which every word is taken as it stands.
+            words.splice(1..1, ["--proxy".to_owned(), "none".to_owned()]);
+        }
+        parse(words).unwrap()
     }
 
     /// The last line of what was printed, as JSON: the `finished` object.
@@ -1616,7 +1659,7 @@ mod tests {
 
     /// Runs the harness with a keyboard this test plays: when `when` holds, `word` is said.
     async fn harness_told(words: &[&str], word: Word, mut when: impl FnMut() -> bool) -> (u8, String) {
-        let command = parse(words.iter().map(|word| (*word).to_owned())).unwrap();
+        let command = command_of(words);
         let (keys, keyboard) = mpsc::unbounded_channel();
         let mut printed = Vec::new();
         let code = {
@@ -1669,12 +1712,12 @@ mod tests {
 
     #[test]
     fn the_checkpoint_interval_of_the_command_line_is_the_engines() {
-        let asked = config(Mode::Balanced, None, None, Some(Duration::from_millis(300)));
+        let asked = config(Mode::Balanced, None, None, Some(Duration::from_millis(300)), None);
         assert_eq!(asked.checkpoint_interval, Duration::from_millis(300));
         // Without the option, the mode's.
         for mode in Mode::ALL {
             assert_eq!(
-                config(mode, None, None, None).checkpoint_interval,
+                config(mode, None, None, None, None).checkpoint_interval,
                 EngineConfig::for_mode(mode).checkpoint_interval,
                 "{mode}"
             );
@@ -3049,6 +3092,479 @@ mod tests {
         );
         assert_eq!(names_in(times.path()), ["first.json", "second.json"]);
         assert_nothing_of_the_files_is_in_the_database(data.path(), &[content]);
+        server.assert_downloads_only();
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Through a proxy (Phase 4D)
+    // -----------------------------------------------------------------------------------------
+
+    use std::net::{IpAddr, Ipv4Addr};
+
+    use serde_json::json as object;
+    use test_support::{Offered, ProxyOptions, TestProxy};
+
+    /// The name these tests give a source that is reached through a proxy. It is one that this
+    /// machine could look up without asking anybody: a test in which the engine did look it up,
+    /// against its rule, still sends nothing out of the machine.
+    const SOURCE: &str = "localhost";
+
+    /// A proxy on the loopback interface that knows the name of the source.
+    fn test_proxy(options: ProxyOptions) -> TestProxy {
+        TestProxy::start(options.knowing(SOURCE, IpAddr::V4(Ipv4Addr::LOCALHOST)))
+    }
+
+    fn sha256_of(path: &Path) -> String {
+        hex(&sha256_of_file(path).unwrap())
+    }
+
+    #[test]
+    fn a_run_that_is_told_nothing_about_proxies_has_the_engines_own_setting() {
+        for mode in Mode::ALL {
+            assert_eq!(
+                config(mode, None, None, None, None).proxy,
+                EngineConfig::for_mode(mode).proxy,
+                "{mode}"
+            );
+        }
+        // What it is told replaces it, whichever it is.
+        for told in [ProxySetting::System, ProxySetting::Direct] {
+            assert_eq!(
+                config(Mode::Balanced, None, None, None, Some(told.clone())).proxy,
+                told
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_download_goes_through_the_proxy_it_is_told_and_its_report_says_which_way() {
+        let content = Content::new(371, 600_000);
+        for options in [ProxyOptions::http(), ProxyOptions::socks5()] {
+            let server = file_server(content);
+            let proxy = test_proxy(options);
+            let what = format!("{:?}", proxy.kind());
+            let url = server.url_for_host(SOURCE, "/through.bin");
+            let destination = format!("{SOURCE}:{}", server.port());
+
+            // For a script.
+            let folder = scratch_dir();
+            let (code, printed) = harness(&[
+                "download",
+                &url,
+                "--dir",
+                folder.path().to_str().unwrap(),
+                "--proxy",
+                &proxy.url(),
+                "--events",
+                "json",
+            ])
+            .await;
+            assert_eq!(code, EXIT_COMPLETED, "{what}: {printed}");
+            assert_eq!(
+                sha256_of(&folder.path().join("through.bin")),
+                content.sha256_hex()
+            );
+            let finished = last_object(&printed);
+            assert_eq!(finished["proxy"], proxy.url(), "{what}");
+            assert_eq!(finished["proxy_bypass"], Value::Null, "{what}");
+            assert_eq!(finished["proxy_password_in_the_clear"], false, "{what}");
+            assert_eq!(finished["requested"], object!([destination]), "{what}");
+            assert_eq!(finished["via"], object!([[destination, proxy.url()]]), "{what}");
+            // Every socket went to the proxy, and nothing was looked up here: the name of the
+            // source was left to the proxy, and the report says so.
+            let to_the_proxy = object!([proxy.address().to_string()]);
+            assert_eq!(finished["opened"], to_the_proxy, "{what}");
+            assert_eq!(finished["connected"], to_the_proxy, "{what}");
+            assert_eq!(finished["resolved"], object!([]), "{what}");
+            assert_eq!(
+                finished["names_left_to_a_proxy"],
+                object!([destination]),
+                "{what}"
+            );
+            assert_eq!(finished["proxy_notes"], object!([]), "{what}");
+            assert!(!printed.contains("unencrypted"), "{what}: {printed}");
+
+            // For a person.
+            let folder = scratch_dir();
+            let (code, printed) = harness(&[
+                "download",
+                &url,
+                "--dir",
+                folder.path().to_str().unwrap(),
+                "--proxy",
+                &proxy.url(),
+            ])
+            .await;
+            assert_eq!(code, EXIT_COMPLETED, "{what}: {printed}");
+            assert!(
+                printed.contains(&format!("\n  connected to {}\n", proxy.address())),
+                "{what}: {printed}"
+            );
+            assert!(
+                printed.contains(&format!("\n  through {}: {destination}\n", proxy.url())),
+                "{what}: {printed}"
+            );
+            assert!(
+                printed.contains(&format!("\n  names left to the proxy: {destination} (")),
+                "{what}: {printed}"
+            );
+
+            // The proxy went to the source and nowhere else, and was asked for nothing but the
+            // download; the source received what it receives without a proxy.
+            assert_eq!(proxy.reached(), [server.address()], "{what}");
+            proxy.assert_downloads_only();
+            server.assert_downloads_only();
+            assert!(
+                server
+                    .requests()
+                    .iter()
+                    .all(|request| request.header("proxy-authorization").is_none()),
+                "{what}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn the_hosts_of_the_list_are_reached_without_the_proxy() {
+        let content = Content::new(372, 200_000);
+        let server = file_server(content);
+        let proxy = test_proxy(ProxyOptions::http());
+        let folder = scratch_dir();
+        // The source by its address, and a list that covers the addresses of this machine.
+        let url = server.url("/listed.bin");
+        let destination = server.address().to_string();
+
+        let (code, printed) = harness(&[
+            "download",
+            &url,
+            "--dir",
+            folder.path().to_str().unwrap(),
+            "--proxy",
+            &proxy.url(),
+            "--proxy-bypass",
+            "127.0.0.0/8, .intranet.example",
+            "--events",
+            "none",
+        ])
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        let finished = last_object(&printed);
+        assert_eq!(finished["proxy"], proxy.url());
+        assert_eq!(finished["proxy_bypass"], "127.0.0.0/8, .intranet.example");
+        assert_eq!(finished["via"], object!([]));
+        assert_eq!(finished["connected"], object!([destination]));
+        assert_eq!(proxy.connections(), 0);
+        assert_eq!(sha256_of(&folder.path().join("listed.bin")), content.sha256_hex());
+
+        let other = scratch_dir();
+        let (code, printed) = harness(&[
+            "download",
+            &url,
+            "--dir",
+            other.path().to_str().unwrap(),
+            "--proxy",
+            &proxy.url(),
+            "--proxy-bypass",
+            "127.0.0.0/8",
+        ])
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        assert!(
+            printed.contains(&format!(
+                "\n  without the proxy, by the list of hosts that need none: {destination}\n"
+            )),
+            "{printed}"
+        );
+        assert_eq!(proxy.connections(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_user_and_the_password_of_a_proxy_go_to_the_proxy_and_are_nowhere_else() {
+        // Values that exist nowhere but in this test.
+        const USER: &str = "canary-proxy-user-71c2";
+        const PASSWORD: &str = "canary-proxy-pass-0be4";
+
+        let content = Content::new(373, 2 * 1024 * 1024);
+        let server = slow_server(FileResource::new(content), 1024 * 1024);
+        let proxy = test_proxy(ProxyOptions::http().wanting(USER, PASSWORD));
+        let encoded = base64(format!("{USER}:{PASSWORD}").as_bytes());
+        let folder = scratch_dir();
+        let data = scratch_dir();
+        let data_dir = data.path().to_str().unwrap().to_owned();
+        let url = server.url_for_host(SOURCE, "/signed-in.bin");
+        let with_account = format!("http://{USER}:{PASSWORD}@{}", proxy.address());
+        let mut looks = Looks::new(data.path(), &[content], &[USER, PASSWORD, encoded.as_str()]);
+
+        // Paused when two parts of the file have been asked for, with a record of the download.
+        let mut everything_printed = String::new();
+        let (code, printed) = harness_told(
+            &[
+                "download",
+                &url,
+                "--dir",
+                folder.path().to_str().unwrap(),
+                "--data-dir",
+                &data_dir,
+                "--checkpoint-interval",
+                "50",
+                "--proxy",
+                &with_account,
+                "--events",
+                "json",
+            ],
+            Word::Pause,
+            || {
+                looks.look();
+                server.requests().len() >= 2
+            },
+        )
+        .await;
+        assert_eq!(code, EXIT_INTERRUPTED, "{printed}");
+        everything_printed.push_str(&printed);
+        // Said before anything was sent: the first line of the run.
+        let lines = objects(&printed);
+        assert_eq!(
+            (&lines[0]["event"], &lines[0]["text"]),
+            (&json("note"), &json(PASSWORD_IN_THE_CLEAR)),
+            "{printed}"
+        );
+        let finished = last_object(&printed);
+        assert_eq!(finished["proxy"], proxy.url(), "{printed}");
+        assert_eq!(finished["proxy_password_in_the_clear"], true, "{printed}");
+
+        // Taken up by the next run, which is given the account again: no record holds it.
+        let (code, printed) = harness(&[
+            "resume",
+            "1",
+            "--data-dir",
+            &data_dir,
+            "--proxy",
+            &with_account,
+            "--events",
+            "text",
+        ])
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        everything_printed.push_str(&printed);
+        assert!(
+            printed.contains(&format!("note: {PASSWORD_IN_THE_CLEAR}")),
+            "{printed}"
+        );
+        assert_eq!(
+            sha256_of(&folder.path().join("signed-in.bin")),
+            content.sha256_hex()
+        );
+        for format in ["text", "json"] {
+            let (code, printed) = harness(&["list", "--data-dir", &data_dir, "--events", format]).await;
+            assert_eq!(code, EXIT_COMPLETED, "{printed}");
+            everything_printed.push_str(&printed);
+        }
+
+        // The proxy was given the account with everything it was asked for, and the source
+        // heard nothing of it.
+        let passages = proxy.passages();
+        assert!(!passages.is_empty());
+        for passage in &passages {
+            assert_eq!(
+                passage.asked.offered,
+                Offered::Account {
+                    user: USER.to_owned(),
+                    password: PASSWORD.to_owned()
+                }
+            );
+        }
+        for request in server.requests() {
+            assert!(request.header("proxy-authorization").is_none());
+            assert!(request.header("authorization").is_none());
+        }
+        proxy.assert_downloads_only();
+        server.assert_downloads_only();
+
+        // Neither is in the database or its log, at any look, nor in anything that was printed;
+        // and the record of the download does not name the proxy.
+        looks.look_now();
+        assert!(looks.found.is_empty(), "{:?}", looks.found);
+        assert!(looks.largest > 0);
+        for secret in [USER, PASSWORD, encoded.as_str()] {
+            assert!(
+                !everything_printed.contains(secret),
+                "`{secret}` was printed:\n{everything_printed}"
+            );
+        }
+        let database = std::fs::read(data.path().join("dlm.sqlite3")).unwrap();
+        assert!(!holds(&database, &proxy.address().to_string()));
+        // The search does find what is there: the address of the download.
+        assert!(holds(&database, "/signed-in.bin"));
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_wants_an_account_and_is_given_none_leaves_the_download_waiting() {
+        let server = file_server(Content::new(374, 50_000));
+        let proxy = test_proxy(ProxyOptions::http().wanting("somebody", "something"));
+        let folder = scratch_dir();
+
+        let (code, printed) = harness(&[
+            "download",
+            &server.url_for_host(SOURCE, "/wanted.bin"),
+            "--dir",
+            folder.path().to_str().unwrap(),
+            "--proxy",
+            &proxy.url(),
+            "--events",
+            "none",
+        ])
+        .await;
+
+        assert_eq!(code, EXIT_DECISION, "{printed}");
+        let finished = last_object(&printed);
+        assert_eq!(
+            (&finished["outcome"], &finished["kind"], &finished["code"]),
+            (
+                &json("needs_attention"),
+                &json("credentials"),
+                &json("proxy_auth_required")
+            ),
+            "{printed}"
+        );
+        // The source was not reached, and nothing was written.
+        assert_eq!(server.connections(), 0);
+        assert_eq!(names_in(folder.path()), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_proxy_that_is_not_there_fails_the_download_in_words_that_name_the_proxy() {
+        let server = file_server(Content::new(375, 50_000));
+        let folder = scratch_dir();
+        let nowhere = format!(
+            "http://canary-user:canary-pass@127.0.0.1:{}",
+            test_support::unused_port().unwrap()
+        );
+
+        let (code, printed) = harness(&[
+            "download",
+            &server.url_for_host(SOURCE, "/unreached.bin"),
+            "--dir",
+            folder.path().to_str().unwrap(),
+            "--proxy",
+            &nowhere,
+            "--max-attempts",
+            "1",
+        ])
+        .await;
+
+        assert_eq!(code, EXIT_FAILED, "{printed}");
+        assert!(printed.contains("the proxy http://127.0.0.1:"), "{printed}");
+        assert!(!printed.contains("canary"), "{printed}");
+        // A proxy that fails is no reason to go to the source without it.
+        assert_eq!(server.connections(), 0);
+        assert_eq!(names_in(folder.path()), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_download_that_is_taken_up_goes_the_way_that_run_is_told() {
+        let content = Content::new(376, 2 * 1024 * 1024);
+        let server = slow_server(FileResource::new(content), 1024 * 1024);
+        let proxy = test_proxy(ProxyOptions::socks5());
+        let folder = scratch_dir();
+        let data = scratch_dir();
+        let data_dir = data.path().to_str().unwrap().to_owned();
+        // By its address, so that the run without a proxy finds it too.
+        let url = server.url("/either-way.bin");
+
+        let (code, printed) = harness_told(
+            &[
+                "download",
+                &url,
+                "--dir",
+                folder.path().to_str().unwrap(),
+                "--data-dir",
+                &data_dir,
+                "--proxy",
+                &proxy.url(),
+                "--events",
+                "none",
+            ],
+            Word::Pause,
+            || server.requests().len() >= 2,
+        )
+        .await;
+        assert_eq!(code, EXIT_INTERRUPTED, "{printed}");
+        let paused = last_object(&printed);
+        assert_eq!(paused["connected"], object!([proxy.address().to_string()]));
+        // An address is not a name: nothing was left to the proxy to look up.
+        assert_eq!(paused["names_left_to_a_proxy"], object!([]));
+        let through_the_proxy = proxy.connections();
+        assert!(through_the_proxy > 0);
+
+        // The record names no proxy, so the next run is told again, and is told otherwise.
+        let database = std::fs::read(data.path().join("dlm.sqlite3")).unwrap();
+        assert!(!holds(&database, &proxy.address().to_string()));
+        assert!(!holds(&database, "socks5"));
+        let (code, printed) = harness(&[
+            "resume",
+            "1",
+            "--data-dir",
+            &data_dir,
+            "--proxy",
+            "none",
+            "--events",
+            "none",
+        ])
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        let finished = last_object(&printed);
+        assert_eq!(finished["proxy"], "none");
+        assert_eq!(finished["via"], object!([]));
+        assert_eq!(finished["connected"], object!([server.address().to_string()]));
+        assert!(finished["bytes_at_start"].as_u64().unwrap() > 0, "{printed}");
+        assert_eq!(proxy.connections(), through_the_proxy);
+        assert_eq!(
+            sha256_of(&folder.path().join("either-way.bin")),
+            content.sha256_hex()
+        );
+        proxy.assert_downloads_only();
+        server.assert_downloads_only();
+    }
+
+    #[tokio::test]
+    async fn a_server_is_asked_about_a_file_through_a_proxy() {
+        let content = Content::new(377, 123_456);
+        let server = file_server(content);
+        let proxy = test_proxy(ProxyOptions::http());
+        let url = server.url_for_host(SOURCE, "/asked.bin");
+        let destination = format!("{SOURCE}:{}", server.port());
+
+        let (code, printed) = harness(&["inspect", &url, "--proxy", &proxy.url(), "--events", "json"]).await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        let inspected = last_object(&printed);
+        assert_eq!(inspected["event"], "inspected");
+        assert_eq!(inspected["total"], content.len());
+        assert_eq!(inspected["proxy"], proxy.url());
+        assert_eq!(inspected["via"], object!([[destination, proxy.url()]]));
+        assert_eq!(inspected["connected"], object!([proxy.address().to_string()]));
+        assert_eq!(inspected["names_left_to_a_proxy"], object!([destination]));
+
+        let (code, printed) = harness(&["inspect", &url, "--proxy", &proxy.url()]).await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        assert!(
+            printed.contains(&format!("\nway       through {}: {destination}\n", proxy.url())),
+            "{printed}"
+        );
+        assert!(
+            printed.contains("\n          names left to the proxy: "),
+            "{printed}"
+        );
+
+        // Without a proxy the answer is the one it was before there were proxies.
+        let (code, printed) = harness(&["inspect", &server.url("/asked.bin")]).await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        assert!(
+            !printed.contains("way ") && !printed.contains("proxy"),
+            "{printed}"
+        );
+        assert!(printed.trim_end().ends_with("HEAD only"), "{printed}");
+
+        proxy.assert_downloads_only();
         server.assert_downloads_only();
     }
 }

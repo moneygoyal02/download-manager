@@ -6,12 +6,15 @@
 //!                           [--max-bytes <n>] [--max-attempts <n>] [--events text|json|none]
 //!                           [--partials-dir <folder>]
 //!                           [--mode economy|balanced|performance] [--max-connections <n>]
+//!                           [--proxy <address>|system|none] [--proxy-bypass <list>]
 //!                           [--data-dir <folder>] [--checkpoint-interval <ms>] [--control stdin]
 //! dlm-engine resume <id> | --all  --data-dir <folder> [--start-over] [--on-conflict <policy>]
 //!                           [--mode <mode>] [--max-attempts <n>] [--events text|json|none]
+//!                           [--proxy <address>|system|none] [--proxy-bypass <list>]
 //!                           [--checkpoint-interval <ms>] [--control stdin]
 //! dlm-engine list --data-dir <folder> [--events text|json]
-//! dlm-engine inspect <url> [--events text|json]
+//! dlm-engine inspect <url> [--events text|json] [--proxy <address>|system|none]
+//!                           [--proxy-bypass <list>]
 //! ```
 //!
 //! A build for measurements reads six more options of `download` and of `resume`, which a plain
@@ -21,7 +24,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use download_engine::{ConflictPolicy, Mode, Sha256Digest};
+use download_engine::{BypassList, ConflictPolicy, Mode, Proxy, ProxySetting, Sha256Digest};
 
 /// The text printed for `--help`, and after a mistake in the command line.
 pub const USAGE: &str = "\
@@ -29,7 +32,7 @@ Usage:
   dlm-engine download <url> --dir <folder> [options]
   dlm-engine resume <id> | --all  --data-dir <folder> [options]
   dlm-engine list --data-dir <folder> [--events text|json]
-  dlm-engine inspect <url> [--events text|json]
+  dlm-engine inspect <url> [--events text|json] [--proxy ...] [--proxy-bypass ...]
   dlm-engine --help | --version
 
 Options of `download`:
@@ -52,6 +55,23 @@ Options of `download`:
                            makes it faster.
   --max-connections <n>    The most connections this download may have, where that is fewer
                            than the mode allows. With 1 the file comes over one connection.
+  --proxy <which>          Which way the connections go:
+                             system     as the system's own setting says. This is the default
+                                        where the engine reads that setting: on Windows and on
+                                        Linux. A setting it cannot follow, such as a proxy
+                                        script, makes the download wait and say why.
+                             none       to the source, whatever the system is set to.
+                             <address>  through this proxy: http://host:port, https://host:port
+                                        (TLS to the proxy) or socks5://host:port. A user and a
+                                        password are written in front of the host, as in
+                                        http://user:password@host:port. They are kept in memory
+                                        for the run, sent to the proxy and to nobody else, and
+                                        never printed or put on record; other programs of this
+                                        user can read a command line.
+  --proxy-bypass <list>    With a proxy that is named: the hosts that are reached without it,
+                           separated by commas. A name, a domain (.example.org), a pattern
+                           (*.example.org), an address, a range (10.0.0.0/8), or <local> for
+                           names without a dot.
   --data-dir <folder>      Where the record of the download is kept: a database, and the
                            partial files of downloads into a synchronised folder. With it a
                            download that stops can be taken up with `resume`. Without it
@@ -74,6 +94,9 @@ Options of `resume`:
   --on-conflict <policy>   Another policy for a name that is taken. With <id>.
   --mode, --max-attempts, --events, --checkpoint-interval, --control
                            As for `download`.
+  --proxy, --proxy-bypass  As for `download`. Which way a download goes is said for the run
+                           and is not on record: one that is taken up goes the way this run
+                           is told, whichever way it went before.
 
 Exit codes:
   0  completed (or skipped, by the policy the user chose)
@@ -114,6 +137,9 @@ pub struct DownloadArguments {
     pub mode: Mode,
     /// The most connections the download may have, where that is fewer than the mode allows.
     pub max_connections: Option<usize>,
+    /// Which way the connections of the run go. `None` if nothing was said: the engine's own
+    /// default then holds, which follows the system's setting where the engine reads it.
+    pub proxy: Option<ProxySetting>,
     /// The download uses this many connections from its start, where the file and the ceilings
     /// allow, and nothing decides about them on the way: for measurements with a number of
     /// connections that is known beforehand. Always `None` in a plain build, which has no option
@@ -167,6 +193,9 @@ pub struct ResumeArguments {
     pub mode: Mode,
     pub max_attempts: Option<u32>,
     pub events: EventFormat,
+    /// Which way the connections of the run go, as for `download`. The record of a download
+    /// names no proxy: one that is taken up goes the way this run is told.
+    pub proxy: Option<ProxySetting>,
     pub checkpoint_interval: Option<Duration>,
     pub control: bool,
     /// As for `download`: read by a build for measurements only.
@@ -183,8 +212,16 @@ pub struct ResumeArguments {
 pub enum Command {
     Download(Box<DownloadArguments>),
     Resume(Box<ResumeArguments>),
-    List { data_dir: PathBuf, events: EventFormat },
-    Inspect { url: String, events: EventFormat },
+    List {
+        data_dir: PathBuf,
+        events: EventFormat,
+    },
+    Inspect {
+        url: String,
+        events: EventFormat,
+        /// Which way the requests go, as for `download`.
+        proxy: Option<ProxySetting>,
+    },
     Help,
     Version,
 }
@@ -375,6 +412,44 @@ fn parse_policy(found: &mut Found) -> Result<Option<ConflictPolicy>, UsageError>
     }
 }
 
+/// `--proxy` and `--proxy-bypass`: which way the connections of a run go. `None` if neither
+/// was given.
+///
+/// What was written for `--proxy` is never repeated in a message: a password may be part of it.
+fn parse_proxy(found: &mut Found) -> Result<Option<ProxySetting>, UsageError> {
+    let which = found.take("proxy")?;
+    let bypass = found.take("proxy-bypass")?;
+    let setting = match which.as_deref().map(str::trim) {
+        None => None,
+        Some("system") => Some(ProxySetting::System),
+        Some("none") => Some(ProxySetting::Direct),
+        Some(address) => {
+            let proxy = match Proxy::parse(address) {
+                Ok(proxy) => proxy,
+                Err(problem) => {
+                    return usage(format!(
+                        "`--proxy`: {problem}. In place of an address, `system` follows the system's \
+                         setting and `none` uses no proxy"
+                    ));
+                }
+            };
+            let bypass = match bypass.as_deref() {
+                None => BypassList::none(),
+                Some(list) => match BypassList::parse(list) {
+                    Ok(list) => list,
+                    Err(problem) => return usage(format!("`--proxy-bypass`: {problem}")),
+                },
+            };
+            return Ok(Some(ProxySetting::Named { proxy, bypass }));
+        }
+    };
+    if bypass.is_some() {
+        // The system's list is the system's, and without a proxy every host is reached directly.
+        return usage("`--proxy-bypass` goes with a proxy that is named: `--proxy <address>`");
+    }
+    Ok(setting)
+}
+
 /// `--checkpoint-interval`, in milliseconds.
 fn parse_checkpoint_interval(found: &mut Found) -> Result<Option<Duration>, UsageError> {
     match parse_number::<u64>(found, "checkpoint-interval")? {
@@ -420,6 +495,7 @@ fn parse_download(words: impl Iterator<Item = String>) -> Result<Command, UsageE
         partials_dir: found.take("partials-dir")?.map(PathBuf::from),
         mode: parse_mode(&mut found)?,
         max_connections: parse_count(&mut found, "max-connections")?,
+        proxy: parse_proxy(&mut found)?,
         connections: measured_count(&mut found, "connections")?,
         threads: measured_count(&mut found, "threads")?,
         trust_roots: trust_roots(&mut found)?,
@@ -477,6 +553,7 @@ fn parse_resume(words: impl Iterator<Item = String>) -> Result<Command, UsageErr
         mode: parse_mode(&mut found)?,
         max_attempts: parse_number(&mut found, "max-attempts")?,
         events: parse_events(&mut found)?,
+        proxy: parse_proxy(&mut found)?,
         checkpoint_interval: parse_checkpoint_interval(&mut found)?,
         control: parse_control(&mut found)?,
         connections: measured_count(&mut found, "connections")?,
@@ -520,8 +597,9 @@ fn parse_inspect(words: impl Iterator<Item = String>) -> Result<Command, UsageEr
     if events == EventFormat::None {
         return usage("`inspect` prints its answer as text or as json");
     }
+    let proxy = parse_proxy(&mut found)?;
     found.nothing_left()?;
-    Ok(Command::Inspect { url, events })
+    Ok(Command::Inspect { url, events, proxy })
 }
 
 /// The certificate authorities named with `--trust-root`, each as the hexadecimal digits of its
@@ -677,6 +755,7 @@ mod tests {
                 partials_dir: None,
                 mode: Mode::Balanced,
                 max_connections: None,
+                proxy: None,
                 connections: None,
                 threads: None,
                 trust_roots: Vec::new(),
@@ -785,14 +864,16 @@ mod tests {
             parse(words("inspect https://example.org/file.iso")),
             Ok(Command::Inspect {
                 url: "https://example.org/file.iso".to_owned(),
-                events: EventFormat::Text
+                events: EventFormat::Text,
+                proxy: None,
             })
         );
         assert_eq!(
             parse(words("inspect --events json https://example.org/file.iso")),
             Ok(Command::Inspect {
                 url: "https://example.org/file.iso".to_owned(),
-                events: EventFormat::Json
+                events: EventFormat::Json,
+                proxy: None,
             })
         );
         assert!(mistake("inspect https://example.org/f --events none").contains("text or as json"));
@@ -987,6 +1068,7 @@ mod tests {
                 mode: Mode::Balanced,
                 max_attempts: None,
                 events: EventFormat::Text,
+                proxy: None,
                 checkpoint_interval: None,
                 control: false,
                 connections: None,
@@ -1050,6 +1132,149 @@ mod tests {
         }
         assert!(mistake("resume 3 --data-dir d --on-conflict replace").contains("policies"));
         assert!(mistake("resume 3 --data-dir d --control pipe").contains("stdin"));
+    }
+
+    #[test]
+    fn a_run_is_told_which_way_its_connections_go() {
+        // Nothing said: the engine's own default holds.
+        assert_eq!(download("download http://a.test/f --dir d").proxy, None);
+        assert_eq!(
+            download("download http://a.test/f --dir d --proxy system").proxy,
+            Some(ProxySetting::System)
+        );
+        assert_eq!(
+            download("download http://a.test/f --dir d --proxy=none").proxy,
+            Some(ProxySetting::Direct)
+        );
+
+        // A proxy by its address, of each kind, without and with a list of hosts that need none.
+        for (address, kind) in [
+            ("http://proxy.example:8080", "http://proxy.example:8080"),
+            ("https://proxy.example:8443/", "https://proxy.example:8443"),
+            ("socks5://127.0.0.1:1080", "socks5://127.0.0.1:1080"),
+            ("socks5h://[::1]:1080", "socks5://[::1]:1080"),
+        ] {
+            let line = format!("download http://a.test/f --dir d --proxy {address}");
+            let Some(ProxySetting::Named { proxy, bypass }) = download(&line).proxy else {
+                panic!("{line}");
+            };
+            assert_eq!(proxy.to_string(), kind);
+            assert!(proxy.credentials().is_none());
+            assert!(bypass.is_empty());
+        }
+        let named = download(
+            "download http://a.test/f --dir d --proxy http://proxy.example:8080 \
+             --proxy-bypass=localhost,.intranet.example,10.0.0.0/8,<local>",
+        );
+        let Some(ProxySetting::Named { bypass, .. }) = named.proxy else {
+            panic!("{named:?}");
+        };
+        assert_eq!(bypass.len(), 4);
+        assert!(bypass.covers("build.intranet.example") && bypass.covers("10.1.2.3"));
+        assert!(!bypass.covers("example.org"));
+
+        // The same options for a download that is taken up, and for a question to a server.
+        assert_eq!(
+            resume("resume 3 --data-dir d --proxy none").proxy,
+            Some(ProxySetting::Direct)
+        );
+        assert_eq!(resume("resume --all --data-dir d").proxy, None);
+        assert!(matches!(
+            resume("resume --all --data-dir d --proxy socks5://127.0.0.1:1080").proxy,
+            Some(ProxySetting::Named { .. })
+        ));
+        assert_eq!(
+            parse(words("inspect http://a.test/f --proxy system")),
+            Ok(Command::Inspect {
+                url: "http://a.test/f".to_owned(),
+                events: EventFormat::Text,
+                proxy: Some(ProxySetting::System),
+            })
+        );
+        // Listing what is on record connects to nothing.
+        assert!(mistake("list --data-dir d --proxy none").contains("--proxy"));
+    }
+
+    #[test]
+    fn a_user_and_a_password_for_the_proxy_are_read_and_never_repeated() {
+        let arguments = download(
+            "download http://a.test/f --dir d --proxy http://downloader:open%20sesame@proxy.example:8080",
+        );
+        let Some(ProxySetting::Named { proxy, .. }) = &arguments.proxy else {
+            panic!("{arguments:?}");
+        };
+        let credentials = proxy.credentials().unwrap();
+        assert_eq!(
+            (credentials.username(), credentials.password()),
+            ("downloader", "open sesame")
+        );
+        assert!(proxy.sends_its_password_in_the_clear());
+        // What the program can print of its arguments names neither.
+        let shown = format!("{arguments:?}");
+        assert!(
+            !shown.contains("sesame") && !shown.contains("downloader"),
+            "{shown}"
+        );
+        assert!(shown.contains("http://proxy.example:8080"), "{shown}");
+
+        // An address that cannot be read is not repeated either, whatever is wrong with it.
+        for address in [
+            "http://downloader:sesame@proxy.example",
+            "http://downloader:sesame@proxy.example:99999",
+            "ftp://downloader:sesame@proxy.example:21",
+            "downloader:sesame@proxy.example:8080",
+            "http://downloader:sesame@proxy.example:8080/path",
+            "http://downloader:sesame@:8080",
+        ] {
+            let message = mistake(&format!("download http://a.test/f --dir d --proxy {address}"));
+            assert!(message.starts_with("`--proxy`: "), "{address}: {message}");
+            assert!(
+                !message.contains("sesame") && !message.contains("downloader"),
+                "{address}: {message}"
+            );
+            assert!(
+                message.contains("`system`") && message.contains("`none`"),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn mistakes_about_a_proxy_are_named() {
+        // A word that is neither of the two and no address.
+        let message = mistake("download http://a.test/f --dir d --proxy direct");
+        assert!(message.contains("begins with its kind"), "{message}");
+        let message = mistake("download http://a.test/f --dir d --proxy socks4://127.0.0.1:1080");
+        assert!(
+            message.contains("socks4") && message.contains("socks5"),
+            "{message}"
+        );
+        assert!(mistake("download http://a.test/f --dir d --proxy").contains("needs a value"));
+        assert!(
+            mistake("download http://a.test/f --dir d --proxy none --proxy system")
+                .contains("more than once")
+        );
+
+        // A list of hosts that need no proxy is said of a proxy that is named.
+        for line in [
+            "download http://a.test/f --dir d --proxy-bypass localhost",
+            "download http://a.test/f --dir d --proxy system --proxy-bypass localhost",
+            "download http://a.test/f --dir d --proxy none --proxy-bypass localhost",
+            "resume --all --data-dir d --proxy-bypass localhost",
+            "inspect http://a.test/f --proxy-bypass localhost",
+        ] {
+            let message = mistake(line);
+            assert!(
+                message.contains("goes with a proxy that is named"),
+                "{line}: {message}"
+            );
+        }
+        // An entry of the list that is not understood refuses the list, and is named.
+        let message = mistake(
+            "download http://a.test/f --dir d --proxy http://p.example:1 --proxy-bypass ok.example,http://x/",
+        );
+        assert!(message.starts_with("`--proxy-bypass`: "), "{message}");
+        assert!(message.contains("http://x/"), "{message}");
     }
 
     #[test]

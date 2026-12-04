@@ -7,8 +7,8 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use download_engine::{
-    Completed, DownloadId, Event, Failure, Finished, Inspection, Mode, OneConnection, OriginMark, Outcome,
-    Progress, Report, TransferMode,
+    AttentionKind, Completed, ConnectionRecord, DownloadId, Event, Failure, Finished, Inspection, Mode,
+    OneConnection, OriginMark, Outcome, Progress, ProxySetting, Report, TransferMode,
 };
 use serde_json::{Value, json};
 use storage::DownloadRow;
@@ -17,7 +17,7 @@ use crate::arguments::EventFormat;
 
 /// What a run was asked for that shapes its numbers. It is printed with the result, so that a
 /// result is not read without its conditions.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Asked {
     pub mode: Mode,
     /// The ceiling on the connections of this download, if one was given.
@@ -26,7 +26,74 @@ pub struct Asked {
     pub fixed_connections: Option<usize>,
     /// How many threads serve the sockets.
     pub threads: usize,
+    /// Which way the connections were told to go.
+    pub proxy: AskedProxy,
 }
+
+/// What a run was told about proxies, in the form it is printed in. A proxy's user and password
+/// are no part of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AskedProxy {
+    /// The engine follows the system's own setting.
+    System,
+    /// No proxy.
+    None,
+    /// The proxy at `address`.
+    Named {
+        /// `kind://host:port`.
+        address: String,
+        /// The hosts that are reached without it, as a list that reads back as the same list.
+        bypass: String,
+        /// The proxy is given a user and a password over a connection that does not hide them.
+        password_in_the_clear: bool,
+    },
+}
+
+impl AskedProxy {
+    /// What the setting of an engine comes to in print.
+    pub fn of(setting: &ProxySetting) -> Self {
+        match setting {
+            ProxySetting::System => Self::System,
+            ProxySetting::Direct => Self::None,
+            ProxySetting::Named { proxy, bypass } => Self::Named {
+                address: proxy.to_string(),
+                bypass: bypass.to_string(),
+                password_in_the_clear: proxy.sends_its_password_in_the_clear(),
+            },
+        }
+    }
+
+    /// The setting in one word, or as the address of the proxy.
+    fn name(&self) -> &str {
+        match self {
+            Self::System => "system",
+            Self::None => "none",
+            Self::Named { address, .. } => address,
+        }
+    }
+
+    fn bypass(&self) -> Option<&str> {
+        match self {
+            Self::Named { bypass, .. } if !bypass.is_empty() => Some(bypass),
+            _ => None,
+        }
+    }
+
+    /// Whether a password was given to a proxy that is not reached over TLS.
+    pub const fn password_in_the_clear(&self) -> bool {
+        matches!(
+            self,
+            Self::Named {
+                password_in_the_clear: true,
+                ..
+            }
+        )
+    }
+}
+
+/// What the harness says before a run that sends a proxy its password unencrypted.
+pub const PASSWORD_IN_THE_CLEAR: &str = "the user and the password for the proxy cross the network to it \
+                                         unencrypted: only a proxy that is reached over TLS (https://) hides them";
 
 /// Prints what happens to the downloads of a run in the chosen format.
 pub struct Printer<W: Write> {
@@ -275,7 +342,8 @@ impl<W: Write> Printer<W> {
         }
     }
 
-    pub fn inspection(&mut self, inspection: &Inspection) {
+    /// What a server said about a file. `asked` is what the run was told about proxies.
+    pub fn inspection(&mut self, inspection: &Inspection, asked: &AskedProxy) {
         if self.format == EventFormat::Text {
             let size = inspection.total.map_or_else(
                 || "not stated".to_owned(),
@@ -290,8 +358,17 @@ impl<W: Write> Printer<W> {
                     "does not claim"
                 }
             );
+            // Which way the requests went, where there is something to say about it.
+            let way: String = way_statements(&inspection.connections, &inspection.proxy_notes, asked)
+                .iter()
+                .enumerate()
+                .map(|(position, statement)| {
+                    let label = if position == 0 { "way" } else { "" };
+                    format!("\n{label:<10}{statement}")
+                })
+                .collect();
             let text = format!(
-                "name      {}{}\nsize      {size}\ntype      {}\nranges    {ranges}\nidentity  {}\naddress   {} ({} redirects)\nasked     {} requests, {}",
+                "name      {}{}\nsize      {size}\ntype      {}\nranges    {ranges}\nidentity  {}\naddress   {} ({} redirects)\nasked     {} requests, {}{way}",
                 inspection.file_name,
                 if inspection.hides_an_executable {
                     "  (an executable behind a harmless-looking extension)"
@@ -326,6 +403,13 @@ impl<W: Write> Printer<W> {
                 "requests": inspection.requests,
                 "opened": addresses(&inspection.connections.opened),
                 "connected": addresses(&inspection.connections.connected),
+                "proxy": asked.name(),
+                "proxy_bypass": asked.bypass(),
+                "proxy_password_in_the_clear": asked.password_in_the_clear(),
+                "requested": inspection.connections.requested,
+                "via": via_as_json(&inspection.connections),
+                "names_left_to_a_proxy": inspection.connections.names_left_to_a_proxy(),
+                "proxy_notes": inspection.proxy_notes,
             });
             self.object(object);
         }
@@ -356,6 +440,72 @@ fn mode_name(mode: TransferMode) -> &'static str {
 
 fn addresses(connected: &[std::net::SocketAddr]) -> Vec<String> {
     connected.iter().map(ToString::to_string).collect()
+}
+
+/// Each destination that was asked for through a proxy, with that proxy.
+fn via_as_json(connections: &ConnectionRecord) -> Vec<Value> {
+    connections
+        .via
+        .iter()
+        .map(|(destination, proxy)| json!([destination, proxy]))
+        .collect()
+}
+
+/// Which way the requests of a download or of a preflight went, one statement for each line of
+/// a report. `notes` is what the engine has to say about the system's setting it followed.
+///
+/// Nothing, for a run that was told to use no proxy and used none: what it prints is what a run
+/// printed before there were proxies.
+fn way_statements(connections: &ConnectionRecord, notes: &[String], asked: &AskedProxy) -> Vec<String> {
+    let mut statements = Vec::new();
+    // Each proxy with the destinations that were asked for through it, in the order in which
+    // the proxies were first used.
+    let mut proxies: Vec<&str> = Vec::new();
+    for (_, proxy) in &connections.via {
+        if !proxies.contains(&proxy.as_str()) {
+            proxies.push(proxy);
+        }
+    }
+    for proxy in &proxies {
+        let destinations: Vec<&str> = connections
+            .via
+            .iter()
+            .filter(|(_, through)| through == proxy)
+            .map(|(destination, _)| destination.as_str())
+            .collect();
+        statements.push(format!("through {proxy}: {}", destinations.join(", ")));
+    }
+    let direct: Vec<&str> = connections
+        .requested
+        .iter()
+        .map(String::as_str)
+        .filter(|destination| connections.proxy_of(destination).is_none())
+        .collect();
+    if !direct.is_empty() {
+        match asked {
+            _ if !proxies.is_empty() => statements.push(format!("without a proxy: {}", direct.join(", "))),
+            AskedProxy::None => {}
+            AskedProxy::System => statements.push("no proxy, as the system's setting says".to_owned()),
+            AskedProxy::Named { .. } => statements.push(format!(
+                "without the proxy, by the list of hosts that need none: {}",
+                direct.join(", ")
+            )),
+        }
+    }
+    let left = connections.names_left_to_a_proxy();
+    if !left.is_empty() {
+        statements.push(format!(
+            "names left to the proxy: {} (the proxy looks them up, so the rules about private addresses \
+             could not be applied to where they lead)",
+            left.join(", ")
+        ));
+    }
+    statements.extend(
+        notes
+            .iter()
+            .map(|note| format!("about the system's setting: {note}")),
+    );
+    statements
 }
 
 fn milliseconds(duration: Duration) -> u64 {
@@ -536,11 +686,15 @@ fn report_lines(report: &Report, asked: &Asked, elapsed: Duration, at_start: u64
     } else {
         addresses(&report.connections.connected).join(", ")
     };
+    let way: String = way_statements(&report.connections, &report.proxy_notes, &asked.proxy)
+        .iter()
+        .map(|statement| format!("\n  {statement}"))
+        .collect();
     let partial = report.partial_path.as_ref().map_or_else(String::new, |path| {
         format!("\n  partial file kept: {}", path.display())
     });
     format!(
-        "  {} bytes{in_this_run} in {seconds:.2} s, {average} on average\n  requests {}, retries {}, fresh starts {}\n{}\n  connected to {connected}{partial}",
+        "  {} bytes{in_this_run} in {seconds:.2} s, {average} on average\n  requests {}, retries {}, fresh starts {}\n{}\n  connected to {connected}{way}{partial}",
         report.bytes,
         report.requests,
         report.retries,
@@ -570,10 +724,18 @@ fn finished_as_text(finished: &Finished, asked: &Asked, elapsed: Duration, at_st
             existing.display()
         ),
         Outcome::Failed(failure) => format!("failed: {}: {}", failure.code, failure.detail),
-        Outcome::NeedsAttention { kind, failure } => format!(
-            "a decision is needed ({kind}): {}: {}\n  this harness cannot take the answer; the run ends here",
-            failure.code, failure.detail
-        ),
+        Outcome::NeedsAttention { kind, failure } => {
+            // The one decision a command line can carry: which way the connections go.
+            let what_now = if *kind == AttentionKind::ProxySetting {
+                "the answer is an option of this harness: `--proxy <address>` or `--proxy none`; the run ends here"
+            } else {
+                "this harness cannot take the answer; the run ends here"
+            };
+            format!(
+                "a decision is needed ({kind}): {}: {}\n  {what_now}",
+                failure.code, failure.detail
+            )
+        }
         Outcome::Stopped => "stopped".to_owned(),
         Outcome::Paused => "paused".to_owned(),
         Outcome::Requeued => "ended in order: queued for the next start".to_owned(),
@@ -646,6 +808,13 @@ fn finished_as_json(finished: &Finished, asked: &Asked, elapsed: Duration, exit_
             .collect::<Vec<_>>(),
         "opened": addresses(&report.connections.opened),
         "connected": addresses(&report.connections.connected),
+        // Which way the connections were told to go, and which way each destination went.
+        "proxy": asked.proxy.name(),
+        "proxy_bypass": asked.proxy.bypass(),
+        "proxy_password_in_the_clear": asked.proxy.password_in_the_clear(),
+        "via": via_as_json(&report.connections),
+        "names_left_to_a_proxy": report.connections.names_left_to_a_proxy(),
+        "proxy_notes": report.proxy_notes,
         // What was asked about connections, and what the download then had.
         "resource_mode": asked.mode.name(),
         "max_connections": asked.max_connections,
@@ -781,11 +950,13 @@ mod tests {
         }
     }
 
+    /// A run that was told nothing about its connections, and to use no proxy.
     const AS_IT_COMES: Asked = Asked {
         mode: Mode::Balanced,
         max_connections: None,
         fixed_connections: None,
         threads: crate::ASYNC_THREADS,
+        proxy: AskedProxy::None,
     };
 
     fn final_object(finished: &Finished, asked: &Asked) -> Value {
@@ -819,6 +990,7 @@ mod tests {
             max_connections: Some(12),
             fixed_connections: Some(8),
             threads: 4,
+            proxy: AskedProxy::None,
         };
         let object = final_object(&finished_with(8, 8, None), &asked);
         assert_eq!(object["resource_mode"], "performance");
@@ -864,12 +1036,217 @@ mod tests {
             max_connections: Some(2),
             fixed_connections: Some(2),
             threads: 4,
+            proxy: AskedProxy::None,
         };
         let text = final_text(&finished_with(2, 2, None), &asked);
         assert!(
             text.contains("(mode economy, at most 2 asked for, fixed at 2, 4 threads for the sockets)"),
             "{text}"
         );
+    }
+
+    /// A report whose download asked for these destinations, the ones in `via` through that
+    /// proxy, and has these notes about the system's setting.
+    fn finished_by_way_of(requested: &[&str], via: &[(&str, &str)], notes: &[&str]) -> Finished {
+        let mut finished = finished_with(1, 1, None);
+        finished.report.connections.requested = requested.iter().map(|text| (*text).to_owned()).collect();
+        finished.report.connections.via = via
+            .iter()
+            .map(|(destination, proxy)| ((*destination).to_owned(), (*proxy).to_owned()))
+            .collect();
+        finished.report.proxy_notes = notes.iter().map(|text| (*text).to_owned()).collect();
+        finished
+    }
+
+    fn told(proxy: AskedProxy) -> Asked {
+        Asked { proxy, ..AS_IT_COMES }
+    }
+
+    fn named(address: &str, bypass: &str, password_in_the_clear: bool) -> AskedProxy {
+        AskedProxy::Named {
+            address: address.to_owned(),
+            bypass: bypass.to_owned(),
+            password_in_the_clear,
+        }
+    }
+
+    #[test]
+    fn a_run_without_a_proxy_reports_as_it_did_before_there_were_proxies() {
+        let finished = finished_by_way_of(&["files.test:80"], &[], &[]);
+        let text = final_text(&finished, &AS_IT_COMES);
+        // The line of the connections is the last one, and nothing speaks of a proxy.
+        assert!(text.ends_with("\n  connected to nothing\n"), "{text}");
+        assert!(!text.contains("proxy"), "{text}");
+
+        // The object gains fields that say so, and loses none.
+        let object = final_object(&finished, &AS_IT_COMES);
+        assert_eq!(object["proxy"], "none");
+        assert_eq!(object["proxy_bypass"], Value::Null);
+        assert_eq!(object["proxy_password_in_the_clear"], false);
+        assert_eq!(object["via"], json!([]));
+        assert_eq!(object["names_left_to_a_proxy"], json!([]));
+        assert_eq!(object["proxy_notes"], json!([]));
+        assert_eq!(object["requested"], json!(["files.test:80"]));
+    }
+
+    #[test]
+    fn the_report_says_which_way_every_destination_went() {
+        // Through one proxy, a name and an address; and one destination that needed none.
+        let proxy = "http://proxy.test:8080";
+        let finished = finished_by_way_of(
+            &["files.test:8443", "192.0.2.7:80", "mirror.test:80"],
+            &[("files.test:8443", proxy), ("192.0.2.7:80", proxy)],
+            &[],
+        );
+        let asked = told(named(proxy, "mirror.test", false));
+        let text = final_text(&finished, &asked);
+        assert!(
+            text.contains("\n  through http://proxy.test:8080: files.test:8443, 192.0.2.7:80\n"),
+            "{text}"
+        );
+        assert!(text.contains("\n  without a proxy: mirror.test:80\n"), "{text}");
+        // What the address rules could not be applied to is said, and is the name alone.
+        assert!(
+            text.contains("\n  names left to the proxy: files.test:8443 (the proxy looks them up,"),
+            "{text}"
+        );
+        let object = final_object(&finished, &asked);
+        assert_eq!(object["proxy"], proxy);
+        assert_eq!(object["proxy_bypass"], "mirror.test");
+        assert_eq!(
+            object["via"],
+            json!([["files.test:8443", proxy], ["192.0.2.7:80", proxy]])
+        );
+        assert_eq!(object["names_left_to_a_proxy"], json!(["files.test:8443"]));
+
+        // Two proxies, as a system can name one for each kind of source.
+        let finished = finished_by_way_of(
+            &["a.test:80", "b.test:443"],
+            &[
+                ("a.test:80", "http://one.test:1"),
+                ("b.test:443", "socks5://two.test:2"),
+            ],
+            &[],
+        );
+        let text = final_text(&finished, &told(AskedProxy::System));
+        assert!(
+            text.contains("\n  through http://one.test:1: a.test:80\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("\n  through socks5://two.test:2: b.test:443\n"),
+            "{text}"
+        );
+        assert!(!text.contains("without a proxy"), "{text}");
+    }
+
+    #[test]
+    fn a_run_that_followed_the_system_says_what_that_came_to() {
+        let note = "the system is set to detect a proxy automatically; the engine does not look for one on the network";
+        let finished = finished_by_way_of(&["files.test:80"], &[], &[note]);
+        let asked = told(AskedProxy::System);
+        let text = final_text(&finished, &asked);
+        assert!(
+            text.contains("\n  no proxy, as the system's setting says\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains(&format!("\n  about the system's setting: {note}\n")),
+            "{text}"
+        );
+        let object = final_object(&finished, &asked);
+        assert_eq!(object["proxy"], "system");
+        assert_eq!(object["proxy_notes"], json!([note]));
+        assert_eq!(object["via"], json!([]));
+
+        // A download that asked for nothing, because the setting could not be followed, says
+        // nothing about a way it did not go; it says what the answer is.
+        let mut waiting = finished_by_way_of(&[], &[], &[]);
+        waiting.outcome = Outcome::NeedsAttention {
+            kind: AttentionKind::ProxySetting,
+            failure: Failure::new(
+                download_engine::ErrorCode::ProxySetting,
+                "the system is set to a script. Name a proxy for the engine, or tell it to connect directly",
+            ),
+        };
+        waiting.report.state = download_engine::DownloadState::NeedsAttention;
+        let text = final_text(&waiting, &asked);
+        assert!(
+            text.starts_with(
+                "a decision is needed (proxy_setting): proxy_setting: the system is set to a script."
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                "\n  the answer is an option of this harness: `--proxy <address>` or `--proxy none`;"
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("cannot take the answer"), "{text}");
+        assert!(!text.contains("as the system's setting says"), "{text}");
+        let object = final_object(&waiting, &asked);
+        assert_eq!(
+            (&object["outcome"], &object["kind"], &object["code"]),
+            (
+                &json!("needs_attention"),
+                &json!("proxy_setting"),
+                &json!("proxy_setting")
+            )
+        );
+        // Every other decision is one the harness cannot take.
+        waiting.outcome = Outcome::NeedsAttention {
+            kind: AttentionKind::FileExists,
+            failure: Failure::new(download_engine::ErrorCode::FsExists, "a file of that name exists"),
+        };
+        assert!(final_text(&waiting, &asked).contains("this harness cannot take the answer"));
+    }
+
+    #[test]
+    fn a_proxy_that_no_request_went_through_is_said_to_have_been_left_out() {
+        let finished = finished_by_way_of(&["intranet:80"], &[], &[]);
+        let asked = told(named("socks5://127.0.0.1:1080", "<local>", true));
+        let text = final_text(&finished, &asked);
+        assert!(
+            text.contains("\n  without the proxy, by the list of hosts that need none: intranet:80\n"),
+            "{text}"
+        );
+        let object = final_object(&finished, &asked);
+        assert_eq!(object["proxy"], "socks5://127.0.0.1:1080");
+        assert_eq!(object["proxy_bypass"], "<local>");
+        assert_eq!(object["proxy_password_in_the_clear"], true);
+    }
+
+    #[test]
+    fn what_is_printed_of_a_setting_holds_no_user_and_no_password() {
+        let proxy = download_engine::Proxy::parse("http://downloader:open%20sesame@proxy.test:8080").unwrap();
+        let asked = AskedProxy::of(&ProxySetting::Named {
+            proxy,
+            bypass: download_engine::BypassList::parse("localhost, .intranet.example").unwrap(),
+        });
+        assert_eq!(
+            asked,
+            named("http://proxy.test:8080", "localhost, .intranet.example", true)
+        );
+        // Over TLS to the proxy the password is hidden, and without a password there is none.
+        for (address, in_the_clear) in [
+            ("https://downloader:sesame@proxy.test:8443", false),
+            ("socks5://downloader:sesame@proxy.test:1080", true),
+            ("http://proxy.test:8080", false),
+        ] {
+            let asked = AskedProxy::of(&ProxySetting::Named {
+                proxy: download_engine::Proxy::parse(address).unwrap(),
+                bypass: download_engine::BypassList::none(),
+            });
+            assert_eq!(asked.password_in_the_clear(), in_the_clear, "{address}");
+            let shown = format!("{asked:?} {}", asked.name());
+            assert!(
+                !shown.contains("sesame") && !shown.contains("downloader"),
+                "{shown}"
+            );
+        }
+        assert_eq!(AskedProxy::of(&ProxySetting::System), AskedProxy::System);
+        assert_eq!(AskedProxy::of(&ProxySetting::Direct), AskedProxy::None);
     }
 
     #[test]

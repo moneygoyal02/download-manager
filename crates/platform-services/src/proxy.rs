@@ -420,5 +420,17 @@ mod tests {
         assert_eq!(system_setting_is_read(), read_as != "not read");
         // Read twice, it is the same: nothing was written by the first reading.
         assert_eq!(system_proxy_values().unwrap(), values);
+
+        // A run of the tests that sets the proxy variables says so with this one, and then the
+        // values that were read are the ones it set: the job of the workflow on Linux does
+        // (docs/phase-4d-plan.md, section 5, step 8). Its value is what `HTTPS_PROXY` was set to.
+        if let (Ok(expected), SystemProxyValues::Environment(environment)) =
+            (std::env::var(EXPECTED_HTTPS_PROXY), &values)
+        {
+            assert_eq!(environment.https_proxy.as_deref(), Some(expected.as_str()));
+        }
     }
+
+    /// Set by a run of the tests that also sets `HTTPS_PROXY`, to what it set it to.
+    const EXPECTED_HTTPS_PROXY: &str = "DLM_TESTS_EXPECT_HTTPS_PROXY";
 }
