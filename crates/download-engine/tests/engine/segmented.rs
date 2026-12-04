@@ -173,7 +173,22 @@ async fn a_file_a_little_larger_than_the_smallest_segment_stays_on_one_connectio
     let run = lab.fetch(&server.url("/small.bin")).await;
 
     assert_file_is(&run.completed().path, content);
-    assert_eq!(server.connections(), 1);
+    // A second connection has been counted here once, on a runner of the workflow (Linux,
+    // without records, the run of a6f72d2), and never on the development machine. What the
+    // server saw and what the download said are shown, so that the next time says which it was:
+    // a connection that was lost between two spans, a request that failed, or a stranger's.
+    assert_eq!(
+        server.connections(),
+        1,
+        "connections: {:#?}\nrequests, each with its connection: {:?}\nevents: {:#?}",
+        server.connection_log(),
+        server
+            .requests()
+            .iter()
+            .map(|request| (request.connection, request.path().to_owned(), request.range()))
+            .collect::<Vec<_>>(),
+        run.events
+    );
     assert_eq!(run.report.most_connections, 1);
     // Nothing decided that it must: there was simply no part worth a second connection.
     assert_eq!(run.report.one_connection, None);
