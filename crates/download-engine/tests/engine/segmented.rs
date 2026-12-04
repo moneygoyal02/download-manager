@@ -771,13 +771,8 @@ async fn the_connection_that_works_stays_until_the_others_have_shown_what_they_a
             "{late:?}: {:?}",
             run.fresh_starts()
         );
-        assert_eq!(
-            run.report.one_connection,
-            Some(OneConnection::RangesNotTrusted),
-            "{late:?}"
-        );
-        // Every byte of it came over the connection that works: it took what the others were
-        // given when they were given up.
+        // Every byte of it came over the connection that works: it took what the others had asked
+        // for in vain.
         let good: u64 = server
             .served()
             .iter()
@@ -785,9 +780,14 @@ async fn the_connection_that_works_stays_until_the_others_have_shown_what_they_a
             .map(|served| served.sent)
             .sum();
         assert_eq!(good, content.len(), "{late:?}");
-        // At least one of the others asked three times and was given up, and the download said
-        // so. The rest may have been overtaken: what a connection has asked for in vain is free
-        // while it waits to ask again, and the connection that works takes it.
+        // What became of the others is a matter of moments, and each way is in order. One that
+        // asked three times in vain was given up, and the download says so and asks the host
+        // for no further connection. One whose part the connection that works took while it
+        // waited to ask again found nothing left to ask for, and went; so did one whose part
+        // went to a connection that was opened in the place of another, and that one began its
+        // count anew. If each of them went like that, none was given up. That a connection is
+        // given up at its third answer is shown where nothing can overtake it
+        // (`a_host_that_answers_further_connections_wrongly_is_left_with_the_one_that_works`).
         let given_up = run
             .notes()
             .iter()
@@ -795,7 +795,13 @@ async fn the_connection_that_works_stays_until_the_others_have_shown_what_they_a
                 note.starts_with("a connection was given up because its answers could not be used")
             })
             .count();
-        assert!((1..=3).contains(&given_up), "{late:?}: {:?}", run.notes());
+        assert!(given_up <= 3, "{late:?}: {:?}", run.notes());
+        assert_eq!(
+            run.report.one_connection,
+            (given_up > 0).then_some(OneConnection::RangesNotTrusted),
+            "{late:?}: {:?}",
+            run.notes()
+        );
         assert_private(&run.report, &[&server]);
     }
 }
