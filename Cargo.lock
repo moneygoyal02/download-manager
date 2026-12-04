@@ -855,7 +855,7 @@ dependencies = [
  "download-engine",
  "platform-services",
  "serde_json",
- "storage",
+ "service-host",
  "test-support",
  "tokio",
 ]
@@ -3493,6 +3493,7 @@ dependencies = [
 name = "service-host"
 version = "0.1.0"
 dependencies = [
+ "download-engine",
  "ipc-protocol",
  "platform-services",
  "serde",

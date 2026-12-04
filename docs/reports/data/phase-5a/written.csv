@@ -1,0 +1,8 @@
+at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
+2026-12-04T18:58:35,1,compile-checks,0,38,164.4,373.2,66
+2026-12-04T18:59:29,1,tests-of-what-moved,0,77,644.2,915.1,47
+2026-12-04T19:01:19,1,rules-and-audits,0,125,160.1,436.4,109
+2026-12-04T19:04:06,1,workspace-tests,0,126,859.3,1732.1,48
+2026-12-04T19:06:39,1,harness-script,0,51,357,715.1,113
+2026-12-04T19:08:01,1,network-script,0,119,207.3,954.1,31
+2026-12-04T19:10:31,1,kill-loop-short,0,374,1658.5,2657.3,134

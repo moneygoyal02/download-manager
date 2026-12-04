@@ -11,13 +11,12 @@ use download_engine::{
     Event, Finished, Mode, Outcome, Progress, ProxySetting, Records, RequestOrigin, Resume, ResumeError,
 };
 use platform_services::{AppIdentity, AppPaths, FolderLock};
-use storage::Database;
+use service_host::records::{Database, SqliteRecords};
 use tokio::sync::{mpsc, watch};
 use tokio::time::MissedTickBehavior;
 
 use crate::arguments::{Command, DownloadArguments, EventFormat, ResumeArguments, Which};
 use crate::output::{Asked, AskedProxy, PASSWORD_IN_THE_CLEAR, Printer};
-use crate::records::SqliteRecords;
 
 /// The download completed, or was skipped by the policy the user chose.
 pub const EXIT_COMPLETED: u8 = 0;
@@ -2151,8 +2150,8 @@ mod tests {
         let killed = scratch_dir();
         {
             let open = Database::open(&data.path().join("dlm.sqlite3")).unwrap();
-            let patch = storage::DownloadPatch::new().retry(1, None);
-            open.update_download(1, patch, storage::Durability::Full)
+            let patch = service_host::records::DownloadPatch::new().retry(1, None);
+            open.update_download(1, patch, service_host::records::DatabaseDurability::Full)
                 .await
                 .unwrap();
             for name in ["dlm.sqlite3", "dlm.sqlite3-wal", "dlm.sqlite3-shm"] {

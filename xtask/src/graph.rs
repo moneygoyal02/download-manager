@@ -46,11 +46,20 @@ const INTERNAL_RULES: &[(&str, &[&str])] = &[
         ],
     ),
     ("storage", &["ipc-protocol", "platform-services"]),
-    ("service-host", &["ipc-protocol", "platform-services", "storage"]),
-    // The harness runs the engine, and since Phase 4C it is the piece that joins the engine's
-    // records to the database: a program above both. Nothing below it may name storage, so no
-    // crate that a byte of a file passes through can reach the database. No desktop framework.
-    ("dlm-engine", &["platform-services", "download-engine", "storage"]),
+    // The one crate that knows every service (section 4, rule 4), and since Phase 5A the one
+    // that joins the engine's records to the database: it stands above both, and it is the
+    // only crate that names both. Nothing below it may name storage, so no crate that a byte of
+    // a file passes through can reach the database.
+    (
+        "service-host",
+        &["ipc-protocol", "platform-services", "storage", "download-engine"],
+    ),
+    // The harness runs the engine. From Phase 4C to 4D it held the join itself; now it reaches
+    // the database through the service host and no longer names storage. No desktop framework.
+    (
+        "dlm-engine",
+        &["platform-services", "download-engine", "service-host"],
+    ),
     // The shell reaches storage only through the engine's front door.
     (
         "dlm-desktop",
@@ -1324,19 +1333,28 @@ signal-hook-registry
             ),
             None
         );
-        // Two crates may use the database: the service host, and the harness, which joins the
-        // engine's records to it. Both stand above the engine.
+        // One crate may use the database: the service host, which joins the engine's records to
+        // it and stands above the engine. The harness held that join until Phase 5A; since
+        // then it reaches the database through the service host, and may not name it.
         let users: Vec<&str> = INTERNAL_RULES
             .iter()
             .filter(|(_, allowed)| allowed.contains(&"storage"))
             .map(|(name, _)| *name)
             .collect();
-        assert_eq!(users, ["service-host", "dlm-engine"]);
+        assert_eq!(users, ["service-host"]);
         assert_eq!(
             internal_dependency_problem("dlm-engine", allowed_for("dlm-engine"), "storage", false),
-            None
+            Some("dlm-engine depends on storage, which the rules do not allow".to_owned()),
         );
-        // And the engine is built on neither of them, so that way round is closed too.
+        // And the service host is the only crate that may name both the engine and the
+        // database.
+        let both: Vec<&str> = INTERNAL_RULES
+            .iter()
+            .filter(|(_, allowed)| allowed.contains(&"storage") && allowed.contains(&"download-engine"))
+            .map(|(name, _)| *name)
+            .collect();
+        assert_eq!(both, ["service-host"]);
+        // And the engine is not built on it, so that way round is closed too.
         for member in below_the_programs {
             for user in &users {
                 assert!(

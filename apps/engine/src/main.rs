@@ -1,7 +1,7 @@
 //! `dlm-engine`: the download engine on the command line.
 //!
 //! This is a harness for trying and measuring the engine, not the product's command-line client,
-//! which arrives with Phase 5A. It runs one download, or asks a server about one file, and ends.
+//! which arrives with Phase 7 (docs/roadmap.md, D52). It runs one download, or asks a server about one file, and ends.
 //! Given a data folder it keeps a record of its downloads there: one that stops can be taken up
 //! again with `resume`, by this run of the program or by the next. Without one it stores nothing
 //! between runs, as before Phase 4C. A decision the engine needs cannot be answered while a run
@@ -9,7 +9,6 @@
 
 mod arguments;
 mod output;
-mod records;
 mod run;
 #[cfg(feature = "measurement")]
 mod timings;

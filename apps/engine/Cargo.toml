@@ -24,9 +24,10 @@ measurement = ["download-engine/testing", "tokio/rt-multi-thread"]
 download-engine = { workspace = true }
 platform-services = { workspace = true }
 serde_json = { workspace = true }
-# The database of a data folder. The harness joins the engine's records to it (src/records.rs);
-# no crate below the harness may name it (`cargo xtask check-architecture`).
-storage = { workspace = true }
+# The piece that joins the engine's records to the database of a data folder. Until Phase 5A
+# it was a file of this program; it lives in `service-host` since, and the harness reaches the
+# database through it and no longer names `storage` (`cargo xtask check-architecture`).
+service-host = { workspace = true, features = ["engine"] }
 # `signal` is for Ctrl+C, which ends the downloads of a run in order. Only this program may ask
 # for it (xtask/baselines/library-dependencies.txt).
 tokio = { workspace = true, features = ["macros", "rt", "signal", "sync", "time"] }

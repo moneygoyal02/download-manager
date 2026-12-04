@@ -10,6 +10,13 @@
 //! Two things are written differently on the two sides. The engine counts time in seconds, the
 //! database in milliseconds. And a digest is the engine's 32 bytes here and `sha-256:<hex>`
 //! there, so that a column can hold a digest of another kind one day.
+//!
+//! Until Phase 5A this piece was part of the harness `dlm-engine`, the one program that held the
+//! engine and the database together. It lives here since, unchanged, because this crate is the
+//! one that knows every service (docs/architecture.md, section 4, rule 4; docs/roadmap.md, D31).
+//! No other library crate names both `download-engine` and `storage`, and no crate that a byte
+//! of a file passes through names `storage` at all: `cargo xtask check-architecture` holds both.
+//! A program that holds the join reaches the database through the names this module passes on.
 
 use std::future::Future;
 
@@ -17,9 +24,14 @@ use download_engine::records::{
     Change, Durability, Field, NewRecord, Record, RecordError, Records, Recovered,
 };
 use download_engine::{DownloadId, RequestOrigin, Sha256Digest, StoredPart};
-use storage::{
-    Database, DownloadPatch, DownloadRecord, DownloadRow, NewDownload, RequestedBy, SegmentRow, StorageError,
+/// What a program that holds the join needs of the database it hands to it: it opens the
+/// database of its data folder, hears how it was found, lists its rows, and in a test changes
+/// one. It names them through here, so that this crate stays the only one that names both the
+/// engine and the database.
+pub use storage::{
+    Database, DownloadPatch, DownloadRow, Durability as DatabaseDurability, Opened, StorageError,
 };
+use storage::{DownloadRecord, NewDownload, RequestedBy, SegmentRow};
 use tokio::runtime::Handle;
 
 /// How a SHA-256 digest begins in the database.

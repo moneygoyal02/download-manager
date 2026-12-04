@@ -6,7 +6,16 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# The download engine, and the piece that joins its records to the database (src/records.rs).
+# While Phase 5A is being built this feature orders the work: the harness asks for it; the
+# desktop program does not before step 11 of docs/phase-5a-plan.md, so that the program
+# `pnpm build` makes contains no networking code until its lists have been reviewed with the
+# engine inside. After that step the feature goes.
+engine = ["dep:download-engine"]
+
 [dependencies]
+download-engine = { workspace = true, optional = true }
 ipc-protocol = { workspace = true }
 platform-services = { workspace = true }
 serde = { workspace = true }

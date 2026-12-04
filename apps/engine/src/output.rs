@@ -11,7 +11,7 @@ use download_engine::{
     OneConnection, OriginMark, Outcome, Progress, ProxySetting, Report, TransferMode,
 };
 use serde_json::{Value, json};
-use storage::DownloadRow;
+use service_host::records::DownloadRow;
 
 use crate::arguments::EventFormat;
 
