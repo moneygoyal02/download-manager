@@ -29,9 +29,10 @@ use download_engine::{DownloadId, RequestOrigin, Sha256Digest, StoredPart};
 /// one. It names them through here, so that this crate stays the only one that names both the
 /// engine and the database.
 pub use storage::{
-    Database, DownloadPatch, DownloadRow, Durability as DatabaseDurability, Opened, StorageError,
+    Database, DownloadPatch, DownloadRow, Durability as DatabaseDurability, EventKind, EventRetention,
+    EventRow, Opened, StateChange, StorageError,
 };
-use storage::{DownloadRecord, NewDownload, RequestedBy, SegmentRow};
+use storage::{DigestOrigin, DownloadRecord, NewDownload, ReferenceDigest, RequestedBy, SegmentRow};
 use tokio::runtime::Handle;
 
 /// How a SHA-256 digest begins in the database.
@@ -42,6 +43,8 @@ pub struct SqliteRecords {
     database: Database,
     /// The engine calls from threads that may block. A call to the database is waited for there.
     runtime: Handle,
+    /// How much of the history of the downloads a start leaves (docs/database.md, section 8).
+    history: EventRetention,
 }
 
 impl SqliteRecords {
@@ -54,7 +57,16 @@ impl SqliteRecords {
         Self {
             database,
             runtime: Handle::current(),
+            history: EventRetention::default(),
         }
+    }
+
+    /// The same records, with another measure of how much of the history a start leaves than
+    /// thirty days and ten thousand rows.
+    #[must_use]
+    pub const fn keeping(mut self, history: EventRetention) -> Self {
+        self.history = history;
+        self
     }
 
     pub const fn database(&self) -> &Database {
@@ -127,7 +139,12 @@ fn new_download(new: &NewRecord) -> NewDownload {
         requested_by: requested_by(new.origin),
         referrer: new.referrer.clone(),
         conflict_policy: new.conflict,
-        expected_digest: new.expected_sha256.map(digest_text),
+        // The engine takes a digest from whoever asks for the download. Digests that a server
+        // states arrive with step 9 of Phase 5A, and the record says then which it was.
+        expected_digest: new.expected_sha256.map(|digest| ReferenceDigest {
+            text: digest_text(digest),
+            origin: DigestOrigin::User,
+        }),
         size_cap: new.size_cap,
         max_connections: new.max_connections,
     }
@@ -274,6 +291,12 @@ impl Records for SqliteRecords {
 
     fn recover(&self) -> Result<Recovered, RecordError> {
         let found = self.wait(self.database.recover_downloads())?;
+        // The history is cut at a start (docs/database.md, section 8): to thirty days and ten
+        // thousand rows, until the settings of the engine say otherwise (step 8 of Phase 5A).
+        // A cut that fails leaves rows that the next start cuts, and stops nothing.
+        if let Err(error) = self.wait(self.database.trim_events(self.history)) {
+            tracing::warn!(%error, "the history of the downloads could not be cut at this start");
+        }
         Ok(Recovered {
             interrupted: found.interrupted.into_iter().map(DownloadId::new).collect(),
             verifying: found.verifying.into_iter().map(DownloadId::new).collect(),
@@ -646,6 +669,111 @@ mod tests {
         assert_eq!(record.state, DownloadState::Queued);
         assert!(!record.clean_stop);
         assert_eq!((record.failures, record.next_retry_at), (1, Some(1_796_300_456)));
+    }
+
+    #[tokio::test]
+    async fn a_state_the_engine_writes_arrives_with_its_event_and_a_start_cuts_the_history() {
+        let folder = scratch_dir();
+        let database = Database::open(&folder.path().join("records.sqlite3")).unwrap();
+        // Of the history, a start leaves the three rows that were written last.
+        let records = Arc::new(SqliteRecords::new(database).keeping(EventRetention {
+            max_age: std::time::Duration::from_secs(3_600),
+            max_rows: 3,
+        }));
+        let id = blocking(&records, |records| records.add(&asked())).await.unwrap();
+
+        // What the engine writes when a download stops for a reason: a state, the reason and
+        // what is waited for, in one change. Then a state alone, and a change without a state.
+        let waiting = Change::new()
+            .with(Field::State(DownloadState::NeedsAttention))
+            .with(Field::Error(Some((
+                ErrorCode::UrlExpired,
+                "the address answers 403".to_owned(),
+            ))))
+            .with(Field::Attention(Some(AttentionKind::UrlExpired)));
+        let downloading = Change::new()
+            .with(Field::State(DownloadState::Downloading))
+            .with(Field::Error(None))
+            .with(Field::Attention(None));
+        let progress = Change::new().with(Field::Total(Some(10)));
+        for change in [waiting, downloading, progress] {
+            blocking(&records, move |records| {
+                records.update(id, &change, Durability::Full)
+            })
+            .await
+            .unwrap();
+        }
+
+        let history = |events: Vec<EventRow>| -> Vec<(EventKind, Option<StateChange>)> {
+            events
+                .iter()
+                .map(|event| (event.kind, event.state_change().unwrap()))
+                .collect()
+        };
+        let state = |state: DownloadState| {
+            Some(StateChange {
+                state,
+                error: None,
+                attention: None,
+            })
+        };
+        let stopped_for_a_reason = Some(StateChange {
+            state: DownloadState::NeedsAttention,
+            error: Some(ErrorCode::UrlExpired),
+            attention: Some(AttentionKind::UrlExpired),
+        });
+        let events = records
+            .database()
+            .download_events(id.get(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            history(events),
+            [
+                (EventKind::Added, None),
+                (EventKind::State, stopped_for_a_reason),
+                (EventKind::State, state(DownloadState::Downloading)),
+            ]
+        );
+
+        // The start of an engine: the download was at work, so it is queued again, which is a
+        // fourth event; and of the four the three that were written last are left.
+        let recovered = blocking(&records, |records| records.recover()).await.unwrap();
+        assert_eq!(recovered.interrupted, [id]);
+        let events = records
+            .database()
+            .download_events(id.get(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(
+            history(events),
+            [
+                (EventKind::State, stopped_for_a_reason),
+                (EventKind::State, state(DownloadState::Downloading)),
+                (EventKind::State, state(DownloadState::Queued)),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_digest_the_engine_was_given_is_on_record_as_the_users() {
+        let (_folder, records) = records();
+        let id = blocking(&records, |records| records.add(&asked())).await.unwrap();
+        let without = NewRecord {
+            expected_sha256: None,
+            ..asked()
+        };
+        let other = blocking(&records, move |records| records.add(&without))
+            .await
+            .unwrap();
+
+        let rows = records.database().downloads().await.unwrap();
+        let origin_of = |id: DownloadId| {
+            let row = rows.iter().find(|row| row.id == id.get()).unwrap();
+            (row.expected_digest.is_some(), row.digest_origin)
+        };
+        assert_eq!(origin_of(id), (true, Some(storage::DigestOrigin::User)));
+        assert_eq!(origin_of(other), (false, None));
     }
 
     #[tokio::test]

@@ -1,9 +1,9 @@
 //! Local SQLite storage.
 //!
-//! The database holds application metadata only: settings, and since Phase 4C the record of each
-//! download and of the parts of its file that are on the disk for sure. Queue information follows
-//! in later phases. It never holds the contents of downloaded files. Three things keep that true
-//! by construction:
+//! The database holds application metadata only: settings, since Phase 4C the record of each
+//! download and of the parts of its file that are on the disk for sure, and since Phase 5A what
+//! happened to a download, for the user to read. Queue information follows in later phases. It
+//! never holds the contents of downloaded files. Three things keep that true by construction:
 //!
 //! - the public functions accept typed records, never arbitrary bytes;
 //! - this crate does not depend on any crate that handles file content;
@@ -15,6 +15,7 @@
 mod connection;
 mod downloads;
 mod error;
+mod events;
 mod health;
 mod migrations;
 mod settings;
@@ -26,10 +27,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ipc_protocol::{Settings, SettingsPatch};
 
 pub use downloads::{
-    DownloadPatch, DownloadRecord, DownloadRow, Durability, NewDownload, Recovered, RequestedBy, SegmentRow,
-    TEXT_LIMITS, text_limit,
+    DigestOrigin, DownloadPatch, DownloadRecord, DownloadRow, Durability, NewDownload, Recovered,
+    ReferenceDigest, RequestedBy, SegmentRow, TEXT_LIMITS, text_limit,
 };
 pub use error::StorageError;
+pub use events::{EVENT_DETAILS_LIMIT, EventKind, EventRetention, EventRow, StateChange};
 pub use health::Opened;
 pub use migrations::LATEST_SCHEMA_VERSION;
 use worker::Worker;
@@ -100,8 +102,8 @@ impl Database {
             .await
     }
 
-    /// Records a new download as `queued` and returns its id. The write is on the disk when
-    /// this returns.
+    /// Records a new download as `queued`, with the row of `events` that says it was added, and
+    /// returns its id. The write is on the disk when this returns.
     pub async fn add_download(&self, new: NewDownload) -> Result<i64, StorageError> {
         let now = unix_milliseconds();
         self.writer
@@ -109,8 +111,9 @@ impl Database {
             .await
     }
 
-    /// Writes `patch` to the record of one download, in one transaction. Returns whether the
-    /// download was there, and in the generation the patch asked for.
+    /// Writes `patch` to the record of one download, in one transaction. A patch that names a
+    /// state writes a row of `events` with it. Returns whether the download was there, and in
+    /// the generation the patch asked for.
     pub async fn update_download(
         &self,
         id: i64,
@@ -159,6 +162,23 @@ impl Database {
             .await
     }
 
+    /// The newest `newest` events of one download, in the order in which they happened.
+    pub async fn download_events(&self, id: i64, newest: usize) -> Result<Vec<EventRow>, StorageError> {
+        self.reader
+            .call(move |connection| events::of_download(connection, id, newest))
+            .await
+    }
+
+    /// Cuts `events` to what `keep` allows: rows beyond the age go, and of the rest the newest
+    /// stay (docs/database.md, section 8). Returns how many rows went. No record of a download is
+    /// touched.
+    pub async fn trim_events(&self, keep: EventRetention) -> Result<u64, StorageError> {
+        let now = unix_milliseconds();
+        self.writer
+            .call(move |connection| events::trim(connection, keep, now))
+            .await
+    }
+
     /// Stops both threads and closes the file. The write-ahead log is folded back into the database.
     pub fn close(mut self) {
         self.reader.stop();
@@ -173,5 +193,7 @@ fn unix_milliseconds() -> i64 {
 
 #[cfg(test)]
 mod download_tests;
+#[cfg(test)]
+mod event_tests;
 #[cfg(test)]
 mod tests;

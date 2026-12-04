@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Phase | 2 — Architecture (`settings` in Phase 3; `downloads` and `segments` in Phase 4C; the rest in Phase 5A) |
-| Status | Approved by the project owner on 2026-12-01. Amended on 2026-12-03 with the owner's decision on the plan of Phase 4C (`roadmap.md`, D36): what that phase changes in `downloads` (section 3.2), and which write has which durability (section 5). Built in Phase 4C as the second migration, `crates/storage/migrations/0002_downloads.sql`, with one column more than was decided (section 3.2). Amended on 2026-12-04 with the third migration, which Phase 4D needed for one word (section 3.3; `roadmap.md`, D48), and with what the plan of Phase 5A decided for the fourth (section 3.4; D50, D56), which is not yet built |
+| Status | Approved by the project owner on 2026-12-01. Amended on 2026-12-03 with the owner's decision on the plan of Phase 4C (`roadmap.md`, D36): what that phase changes in `downloads` (section 3.2), and which write has which durability (section 5). Built in Phase 4C as the second migration, `crates/storage/migrations/0002_downloads.sql`, with one column more than was decided (section 3.2). Amended on 2026-12-04 with the third migration, which Phase 4D needed for one word (section 3.3; `roadmap.md`, D48), and with what the plan of Phase 5A decided for the fourth (section 3.4; D50, D56), built in step 2 of that phase as `crates/storage/migrations/0004_history_and_secrets.sql` |
 | Crate | `storage` |
 | Engine | SQLite, bundled with the application through `rusqlite` |
 
@@ -268,13 +268,14 @@ Every column that receives outside input has a length limit in bytes, enforced b
 | `error_detail` | 4 KiB |
 | JSON fields (`events.details`, actions, options, extension lists) | 16 KiB |
 | `settings.value`, `media_metadata.chapters`, `media_jobs.input_paths` | 64 KiB |
-| `download_secrets.nonce`, `download_secrets.ciphertext` | 32 bytes, 64 KiB |
+| `nonce` and `ciphertext` of `download_secrets` and of `engine_secrets` (section 3.4) | 32 bytes, 64 KiB |
+| `engine_secrets.name`, `attention_kinds.word` | 128 bytes, 64 bytes |
 
-No column is larger than 64 KiB, and the only binary columns are the two in `download_secrets`.
+No column is larger than 64 KiB, and the only binary columns are the nonce and the sealed bytes of the two tables of secrets.
 
 Three tests hold this in place:
 
-1. A schema test fails if any table gains a binary column or an input column without a limit.
+1. A schema test fails if any table but the two of secrets gains a binary column, if a binary column has no limit, or if a column that takes text has neither a limit nor a short list of words it takes.
 2. After each test download, byte sequences sampled from the downloaded file are searched for in the database file and its journal. None may be found.
 3. Completing a 256 MiB test download may grow the database by no more than 64 KiB.
 
@@ -315,14 +316,53 @@ As built in Phase 4D, step 8 (`roadmap.md`, D48), as the third migration, `crate
 
 ### 3.4 What Phase 5A changes
 
-Decided on 2026-12-04 with the plan of Phase 5A (`phase-5a-plan.md`; `roadmap.md`, D50 to D56), not yet built, as the fourth migration.
+Decided on 2026-12-04 with the plan of Phase 5A (`phase-5a-plan.md`; `roadmap.md`, D50 to D56) and built in step 2 of that phase as the fourth migration, `crates/storage/migrations/0004_history_and_secrets.sql`. Until the phase is delivered the migration may still gain an index; a database that a build between two steps made is disposable, like all data of development builds (`roadmap.md`, section 2.2).
 
-- **Tables.** `events` and `download_secrets` as section 3 has them, and two that it does not have: `engine_secrets`, of the form of `download_secrets` with a name in place of a download, for secrets that belong to no download (the first is the proxy's user and password); and a table of the words `attention_kind` may hold. The other tables of section 3 still arrive with the phases that write them.
-- **Words in a table.** `downloads` and `segments` are made anew once more, as in section 3.3, for two new kinds, `cannot_continue` and `digest_mismatch`. From then on `attention_kind` refers to the table of words instead of listing them in a `CHECK`: the database still cannot hold a word no build understands, and the next word is a row and not a rebuild. Section 7 says so when it is built.
-- **Columns.** In `downloads`: whether the user allowed this one download to reach the local network (`private_target`), so that the answer holds after a restart and for no other download; and where the reference digest came from, one of three words: the user, a server, a checksum text the user supplied.
-- **A state and its event.** A change of state writes the new state and a row of `events` in one transaction (section 5), which until now wrote the state alone.
-- **Secrets.** A row of `download_secrets` or `engine_secrets` is a nonce and at most 64 KiB of sealed bytes. They are sealed and opened in `storage` with AES-256-GCM under a key that is handed in when the database is opened; the table and the row are part of what is authenticated. The key is never in the database (`security.md`, section 8).
-- **Snapshots and retention** as section 8 has them: a copy with `VACUUM INTO` at a start, at most once a day, three kept, beside the database and nowhere else; `events` cut to an age and a count at a start.
+```sql
+-- The words `attention_kind` may hold, as rows.
+CREATE TABLE attention_kinds (
+  word TEXT PRIMARY KEY CHECK (octet_length(word) <= 64)
+) STRICT, WITHOUT ROWID;
+-- url_expired, credentials, file_exists, disk_full, source_changed, private_target, proxy_setting,
+-- and new: cannot_continue, digest_mismatch
+
+-- In `downloads`: the list of words gives way to a reference, and two columns are new.
+attention_kind   TEXT    REFERENCES attention_kinds(word),
+private_allowed  INTEGER NOT NULL DEFAULT 0 CHECK (private_allowed IN (0, 1)),
+digest_origin    TEXT    CHECK (digest_origin IS NULL OR digest_origin IN ('user', 'server', 'checksum_text')),
+CHECK ((expected_digest IS NULL) = (digest_origin IS NULL))
+
+CREATE TABLE events (
+  id          INTEGER PRIMARY KEY,
+  download_id INTEGER REFERENCES downloads(id) ON DELETE CASCADE,
+  event_type  TEXT    NOT NULL CHECK (event_type IN (
+                'added', 'state', 'taken_up', 'started_over', 'answered', 'new_address', 'verified')),
+  timestamp   INTEGER NOT NULL,
+  details     TEXT    CHECK (details IS NULL OR octet_length(details) <= 16384)
+) STRICT;
+CREATE INDEX idx_events_download ON events(download_id, id);
+CREATE INDEX idx_events_time     ON events(timestamp);
+
+CREATE TABLE download_secrets (
+  download_id INTEGER PRIMARY KEY REFERENCES downloads(id) ON DELETE CASCADE,
+  nonce       BLOB NOT NULL CHECK (octet_length(nonce) <= 32),
+  ciphertext  BLOB NOT NULL CHECK (octet_length(ciphertext) <= 65536)
+) STRICT;
+
+CREATE TABLE engine_secrets (
+  name       TEXT PRIMARY KEY CHECK (octet_length(name) <= 128),
+  nonce      BLOB NOT NULL CHECK (octet_length(nonce) <= 32),
+  ciphertext BLOB NOT NULL CHECK (octet_length(ciphertext) <= 65536)
+) STRICT, WITHOUT ROWID;
+```
+
+- **Tables.** `events` and `download_secrets` as section 3 has them, and two that it does not have: `engine_secrets`, of the form of `download_secrets` with a name in place of a download, for secrets that belong to no download (the first is the proxy's user and password); and `attention_kinds`. The other tables of section 3 still arrive with the phases that write them. The two tables of secrets are created by this migration and written from step 7 of the phase.
+- **Words in a table.** `downloads` and `segments` are made anew once more, as in section 3.3, and every row is copied with every value it had. From now on `attention_kind` refers to `attention_kinds` instead of listing its words in a `CHECK`, and two words are new there, `cannot_continue` and `digest_mismatch`. The protocol learns those two with the steps that give them a meaning; until then the table holds two words that no code writes. A reference holds on a connection that enforces references, which the one connection that writes does; a test holds it to that. On such a connection the database still cannot hold a word no build understands, and a word that a download waits under cannot be taken out of the table.
+- **Columns.** `private_allowed`: the user let this one download reach the local network although it was captured from a page (`private_target`). It is stored with the download, so that it holds after a restart and for no other download. `digest_origin`: where the reference digest came from, the user, a server, or a checksum text the user supplied. A digest and its origin are on record together or not at all, which the table checks; a digest that was on record before this migration was the user's, and is marked so.
+- **A state and its event.** A change of state writes the new state and a row of `events` in one transaction (section 5). `storage` does that for every patch that names a state, so no caller can write a state without it, and the start of an engine, which puts interrupted downloads back to `queued`, writes their events in its transaction. A download is put on record together with the event that says it was added. A patch that changes no row, because the download is gone or in another generation, writes no event.
+- **What an event holds.** Its kind, the moment, and for a change of state three words at the most: the state, the error code and the kind of decision that is waited for, where the same write named them. The text of a failure stays in `downloads.error_detail` and is not copied into the history, so no address and no query can reach it that way. The details of the other kinds are defined with the steps that write them: taken up, started over, answered, a new address, verified. The list of kinds is a `CHECK`; a further kind would mean making `events` anew, which nothing refers to.
+- **Secrets.** A row of `download_secrets` or `engine_secrets` is a nonce and at most 64 KiB of sealed bytes. They are sealed and opened in `storage` with AES-256-GCM under a key that is handed in when the database is opened; the table and the row are part of what is authenticated. The key is never in the database (`security.md`, section 8). Built in step 7.
+- **Retention** as section 8 has it: `events` is cut to an age and a count at the start of an engine, thirty days and ten thousand rows until the settings of step 8 say otherwise. Of the rows that are young enough, the ones that were written last stay. **Snapshots** are step 10.
 
 ## 4. Why the additions exist
 
@@ -358,7 +398,7 @@ Decided on 2026-12-04 with the plan of Phase 5A (`phase-5a-plan.md`; `roadmap.md
 
 As built in Phase 4C (`phase-4c-plan.md` §4.1; `roadmap.md`, D36):
 
-- Until the `events` table exists (5A), a change of state writes the status alone.
+- Until the `events` table existed, a change of state wrote the status alone. Since step 2 of Phase 5A it writes the status and a row of `events` in one transaction, as the table above says (section 3.4).
 - What a download announces before it changes its file is written with `FULL`, and the file is touched only when that write has returned: the path of a partial file that is about to be created, a fresh start in a new generation, and the fallback to one connection. Each of them makes the record say less than before, and a record may never say more than the disk holds.
 
 ## 6. Queries for large lists
@@ -372,6 +412,8 @@ As built in Phase 4C (`phase-4c-plan.md` §4.1; `roadmap.md`, D36):
 - A database with a version newer than the binary supports is not opened. The user is told to update instead.
 - Every migration has a test that upgrades a fixture database created by the previous version.
 - A column that lists the words it takes needs a migration for every word the protocol adds. A test writes each kind of decision a download can wait for through the storage layer and reads it back, so a word that was added to `ipc-protocol` without its migration fails there and not in a user's database.
+- Since the fourth migration the words of `attention_kind` are rows of `attention_kinds` (section 3.4). A further word is still a migration, of one row: the version has to move, so that a build that does not know the word refuses the database instead of reading a word it cannot name. It is no longer two tables made anew.
+- The fourth migration has a test for each earlier version: a database as a build of versions 1, 2 and 3 left it, with every table it had filled and every column in use, is migrated and compared row by row.
 
 ## 8. Recovery and maintenance
 

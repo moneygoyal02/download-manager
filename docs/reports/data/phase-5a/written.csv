@@ -22,3 +22,13 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-04T23:02:22,ci,fix-final-compile-and-test-support,0,25,302.8,412,58
 2026-12-05T01:27:40,ci,repeat-small-file-test-without-records,0,464,156.4,2793.5,366
 2026-12-05T01:43:51,ci,baselines-and-diagnostics-checks,0,42,73.5,150.4,36
+2026-12-05T01:54:58,2,storage-first-compile-and-tests,101,25,108.5,208.4,16
+2026-12-05T01:56:56,2,storage-tests-second,0,20,51.2,89.1,15
+2026-12-05T01:57:47,2,mistake-on-purpose-a-state-without-its-event,101,5,32.8,53.1,7
+2026-12-05T02:02:36,2,compile-checks,0,47,137.2,197.3,67
+2026-12-05T02:04:28,2,workspace-tests,0,212,1416.2,2095.6,80
+2026-12-05T02:09:31,2,rules-and-audits,0,121,140.4,353.9,104
+2026-12-05T02:11:58,2,harness-script,0,84,376.2,535.2,116
+2026-12-05T02:14:07,2,network-script,0,122,207.5,806.8,31
+2026-12-05T02:16:23,2,kill-loop-short,0,439,1790.2,3412.9,133
+2026-12-05T02:24:49,2,format-check-before-the-commit,0,3,0,1,8

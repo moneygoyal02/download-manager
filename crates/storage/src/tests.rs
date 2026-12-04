@@ -158,7 +158,7 @@ fn the_settings_table_refuses_oversized_keys_and_values() {
 }
 
 #[test]
-fn the_schema_contains_only_the_expected_tables_and_no_binary_columns() {
+fn the_schema_contains_only_the_expected_tables_and_binary_columns_only_for_sealed_secrets() {
     let (_folder, path) = scratch_database();
     Database::open(&path).unwrap().close();
     let connection = raw(&path);
@@ -171,7 +171,18 @@ fn the_schema_contains_only_the_expected_tables_and_no_binary_columns() {
         .unwrap()
         .map(Result::unwrap)
         .collect();
-    assert_eq!(tables, ["downloads", "segments", "settings"]);
+    assert_eq!(
+        tables,
+        [
+            "attention_kinds",
+            "download_secrets",
+            "downloads",
+            "engine_secrets",
+            "events",
+            "segments",
+            "settings"
+        ]
+    );
 
     for table in &tables {
         let mut columns = connection
@@ -182,8 +193,14 @@ fn the_schema_contains_only_the_expected_tables_and_no_binary_columns() {
             .unwrap()
             .map(Result::unwrap)
             .collect();
+        // A secret is kept as a nonce and sealed bytes, 32 bytes and 64 KiB at the most
+        // (docs/database.md, section 3.1). No other table has a column that takes bytes, and
+        // none takes a value of any type.
+        let may_hold_bytes = table == "download_secrets" || table == "engine_secrets";
         assert!(
-            types.iter().all(|kind| kind != "BLOB" && kind != "ANY"),
+            types
+                .iter()
+                .all(|kind| kind != "ANY" && (kind != "BLOB" || may_hold_bytes)),
             "{table}: {types:?}"
         );
     }

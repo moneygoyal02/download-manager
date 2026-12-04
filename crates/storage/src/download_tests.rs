@@ -10,8 +10,8 @@ use ipc_protocol::{
 use rusqlite::Connection;
 
 use crate::{
-    Database, DownloadPatch, DownloadRow, Durability, LATEST_SCHEMA_VERSION, NewDownload, Recovered,
-    RequestedBy, SegmentRow, StorageError, TEXT_LIMITS,
+    Database, DigestOrigin, DownloadPatch, DownloadRow, Durability, LATEST_SCHEMA_VERSION, NewDownload,
+    Recovered, ReferenceDigest, RequestedBy, SegmentRow, StorageError, TEXT_LIMITS,
 };
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {
@@ -55,7 +55,10 @@ async fn a_new_download_is_recorded_as_queued_with_what_was_asked_for() {
         requested_by: RequestedBy::Captured,
         referrer: Some("https://example.org/page".to_owned()),
         conflict_policy: ConflictPolicy::Rename,
-        expected_digest: Some(format!("sha-256:{}", "ab".repeat(32))),
+        expected_digest: Some(ReferenceDigest {
+            text: format!("sha-256:{}", "ab".repeat(32)),
+            origin: DigestOrigin::ChecksumText,
+        }),
         size_cap: Some(5_000_000_000),
         max_connections: Some(4),
     };
@@ -71,7 +74,11 @@ async fn a_new_download_is_recorded_as_queued_with_what_was_asked_for() {
     assert_eq!(row.requested_by, RequestedBy::Captured);
     assert_eq!(row.referrer, asked.referrer);
     assert_eq!(row.conflict_policy, ConflictPolicy::Rename);
-    assert_eq!(row.expected_digest, asked.expected_digest);
+    assert_eq!(
+        row.expected_digest.as_deref(),
+        Some(format!("sha-256:{}", "ab".repeat(32)).as_str())
+    );
+    assert_eq!(row.digest_origin, Some(DigestOrigin::ChecksumText));
     assert_eq!(row.size_cap, Some(5_000_000_000));
     assert_eq!(row.max_connections, Some(4));
 
@@ -86,6 +93,8 @@ async fn a_new_download_is_recorded_as_queued_with_what_was_asked_for() {
     assert_eq!(row.generation, 0);
     assert_eq!((row.retry_count, row.next_retry_at), (0, None));
     assert!(row.clean_stop && row.volume_syncs);
+    // Nobody has let it into the local network.
+    assert!(!row.private_allowed);
     assert_eq!((row.error_code, row.attention_kind), (None, None));
     assert!(row.created_at > 0 && row.created_at == row.updated_at);
     assert!(record.segments.is_empty());
@@ -101,6 +110,7 @@ async fn a_new_download_is_recorded_as_queued_with_what_was_asked_for() {
     assert_eq!(row.requested_by, RequestedBy::Typed);
     assert_eq!(row.conflict_policy, ConflictPolicy::Ask);
     assert_eq!((row.size_cap, row.max_connections), (None, None));
+    assert_eq!((row.expected_digest, row.digest_origin), (None, None));
 
     assert!(database.download(second + 1).await.unwrap().is_none());
 }
@@ -589,6 +599,14 @@ fn the_tables_refuse_what_is_beyond_the_limits_the_code_names() {
         )
         .unwrap();
 
+    // A reference digest is on record with where it came from, or not at all.
+    connection
+        .execute(
+            "UPDATE downloads SET expected_digest = 'sha-256:00', digest_origin = 'user' WHERE id = 1",
+            [],
+        )
+        .unwrap();
+
     for (column, limit) in TEXT_LIMITS {
         let set = |length: usize| {
             connection.execute(
@@ -615,7 +633,7 @@ fn the_tables_refuse_what_is_beyond_the_limits_the_code_names() {
 }
 
 #[test]
-fn every_text_column_has_a_limit_or_takes_one_of_a_few_words_and_none_is_binary() {
+fn every_column_that_takes_text_or_bytes_has_a_limit_or_takes_one_of_a_few_words() {
     let (_folder, path) = scratch_database();
     Database::open(&path).unwrap().close();
     let connection = raw(&path);
@@ -630,9 +648,19 @@ fn every_text_column_has_a_limit_or_takes_one_of_a_few_words_and_none_is_binary(
         .collect();
     assert_eq!(
         tables.iter().map(|(name, _)| name.as_str()).collect::<Vec<_>>(),
-        ["downloads", "segments", "settings"]
+        [
+            "attention_kinds",
+            "download_secrets",
+            "downloads",
+            "engine_secrets",
+            "events",
+            "segments",
+            "settings"
+        ]
     );
 
+    // The only binary columns of the database: the nonce and the sealed bytes of a secret.
+    let mut binary: Vec<String> = Vec::new();
     for (table, sql) in &tables {
         let mut columns = connection
             .prepare(&format!("PRAGMA table_info({table})"))
@@ -643,16 +671,23 @@ fn every_text_column_has_a_limit_or_takes_one_of_a_few_words_and_none_is_binary(
             .map(Result::unwrap)
             .collect();
         for (column, kind) in described {
-            assert!(kind != "BLOB" && kind != "ANY", "{table}.{column} is {kind}");
             assert!(
-                ["TEXT", "INTEGER"].contains(&kind.as_str()),
+                ["TEXT", "INTEGER", "BLOB"].contains(&kind.as_str()),
                 "{table}.{column} is {kind}"
             );
+            let limited = sql.contains(&format!("octet_length({column}) <="));
+            if kind == "BLOB" {
+                assert!(limited, "{table}.{column} takes bytes without a limit");
+                binary.push(format!("{table}.{column}"));
+            }
             if kind == "TEXT" {
-                let limited = sql.contains(&format!("octet_length({column}) <="));
                 let one_of_a_few_words = sql.contains(&format!("{column} IN ("));
+                // The words a download can wait under are rows of a table of their own.
+                let spaced_once = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+                let a_word_of_the_table =
+                    spaced_once.contains(&format!("{column} TEXT REFERENCES attention_kinds(word)"));
                 assert!(
-                    limited || one_of_a_few_words,
+                    limited || one_of_a_few_words || a_word_of_the_table,
                     "{table}.{column} takes text without a limit"
                 );
                 // The limits the code names are the ones of the tables.
@@ -667,15 +702,29 @@ fn every_text_column_has_a_limit_or_takes_one_of_a_few_words_and_none_is_binary(
             }
         }
     }
+    assert_eq!(
+        binary,
+        [
+            "download_secrets.nonce",
+            "download_secrets.ciphertext",
+            "engine_secrets.nonce",
+            "engine_secrets.ciphertext"
+        ]
+    );
 
     // And every limit the code names belongs to a column.
-    let downloads = &tables[0].1;
+    let downloads = &tables.iter().find(|(name, _)| name == "downloads").unwrap().1;
     for (column, _) in TEXT_LIMITS {
         assert!(
             downloads.contains(&format!("octet_length({column}) <=")),
             "{column}"
         );
     }
+    let events = &tables.iter().find(|(name, _)| name == "events").unwrap().1;
+    assert!(events.contains(&format!(
+        "octet_length(details) <= {}",
+        crate::EVENT_DETAILS_LIMIT
+    )));
 }
 
 #[test]
@@ -737,8 +786,9 @@ async fn a_database_of_the_first_version_gains_the_tables_and_keeps_its_settings
 
     let database = Database::open(&path).unwrap();
     assert_eq!(database.schema_version().await.unwrap(), LATEST_SCHEMA_VERSION);
-    // The tables of Phase 4C, and the word Phase 4D added to one of their lists.
-    assert_eq!(LATEST_SCHEMA_VERSION, 3);
+    // The tables of Phase 4C, the word Phase 4D added to one of their lists, and what Phase 5A
+    // added: the history, the tables of secrets and the table of words.
+    assert_eq!(LATEST_SCHEMA_VERSION, 4);
     assert_eq!(database.load_settings().await.unwrap().general.theme, Theme::Dark);
     let id = database
         .add_download(plain("http://example.org/a"))

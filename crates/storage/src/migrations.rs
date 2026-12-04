@@ -26,9 +26,15 @@ const MIGRATIONS: &[Migration] = &[
         version: 3,
         sql: include_str!("../migrations/0003_attention_proxy_setting.sql"),
     },
+    // Phase 5A: the history of a download, the tables of sealed secrets, the words a download can
+    // wait under as a table, two of them new, and two columns (docs/roadmap.md, D50 and D56).
+    Migration {
+        version: 4,
+        sql: include_str!("../migrations/0004_history_and_secrets.sql"),
+    },
 ];
 
-pub const LATEST_SCHEMA_VERSION: u32 = 3;
+pub const LATEST_SCHEMA_VERSION: u32 = 4;
 
 pub(crate) fn current_version(connection: &Connection) -> Result<u32, StorageError> {
     Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
@@ -158,8 +164,8 @@ mod tests {
         );
         assert!(refused.is_err());
 
-        apply(&mut connection).unwrap();
-        assert_eq!(current_version(&connection).unwrap(), LATEST_SCHEMA_VERSION);
+        apply_up_to(&mut connection, 3).unwrap();
+        assert_eq!(current_version(&connection).unwrap(), 3);
 
         // Every row is there with every value it had, under the number it had.
         assert_eq!(
@@ -252,6 +258,261 @@ mod tests {
                     )
                 } else {
                     insert
+                };
+                assert_eq!(
+                    database.execute(&insert, []).is_ok(),
+                    taken,
+                    "{column} = {word} in version {version}"
+                );
+            }
+        }
+    }
+
+    /// Two settings, one of them under a key no build of today knows.
+    const SETTINGS: &str = "INSERT INTO settings (key, value, updated_at)
+        VALUES ('general.theme', '\"dark\"', 5), ('a.key.of.another.build', '{\"kept\":true}', 6);";
+
+    /// The tables of a database of the fourth version.
+    const TABLES_OF_THE_FOURTH: [&str; 7] = [
+        "'attention_kinds'",
+        "'download_secrets'",
+        "'downloads'",
+        "'engine_secrets'",
+        "'events'",
+        "'segments'",
+        "'settings'",
+    ];
+
+    #[test]
+    fn the_fourth_migration_keeps_every_row_of_a_database_of_each_earlier_version() {
+        assert_eq!(LATEST_SCHEMA_VERSION, 4);
+        for version in 1..=3 {
+            // A database as a build of that version left it, with every table it had filled.
+            let mut connection = database_at(version);
+            connection.execute_batch(SETTINGS).unwrap();
+            if version >= 2 {
+                fill(&connection);
+            }
+            if version == 3 {
+                // The word that came with the third version is in use.
+                connection
+                    .execute(
+                        "UPDATE downloads SET attention_kind = 'proxy_setting' WHERE id = 12",
+                        [],
+                    )
+                    .unwrap();
+            }
+            let settings_before = rows(&connection, "SELECT * FROM settings ORDER BY key");
+            let (downloads_before, segments_before) = if version >= 2 {
+                (
+                    rows(&connection, "SELECT * FROM downloads ORDER BY id"),
+                    rows(&connection, "SELECT * FROM segments ORDER BY id"),
+                )
+            } else {
+                (Vec::new(), Vec::new())
+            };
+
+            apply(&mut connection).unwrap();
+            assert_eq!(current_version(&connection).unwrap(), 4, "from version {version}");
+
+            // Every row is there with every value it had, in its place and under its number.
+            assert_eq!(
+                rows(&connection, "SELECT * FROM settings ORDER BY key"),
+                settings_before,
+                "from version {version}"
+            );
+            let downloads_after = rows(&connection, "SELECT * FROM downloads ORDER BY id");
+            assert_eq!(
+                downloads_after.len(),
+                downloads_before.len(),
+                "from version {version}"
+            );
+            for (after, before) in downloads_after.iter().zip(&downloads_before) {
+                assert_eq!(after.len(), before.len() + 2, "two columns are new");
+                assert_eq!(after[..before.len()], before[..], "from version {version}");
+            }
+            assert_eq!(
+                rows(&connection, "SELECT * FROM segments ORDER BY id"),
+                segments_before,
+                "from version {version}"
+            );
+            // The two new columns: nobody was let into the local network, and a digest that was
+            // on record was the user's, because nothing else could put one there.
+            if version >= 2 {
+                assert_eq!(
+                    rows(
+                        &connection,
+                        "SELECT id, expected_digest, private_allowed, digest_origin FROM downloads ORDER BY id"
+                    ),
+                    [
+                        ["7", "NULL", "0", "NULL"],
+                        ["9", "'aa'", "0", "'user'"],
+                        ["12", "NULL", "0", "NULL"]
+                    ],
+                    "from version {version}"
+                );
+            }
+            // No history is made up for what happened before there was one.
+            assert_eq!(rows(&connection, "SELECT count(*) FROM events"), [["0"]]);
+            // Nothing points at a row that is not there, the file is in order, and nothing of
+            // the making is left behind.
+            assert!(rows(&connection, "PRAGMA foreign_key_check").is_empty());
+            assert_eq!(rows(&connection, "PRAGMA integrity_check"), [["'ok'"]]);
+            assert_eq!(
+                rows(
+                    &connection,
+                    "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name"
+                ),
+                TABLES_OF_THE_FOURTH.map(|name| [name]),
+                "from version {version}"
+            );
+
+            // The two new words are taken, the old ones still are, and a word that is none is
+            // refused, now by the table of words.
+            connection
+                .execute(
+                    "INSERT INTO downloads (id, url, filename, destination, status, created_at, updated_at, url_hash)
+                     VALUES (100, 'http://files.example/new.bin', '', 'C:\\Downloads', 'needs_attention', 1, 1, 1)",
+                    [],
+                )
+                .unwrap();
+            for word in [
+                "cannot_continue",
+                "digest_mismatch",
+                "proxy_setting",
+                "url_expired",
+            ] {
+                connection
+                    .execute("UPDATE downloads SET attention_kind = ?1 WHERE id = 100", [word])
+                    .unwrap_or_else(|error| panic!("{word}: {error}"));
+            }
+            assert!(
+                connection
+                    .execute(
+                        "UPDATE downloads SET attention_kind = 'anything' WHERE id = 100",
+                        []
+                    )
+                    .is_err()
+            );
+            // A word that a download waits under cannot be taken out of the table.
+            assert!(
+                connection
+                    .execute("DELETE FROM attention_kinds WHERE word = 'url_expired'", [])
+                    .is_err()
+            );
+
+            // What belongs to a download goes with it: its parts, its history and its secret.
+            connection
+                .execute_batch(
+                    "INSERT INTO segments (download_id, start_byte, end_byte) VALUES (100, 0, 9);
+                     INSERT INTO events (download_id, event_type, timestamp) VALUES (100, 'added', 1);
+                     INSERT INTO download_secrets (download_id, nonce, ciphertext) VALUES (100, x'00', x'01');
+                     DELETE FROM downloads;",
+                )
+                .unwrap();
+            for table in ["downloads", "segments", "events", "download_secrets"] {
+                assert_eq!(
+                    rows(&connection, &format!("SELECT count(*) FROM {table}")),
+                    [["0"]],
+                    "{table}, from version {version}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_fourth_migration_adds_two_columns_and_one_reference_and_changes_nothing_else_of_the_two_tables() {
+        let before = database_at(3);
+        let after = database_at(4);
+
+        // Name, type, whether it may be empty, its default, and its place in the key.
+        let columns = |connection: &Connection, table: &str| {
+            rows(
+                connection,
+                &format!("SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('{table}')"),
+            )
+        };
+        let mut expected = columns(&before, "downloads");
+        expected.push(
+            ["'private_allowed'", "'INTEGER'", "1", "'0'", "0"]
+                .map(str::to_owned)
+                .to_vec(),
+        );
+        expected.push(
+            ["'digest_origin'", "'TEXT'", "0", "NULL", "0"]
+                .map(str::to_owned)
+                .to_vec(),
+        );
+        assert_eq!(columns(&after, "downloads"), expected);
+        assert_eq!(columns(&after, "segments"), columns(&before, "segments"));
+
+        // What a table refers to, and what becomes of a row whose target goes.
+        let references = |connection: &Connection, table: &str| {
+            let mut found = rows(
+                connection,
+                &format!(
+                    "SELECT \"table\", \"from\", \"to\", on_update, on_delete FROM pragma_foreign_key_list('{table}')"
+                ),
+            );
+            found.sort();
+            found
+        };
+        let mut expected = references(&before, "downloads");
+        expected.push(
+            [
+                "'attention_kinds'",
+                "'attention_kind'",
+                "'word'",
+                "'NO ACTION'",
+                "'NO ACTION'",
+            ]
+            .map(str::to_owned)
+            .to_vec(),
+        );
+        expected.sort();
+        assert_eq!(references(&after, "downloads"), expected);
+        assert_eq!(references(&after, "segments"), references(&before, "segments"));
+        assert_eq!(
+            references(&after, "events"),
+            [["'downloads'", "'download_id'", "'id'", "'NO ACTION'", "'CASCADE'"]]
+        );
+        assert_eq!(
+            references(&after, "download_secrets"),
+            [["'downloads'", "'download_id'", "'id'", "'NO ACTION'", "'CASCADE'"]]
+        );
+
+        for table in ["downloads", "segments"] {
+            let indexes = format!(
+                "SELECT name, \"unique\", origin, partial FROM pragma_index_list('{table}') ORDER BY name"
+            );
+            assert_eq!(rows(&after, &indexes), rows(&before, &indexes), "{table}");
+        }
+        for table in TABLES_OF_THE_FOURTH {
+            let strict = format!("SELECT strict FROM pragma_table_list({table})");
+            assert_eq!(rows(&after, &strict), [["1"]], "{table}");
+        }
+
+        // The words of every other list are the ones they were.
+        for (column, word, taken) in [
+            ("status", "'paused'", true),
+            ("status", "'digest_mismatch'", false),
+            ("source_kind", "'media_native'", true),
+            ("range_support", "'maybe'", false),
+            ("integrity", "'size_verified'", true),
+            ("origin", "'captured'", true),
+            ("origin", "'proxy'", false),
+        ] {
+            for (database, version) in [(&before, 3), (&after, 4)] {
+                let insert = if column == "status" {
+                    format!(
+                        "INSERT INTO downloads (url, filename, destination, status, created_at, updated_at, url_hash)
+                         VALUES ('u', 'f', 'd', {word}, 0, 0, 0)"
+                    )
+                } else {
+                    format!(
+                        "INSERT INTO downloads (url, filename, destination, status, created_at, updated_at, url_hash, {column})
+                         VALUES ('u', 'f', 'd', 'queued', 0, 0, 0, {word})"
+                    )
                 };
                 assert_eq!(
                     database.execute(&insert, []).is_ok(),

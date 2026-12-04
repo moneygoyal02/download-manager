@@ -85,4 +85,28 @@ mod tests {
             .unwrap_err();
         assert!(error.to_string().contains("no such function"), "{error}");
     }
+
+    /// Since Phase 5A the words a download can wait under are held by a reference to a table of
+    /// words and no longer by a list in the column (docs/database.md, section 3.4). A reference
+    /// holds only on a connection that enforces references, so the one that writes has to.
+    #[test]
+    fn the_connection_that_writes_enforces_references() {
+        let folder = test_support::scratch_dir();
+        let connection = open_writer(&folder.path().join("test.sqlite3")).unwrap();
+
+        let enforced: i64 = connection
+            .pragma_query_value(None, "foreign_keys", |row| row.get(0))
+            .unwrap();
+        assert_eq!(enforced, 1);
+        let insert = |word: &str| {
+            connection.execute(
+                "INSERT INTO downloads
+                   (url, filename, destination, status, created_at, updated_at, url_hash, attention_kind)
+                 VALUES ('http://example.org/a', '', 'C:\\Downloads', 'needs_attention', 0, 0, 0, ?1)",
+                [word],
+            )
+        };
+        assert!(insert("url_expired").is_ok());
+        assert!(insert("a word no build knows").is_err());
+    }
 }

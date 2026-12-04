@@ -12,6 +12,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
 
 use crate::StorageError;
+use crate::events::{self, EventKind, StateChange};
 
 /// The limit in bytes of every column of `downloads` that takes text from outside
 /// (docs/database.md, section 3.1). The table has the same limits as constraints; a test compares
@@ -61,6 +62,39 @@ impl RequestedBy {
     }
 }
 
+/// Where the digest came from that the finished file must have (docs/database.md, section 3.4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DigestOrigin {
+    /// The user gave it.
+    User,
+    /// A server stated it with the file.
+    Server,
+    /// It was found in the text of a checksum file the user supplied.
+    ChecksumText,
+}
+
+impl DigestOrigin {
+    /// Every origin, in the order of the enumeration.
+    pub const ALL: &'static [Self] = &[Self::User, Self::Server, Self::ChecksumText];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::User => "user",
+            Self::Server => "server",
+            Self::ChecksumText => "checksum_text",
+        }
+    }
+}
+
+/// The digest the finished file must have, with where it came from. The two are on record
+/// together or not at all, and the table holds them to that.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReferenceDigest {
+    /// The digest, as `sha-256:<hex>`.
+    pub text: String,
+    pub origin: DigestOrigin,
+}
+
 /// How firmly a write is on the disk when the call returns (docs/database.md, section 5).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Durability {
@@ -84,8 +118,8 @@ pub struct NewDownload {
     pub requested_by: RequestedBy,
     pub referrer: Option<String>,
     pub conflict_policy: ConflictPolicy,
-    /// The digest the finished file must have, as `sha-256:<hex>`.
-    pub expected_digest: Option<String>,
+    /// The digest the finished file must have.
+    pub expected_digest: Option<ReferenceDigest>,
     pub size_cap: Option<u64>,
     pub max_connections: Option<u32>,
 }
@@ -134,6 +168,8 @@ pub struct DownloadRow {
     pub max_connections: Option<u32>,
     pub conflict_policy: ConflictPolicy,
     pub expected_digest: Option<String>,
+    /// Where `expected_digest` came from. There with it, and only with it.
+    pub digest_origin: Option<DigestOrigin>,
     pub actual_digest: Option<String>,
     pub integrity: IntegrityLevel,
     pub retry_count: u32,
@@ -143,6 +179,9 @@ pub struct DownloadRow {
     pub requested_by: RequestedBy,
     pub size_cap: Option<u64>,
     pub volume_syncs: bool,
+    /// The user let this one download reach the local network, although it was captured from a
+    /// page (docs/security.md, section 4). It holds for this download and for no other.
+    pub private_allowed: bool,
 }
 
 /// A download as it is recorded, with the parts of its file.
@@ -171,6 +210,11 @@ pub struct DownloadPatch {
     columns: Vec<(&'static str, Value)>,
     segments: Option<Vec<SegmentRow>>,
     only_in_generation: Option<u64>,
+    /// The state the patch names, if it names one: it is written with a row of `events`.
+    state: Option<DownloadState>,
+    /// The reason and the decision the patch names with it. They go into that row.
+    error_code: Option<ErrorCode>,
+    attention_kind: Option<AttentionKind>,
 }
 
 fn text(value: &str) -> Value {
@@ -211,8 +255,12 @@ impl DownloadPatch {
         self
     }
 
+    /// The state of the download. A patch that names one writes a row of `events` in the same
+    /// transaction: the state and what happened are on the disk together, or neither is
+    /// (docs/database.md, section 5).
     #[must_use]
-    pub fn status(self, status: DownloadState) -> Self {
+    pub fn status(mut self, status: DownloadState) -> Self {
+        self.state = Some(status);
         self.set("status", text(status.as_str()))
     }
 
@@ -258,7 +306,8 @@ impl DownloadPatch {
 
     /// Why the download stopped, or that nothing is wrong with it.
     #[must_use]
-    pub fn error(self, error: Option<(ErrorCode, &str)>) -> Self {
+    pub fn error(mut self, error: Option<(ErrorCode, &str)>) -> Self {
+        self.error_code = error.map(|(code, _)| code);
         match error {
             Some((code, detail)) => self
                 .set("error_code", text(code.as_str()))
@@ -271,7 +320,8 @@ impl DownloadPatch {
 
     /// What the download waits for, or that it waits for nothing.
     #[must_use]
-    pub fn attention(self, kind: Option<AttentionKind>) -> Self {
+    pub fn attention(mut self, kind: Option<AttentionKind>) -> Self {
+        self.attention_kind = kind;
         self.set(
             "attention_kind",
             kind.map_or(Value::Null, |kind| text(kind.as_str())),
@@ -315,6 +365,19 @@ impl DownloadPatch {
         self.set("conflict_policy", text(policy.as_str()))
     }
 
+    /// The digest the finished file must have and where it came from, or that there is none.
+    #[must_use]
+    pub fn expected_digest(self, digest: Option<(&str, DigestOrigin)>) -> Self {
+        match digest {
+            Some((digest, origin)) => self
+                .set("expected_digest", text(digest))
+                .set("digest_origin", text(origin.as_str())),
+            None => self
+                .set("expected_digest", Value::Null)
+                .set("digest_origin", Value::Null),
+        }
+    }
+
     #[must_use]
     pub fn actual_digest(self, digest: Option<&str>) -> Self {
         self.set("actual_digest", optional_text(digest))
@@ -343,6 +406,22 @@ impl DownloadPatch {
     #[must_use]
     pub fn volume_syncs(self, syncs: bool) -> Self {
         self.set("volume_syncs", Value::Integer(i64::from(syncs)))
+    }
+
+    /// Whether the user let this one download reach the local network.
+    #[must_use]
+    pub fn private_allowed(self, allowed: bool) -> Self {
+        self.set("private_allowed", Value::Integer(i64::from(allowed)))
+    }
+
+    /// What the patch says of the state, for the row of `events` that goes with it. `None` if
+    /// it names no state.
+    fn state_change(&self) -> Option<StateChange> {
+        self.state.map(|state| StateChange {
+            state,
+            error: self.error_code,
+            attention: self.attention_kind,
+        })
     }
 
     /// Refuses a text that is longer than its column allows, before anything is written.
@@ -412,7 +491,7 @@ pub(crate) fn add(connection: &mut Connection, new: &NewDownload, now: i64) -> R
         check_text("referrer", referrer)?;
     }
     if let Some(digest) = &new.expected_digest {
-        check_text("expected_digest", digest)?;
+        check_text("expected_digest", &digest.text)?;
     }
     let size_cap = match new.size_cap {
         Some(cap) => whole(cap, "size_cap")?,
@@ -424,8 +503,8 @@ pub(crate) fn add(connection: &mut Connection, new: &NewDownload, now: i64) -> R
         transaction.execute(
             "INSERT INTO downloads
                (url, filename, destination, status, created_at, updated_at, url_hash, referrer,
-                conflict_policy, expected_digest, max_connections, origin, size_cap)
-             VALUES (?1, ?2, ?3, 'queued', ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                conflict_policy, expected_digest, digest_origin, max_connections, origin, size_cap)
+             VALUES (?1, ?2, ?3, 'queued', ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 new.url,
                 wanted_name,
@@ -434,13 +513,16 @@ pub(crate) fn add(connection: &mut Connection, new: &NewDownload, now: i64) -> R
                 url_hash(&new.url),
                 new.referrer,
                 new.conflict_policy.as_str(),
-                new.expected_digest,
+                new.expected_digest.as_ref().map(|digest| digest.text.as_str()),
+                new.expected_digest.as_ref().map(|digest| digest.origin.as_str()),
                 new.max_connections,
                 new.requested_by.as_str(),
                 size_cap,
             ],
         )?;
         let id = transaction.last_insert_rowid();
+        // The record and the row that says it was added are there together, or neither is.
+        events::insert(&transaction, Some(id), EventKind::Added, None, now)?;
         transaction.commit()?;
         Ok(id)
     })
@@ -480,6 +562,13 @@ fn apply(
     let changed = transaction.execute(&statement, params_from_iter(values))?;
     if changed == 0 {
         return Ok(false);
+    }
+    // A state is never written alone: what happened goes into `events` in this transaction. A
+    // patch that changed no row, because the download is gone or in another generation, says
+    // nothing there either.
+    if let Some(change) = patch.state_change() {
+        let details = events::state_details(&change)?;
+        events::insert(transaction, Some(id), EventKind::State, Some(&details), now)?;
     }
 
     if let Some(segments) = &patch.segments {
@@ -544,8 +633,9 @@ pub(crate) fn checkpoint(
 const COLUMNS: &str = "id, url, filename, base_name, destination, total_size, downloaded_size, status, \
      created_at, updated_at, etag, last_modified, content_type, error_code, error_detail, \
      attention_kind, final_url, referrer, part_path, completed_at, range_support, identity, \
-     generation, max_connections, conflict_policy, expected_digest, actual_digest, integrity, \
-     retry_count, next_retry_at, clean_stop, part_fingerprint, origin, size_cap, volume_syncs";
+     generation, max_connections, conflict_policy, expected_digest, digest_origin, actual_digest, \
+     integrity, retry_count, next_retry_at, clean_stop, part_fingerprint, origin, size_cap, \
+     volume_syncs, private_allowed";
 
 /// A word of a vocabulary, read back from its column.
 fn word<T: Copy>(
@@ -583,6 +673,7 @@ fn read_row(row: &Row<'_>) -> Result<DownloadRow, StorageError> {
     let conflict_policy: String = row.get("conflict_policy")?;
     let integrity: String = row.get("integrity")?;
     let origin: String = row.get("origin")?;
+    let digest_origin: Option<String> = row.get("digest_origin")?;
     let max_connections: Option<i64> = row.get("max_connections")?;
     let retry_count: i64 = row.get("retry_count")?;
 
@@ -639,6 +730,9 @@ fn read_row(row: &Row<'_>) -> Result<DownloadRow, StorageError> {
             ConflictPolicy::as_str,
         )?,
         expected_digest: row.get("expected_digest")?,
+        digest_origin: digest_origin
+            .map(|origin| word("digest_origin", &origin, DigestOrigin::ALL, DigestOrigin::as_str))
+            .transpose()?,
         actual_digest: row.get("actual_digest")?,
         integrity: word(
             "integrity",
@@ -661,6 +755,7 @@ fn read_row(row: &Row<'_>) -> Result<DownloadRow, StorageError> {
         )?,
         size_cap: optional_unsigned("size_cap", row.get("size_cap")?)?,
         volume_syncs: row.get::<_, i64>("volume_syncs")? != 0,
+        private_allowed: row.get::<_, i64>("private_allowed")? != 0,
     })
 }
 
@@ -718,9 +813,9 @@ pub(crate) fn list(connection: &Connection) -> Result<Vec<DownloadRow>, StorageE
 }
 
 /// What the start of an engine does with the record of the run before it: a download that was at
-/// work becomes `queued` and is marked as not stopped cleanly; one whose file was being finished
-/// is named, for its engine to look at what is on the disk. One transaction, with full
-/// durability.
+/// work becomes `queued`, with the row of `events` that says so, and is marked as not stopped
+/// cleanly; one whose file was being finished is named, for its engine to look at what is on the
+/// disk. One transaction, with full durability.
 pub(crate) fn recover(connection: &mut Connection, now: i64) -> Result<Recovered, StorageError> {
     with_durability(connection, Durability::Full, |connection| {
         let transaction = connection.transaction()?;
@@ -736,6 +831,21 @@ pub(crate) fn recover(connection: &mut Connection, now: i64) -> Result<Recovered
             ids.sort_unstable();
             ids
         };
+        // Their state changed, so `events` says so, in this transaction.
+        let queued_again = events::state_details(&StateChange {
+            state: DownloadState::Queued,
+            error: None,
+            attention: None,
+        })?;
+        for id in &interrupted {
+            events::insert(
+                &transaction,
+                Some(*id),
+                EventKind::State,
+                Some(&queued_again),
+                now,
+            )?;
+        }
         let verifying = {
             let mut statement =
                 transaction.prepare("SELECT id FROM downloads WHERE status = 'verifying' ORDER BY id")?;
