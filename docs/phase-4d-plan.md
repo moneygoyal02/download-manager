@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | **Approved by the owner on 2026-12-03**, including the seven differences of section 2.6, with the answers recorded in section 14 (decisions D41 to D46 of `roadmap.md`). Not yet begun |
-| Revision | 2 (2026-12-03): the owner's answers recorded in section 14; sections 1 to 13 are the plan as it was presented and approved, unchanged. Revision 1 (2026-12-03): the plan as presented |
+| Status | **Approved by the owner on 2026-12-03**, including the seven differences of section 2.6, with the answers recorded in section 14 (decisions D41 to D46 of `roadmap.md`). **Built, tested and measured on Windows (`reports/phase-4d.md`), and not yet delivered:** the disk writes passed the line of Decision D on 2026-12-04, and the closing run waits for the owner's word (section 14.2) |
+| Revision | 3 (2026-12-04): what was decided while the phase was built (section 14.1), and what did not go as the plan says (section 14.2); sections 1 to 13 are the plan as it was presented and approved, unchanged. Revision 2 (2026-12-03): the owner's answers recorded in section 14. Revision 1 (2026-12-03): the plan as presented |
 | Builds on | `roadmap.md` §4 (row 4D) and D25, `download-engine.md` §12 and §15, `security.md` §3, §4 and §8, `architecture.md` §18.1 (PR-2), §18.2 and §18.3, `phase-4b-plan.md` §2.2, `reports/phase-4c.md` |
 
 ## 1. Scope, conditions and order
@@ -273,3 +273,10 @@ What step 8 built beyond what sections 4.4 and 5 say, each put to the owner with
 - **An entry of the system's list that is not understood is left out,** and the report says which: a host it was meant for then goes through the proxy, which is never more direct than the setting says. An *address of a proxy* that is not understood is not left out: the download waits.
 - **`socks=` in the setting of Windows** means a proxy Windows speaks SOCKS4 to, which the engine does not speak. Where a source would have to go through it, the download waits and says how a SOCKS5 proxy is named to the engine.
 - **A download that is taken up again** while the setting cannot be followed waits with its record as it was: it ends before it looks at its file.
+
+### 14.2 What did not go as this plan says (2026-12-04)
+
+Both are put to the owner with the report (`reports/phase-4d.md`, sections 1.3, 6.5 and 7.1).
+
+- **Section 7 promises that the engine's existing tests run once more through a proxy of each kind. Section 5 names no step for it,** and I built none until step 10 was closed and I read section 7 again. It was built then, as commits of their own. It found two faults of the engine that are older than this phase, a silence in the middle of a body that the stall timeout did not notice (since Phase 4A) and a connection that worked and ended before the others had answered (since Phase 4B), and three faults of the proxy of the tests. All five are repaired.
+- **Decision D: the count of the disk writes passed the line.** About 30 GiB were expected, with a stop at 45, "counted while the work goes on". The work of the first point was not in the estimate: some thirty rounds of the two test programs and some forty rebuilds of them. I did not keep the count while it went on. Counted afterwards, the phase stands between 46 and 55 GiB. I stopped before the closing run of every check on the final tree, which is about 6 GiB more, and asked.
