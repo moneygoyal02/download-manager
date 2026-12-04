@@ -1,8 +1,9 @@
 # Builds and tests on every push. The repository has a remote since 2026-12-03. The first run
 # failed in all three jobs while their tools were set up, before anything was compiled
 # (docs/roadmap.md, D39): Corepack could not start pnpm 12, and the macOS image the job named had
-# been retired. This is the workflow after that repair. No job has passed yet: every run so far
-# got further than the one before it, and D39 says what each of them found.
+# been retired. This is the workflow after that repair. The Windows job passed for the first
+# time in the run of `b429d2e`; the Linux and the macOS job have not passed yet, and D39 says
+# what each run found.
 #
 # A system counts as supported only when its job has passed, including the audit of the built
 # program and, where it exists for that system, the page isolation self-test.
@@ -174,27 +175,41 @@ jobs:
           pnpm test
       - name: Release build
         run: pnpm build
+      # What every test run of this job prints is kept in a file beside the log, so that the
+      # last step can put the tests that failed, with what they said, on the summary page of
+      # the run. `shell: bash` is what makes a step fail when the program in front of `tee`
+      # fails.
       - name: Rust checks
+        shell: bash
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
           # As in the Windows job: every test program runs, also after one of them has failed.
-          cargo test --workspace --no-fail-fast
-          cargo test --package dlm-desktop --features tauri/custom-protocol
+          cargo test --workspace --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/tests-workspace.log"
+          cargo test --package dlm-desktop --features tauri/custom-protocol 2>&1 | tee "$RUNNER_TEMP/tests-desktop.log"
           # The harness has one optional feature, for measurements. Its code is checked too.
           cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
-          cargo test --package dlm-engine --features measurement
+          cargo test --package dlm-engine --features measurement 2>&1 | tee "$RUNNER_TEMP/tests-measurement.log"
       # The same tests of the engine with engines that keep no records (see the Windows job).
+      # This step and the ones after it run whatever the steps before them found: a run names
+      # every failure it can.
       - name: Engine tests without records
-        run: DLM_TESTS_WITHOUT_RECORDS=1 cargo test --package download-engine --test engine
-      # And once more through a proxy of each kind (see the Windows job). Written for Phase 4D; not
-      # yet tried on a runner.
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          DLM_TESTS_WITHOUT_RECORDS=1 cargo test --package download-engine --test engine 2>&1 \
+            | tee "$RUNNER_TEMP/tests-without-records.log"
+      # And once more through a proxy of each kind (see the Windows job). It passed on Windows and
+      # on macOS in the run of `b429d2e`. On Linux it has not run yet: the step before it failed.
       - name: Engine tests through a proxy of each kind
+        if: ${{ !cancelled() }}
+        shell: bash
         run: |
           failed=0
           for kind in http socks5 https; do
             DLM_TESTS_THROUGH_A_PROXY="$kind" cargo test --package download-engine \
-              --test engine --test resumption --no-fail-fast || failed=1
+              --test engine --test resumption --no-fail-fast 2>&1 \
+              | tee "$RUNNER_TEMP/tests-through-$kind.log" || failed=1
           done
           exit "$failed"
       # On Linux the system's proxy setting is the environment of the process
@@ -205,6 +220,7 @@ jobs:
       # nothing else of the job is pointed at a proxy that does not exist. Written for Phase 4D;
       # not yet tried on a runner.
       - name: The proxy variables of the environment
+        if: ${{ !cancelled() }}
         env:
           HTTPS_PROXY: "http://proxy.invalid:3128"
           NO_PROXY: "localhost,.internal.example"
@@ -214,27 +230,77 @@ jobs:
       # of the three runs whatever the one before it found: an audit without a baseline prints
       # what it would record, and one run of this job then shows all three for the review.
       - name: Project rules
+        if: ${{ !cancelled() }}
+        shell: bash
         run: |
-          cargo xtask check-types
-          cargo xtask check-architecture
-          cargo xtask licenses
           failed=0
+          cargo xtask check-types || failed=1
+          cargo xtask check-architecture || failed=1
+          cargo xtask licenses || failed=1
           for program in engine-tests desktop engine; do
-            cargo xtask audit-binary "$program" || failed=1
+            cargo xtask audit-binary "$program" 2>&1 | tee "$RUNNER_TEMP/audit-$program.log" || failed=1
+          done
+          # An audit without a baseline prints the file it would record, between two lines that
+          # mark it. Each such file goes on the summary page of the run, whole and without the
+          # colours of the log, so that it can be copied from there for the review.
+          for program in engine-tests desktop engine; do
+            plain="$(sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' "$RUNNER_TEMP/audit-$program.log")"
+            file="$(printf '%s\n' "$plain" | awk '/^----- end of the baseline -----$/ { show = 0 } show { print } /^----- the baseline as it would be recorded -----$/ { show = 1 }')"
+            if [ -n "$file" ]; then
+              {
+                echo "### The baseline of \`$program\` as this system would record it"
+                echo
+                printf '%s\n' "$plain" | grep -m 1 'would write this to' || true
+                echo
+                echo '```text'
+                printf '%s\n' "$file"
+                echo '```'
+                echo
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
           done
           exit "$failed"
       # The engine's tests talk to servers on the loopback interface and to nothing else. Here they
       # run once more in a network namespace that has only that interface: no route to the outside
       # exists, so a test that tried to leave the machine would fail instead of passing unnoticed.
-      # Written before the first run of this workflow; not yet tried. It runs whatever the steps
-      # before it found: the audits fail until their baselines are recorded, and what this step
-      # shows should not have to wait for that.
+      # It passed in the run of `b429d2e`. It runs whatever the steps before it found: the audits
+      # fail until their baselines are recorded, and what this step shows should not have to wait
+      # for that.
       - name: Engine tests without a route to the outside
         if: ${{ !cancelled() }}
+        shell: bash
         run: |
           packages="--package network-manager --package segment-manager --package resource-manager --package download-engine --package dlm-engine"
           cargo test --locked $packages --no-run
-          sudo unshare --net -- sh -c "ip link set lo up && exec sudo -u '$USER' env PATH='$PATH' HOME='$HOME' cargo test --locked --offline $packages"
+          sudo unshare --net -- sh -c "ip link set lo up && exec sudo -u '$USER' env PATH='$PATH' HOME='$HOME' cargo test --locked --offline $packages" 2>&1 \
+            | tee "$RUNNER_TEMP/tests-without-a-route.log"
+      # The summary page of a run shows, without the log, which tests failed and what they said:
+      # what each test program printed between its line `failures:` and its result.
+      - name: What failed, for the summary page of the run
+        if: ${{ failure() }}
+        shell: bash
+        run: |
+          {
+            echo "### Tests that failed in this job"
+            echo
+            found=0
+            for log in "$RUNNER_TEMP"/tests-*.log; do
+              [ -f "$log" ] || continue
+              said="$(sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' "$log" | awk '/^failures:$/ { show = 1 } show { print } /^test result:/ { show = 0 }' | head -n 300 || true)"
+              if [ -n "$said" ]; then
+                found=1
+                echo "From \`$(basename "$log" .log)\`:"
+                echo
+                echo '```text'
+                printf '%s\n' "$said"
+                echo '```'
+                echo
+              fi
+            done
+            if [ "$found" = 0 ]; then
+              echo "No test program printed a failure. The step that failed says why in its log."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
   macos:
     # Fewer runs: this runner is the expensive one.
@@ -265,53 +331,116 @@ jobs:
           pnpm test
       - name: Release build
         run: pnpm build
+      # What every test run of this job prints is kept in a file beside the log, so that the
+      # last step can put the tests that failed, with what they said, on the summary page of
+      # the run. `shell: bash` is what makes a step fail when the program in front of `tee`
+      # fails.
       - name: Rust checks
+        shell: bash
         run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
           # As in the Windows job: every test program runs, also after one of them has failed.
-          cargo test --workspace --no-fail-fast
-          cargo test --package dlm-desktop --features tauri/custom-protocol
+          cargo test --workspace --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/tests-workspace.log"
+          cargo test --package dlm-desktop --features tauri/custom-protocol 2>&1 | tee "$RUNNER_TEMP/tests-desktop.log"
           # The harness has one optional feature, for measurements. Its code is checked too.
           cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
-          cargo test --package dlm-engine --features measurement
+          cargo test --package dlm-engine --features measurement 2>&1 | tee "$RUNNER_TEMP/tests-measurement.log"
       # The same tests of the engine with engines that keep no records (see the Windows job).
+      # This step and the ones after it run whatever the steps before them found: a run names
+      # every failure it can.
       - name: Engine tests without records
-        run: DLM_TESTS_WITHOUT_RECORDS=1 cargo test --package download-engine --test engine
-      # And once more through a proxy of each kind (see the Windows job). Written for Phase 4D; not
-      # yet tried on a runner.
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          DLM_TESTS_WITHOUT_RECORDS=1 cargo test --package download-engine --test engine 2>&1 \
+            | tee "$RUNNER_TEMP/tests-without-records.log"
+      # And once more through a proxy of each kind (see the Windows job). It passed on Windows and
+      # on macOS in the run of `b429d2e`. On Linux it has not run yet: the step before it failed.
       - name: Engine tests through a proxy of each kind
+        if: ${{ !cancelled() }}
+        shell: bash
         run: |
           failed=0
           for kind in http socks5 https; do
             DLM_TESTS_THROUGH_A_PROXY="$kind" cargo test --package download-engine \
-              --test engine --test resumption --no-fail-fast || failed=1
+              --test engine --test resumption --no-fail-fast 2>&1 \
+              | tee "$RUNNER_TEMP/tests-through-$kind.log" || failed=1
           done
           exit "$failed"
       # The audits fail here until a baseline has been recorded on this system and reviewed. Each
       # of the three runs whatever the one before it found: an audit without a baseline prints
       # what it would record, and one run of this job then shows all three for the review.
       - name: Project rules
+        if: ${{ !cancelled() }}
+        shell: bash
         run: |
-          cargo xtask check-types
-          cargo xtask check-architecture
-          cargo xtask licenses
           failed=0
+          cargo xtask check-types || failed=1
+          cargo xtask check-architecture || failed=1
+          cargo xtask licenses || failed=1
           for program in engine-tests desktop engine; do
-            cargo xtask audit-binary "$program" || failed=1
+            cargo xtask audit-binary "$program" 2>&1 | tee "$RUNNER_TEMP/audit-$program.log" || failed=1
+          done
+          # An audit without a baseline prints the file it would record, between two lines that
+          # mark it. Each such file goes on the summary page of the run, whole and without the
+          # colours of the log, so that it can be copied from there for the review.
+          for program in engine-tests desktop engine; do
+            plain="$(sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' "$RUNNER_TEMP/audit-$program.log")"
+            file="$(printf '%s\n' "$plain" | awk '/^----- end of the baseline -----$/ { show = 0 } show { print } /^----- the baseline as it would be recorded -----$/ { show = 1 }')"
+            if [ -n "$file" ]; then
+              {
+                echo "### The baseline of \`$program\` as this system would record it"
+                echo
+                printf '%s\n' "$plain" | grep -m 1 'would write this to' || true
+                echo
+                echo '```text'
+                printf '%s\n' "$file"
+                echo '```'
+                echo
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
           done
           exit "$failed"
       # The same idea as on Linux, with the system's sandbox: the tests may use the loopback
-      # interface and local sockets of the system, and no other network. Written before the first
-      # run of this workflow; not yet tried. Like its counterpart on Linux, it runs whatever the
-      # steps before it found.
+      # interface and local sockets of the system, and no other network. It passed in the run of
+      # `b429d2e`. Like its counterpart on Linux, it runs whatever the steps before it found.
       - name: Engine tests in a sandbox without the network
         if: ${{ !cancelled() }}
+        shell: bash
         run: |
           packages="--package network-manager --package segment-manager --package resource-manager --package download-engine --package dlm-engine"
           cargo test --locked $packages --no-run
           sandbox-exec -p '(version 1) (allow default) (deny network*) (allow network* (local ip "localhost:*")) (allow network* (remote ip "localhost:*")) (allow network* (remote unix-socket))' \
-            cargo test --locked --offline $packages
+            cargo test --locked --offline $packages 2>&1 \
+            | tee "$RUNNER_TEMP/tests-in-a-sandbox.log"
+      # The summary page of a run shows, without the log, which tests failed and what they said:
+      # what each test program printed between its line `failures:` and its result.
+      - name: What failed, for the summary page of the run
+        if: ${{ failure() }}
+        shell: bash
+        run: |
+          {
+            echo "### Tests that failed in this job"
+            echo
+            found=0
+            for log in "$RUNNER_TEMP"/tests-*.log; do
+              [ -f "$log" ] || continue
+              said="$(sed -E $'s/\x1b\\[[0-9;]*[A-Za-z]//g' "$log" | awk '/^failures:$/ { show = 1 } show { print } /^test result:/ { show = 0 }' | head -n 300 || true)"
+              if [ -n "$said" ]; then
+                found=1
+                echo "From \`$(basename "$log" .log)\`:"
+                echo
+                echo '```text'
+                printf '%s\n' "$said"
+                echo '```'
+                echo
+              fi
+            done
+            if [ "$found" = 0 ]; then
+              echo "No test program printed a failure. The step that failed says why in its log."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
 
   # Started by hand only: "Run workflow" with the box `stress` ticked. About an hour on each system.
   #
