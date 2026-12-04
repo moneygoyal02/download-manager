@@ -1,0 +1,44 @@
+# What `engine` imports from the operating system on macos-aarch64.
+# Recorded with `cargo xtask audit-binary engine --record` and reviewed by a person.
+# 
+# [libraries]     every library the program is linked against
+# [network]       operating-system networking functions
+# [certificates]  functions of the system's certificate stores and of its own verifier
+# [process]       functions that start another program
+# [dynamic]       functions that load code or system components at run time
+# [registry]      functions of the registry of Windows, which holds the settings of the
+#                 system and of the user
+# 
+# Every entry in the last five sections carries the reason it is present. A difference
+# between this file and a built program fails `cargo xtask audit-binary engine`.
+
+[libraries]
+/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation
+/System/Library/Frameworks/Security.framework/Versions/A/Security
+/usr/lib/libSystem.B.dylib
+/usr/lib/libiconv.2.dylib
+
+[network]
+/usr/lib/libSystem.B.dylib!bind         # socket2, for hyper-util's connector: gives an outgoing socket a local address before it connects, when the connector was told to use one. The engine tells it none (network-manager, wire.rs), so nothing in this program reaches the call; on Windows every outgoing socket needs it. `listen` and `accept` are not imported: no socket of this program can receive a connection
+/usr/lib/libSystem.B.dylib!connect      # socket2 and mio, for hyper-util's connector: open the connection to the source of a download, or to the proxy it is sent through. The address of a source has passed the engine's address rules first (network-manager: session.rs for an address written into the URL, gate.rs for a resolved name), and the address the socket really reached is judged once more before anything is sent on it (connection.rs). A proxy is the one the setting names; where its socket ended up is written into the record of connections
+/usr/lib/libSystem.B.dylib!getaddrinfo  # Rust standard library, reached from the one permitted place (network-manager, resolver.rs): asks macOS for the addresses of a host name. macOS asks the DNS server the user's connection is set up with (docs/architecture.md, section 18.2)
+/usr/lib/libSystem.B.dylib!getpeername  # socket2 and the Rust standard library: the remote address of a connection. The engine reads it the moment a connection exists (network-manager, wire.rs), checks it against its address rules a second time and writes it into its record of connections
+/usr/lib/libSystem.B.dylib!getsockopt   # socket2, mio and the Rust standard library: read whether a connection attempt failed, and socket options
+/usr/lib/libSystem.B.dylib!recv         # mio and the Rust standard library: read from a connected socket
+/usr/lib/libSystem.B.dylib!send         # mio and the Rust standard library: write to a connected socket
+/usr/lib/libSystem.B.dylib!setsockopt   # socket2 and mio: socket options such as TCP_NODELAY, which the connector switches on (network-manager, wire.rs), and SO_NOSIGPIPE, which socket2 sets on every socket it creates on macOS so that a write to a connection that is gone fails instead of ending the program
+/usr/lib/libSystem.B.dylib!shutdown     # mio and the Rust standard library: end a connection in an orderly way
+/usr/lib/libSystem.B.dylib!socket       # socket2, for hyper-util's connector: creates the socket of an outgoing connection
+/usr/lib/libSystem.B.dylib!socketpair   # mio, for tokio's `signal`, which only the harness enables (xtask/baselines/library-dependencies.txt, [dlm-engine]): two sockets that are connected to each other inside this program and to nothing else. The handler of the interrupt signal, Ctrl+C, which ends the downloads of a run in order (docs/phase-4c-plan.md, section 4.8), writes a byte into one, and the runtime reads it from the other. Neither has an address, and nothing outside the program can reach them
+
+[certificates]
+/System/Library/Frameworks/Security.framework/Versions/A/Security!SecCertificateCopyData             # security-framework, for rustls-native-certs: the bytes of one certificate of the list below, which is what rustls is given as an authority
+/System/Library/Frameworks/Security.framework/Versions/A/Security!SecCopyErrorMessageString          # security-framework: the words of macOS for the status of a call that failed, for the message of the error. It is given a number and returns text
+/System/Library/Frameworks/Security.framework/Versions/A/Security!SecTrustSettingsCopyCertificates   # security-framework, for rustls-native-certs: lists the certificates that carry trust settings of the user, of the administrator and of the system, to read them (docs/roadmap.md, D19). Nothing is written, and nothing else of a keychain, such as a password or a key, is asked for
+/System/Library/Frameworks/Security.framework/Versions/A/Security!SecTrustSettingsCopyTrustSettings  # security-framework, for rustls-native-certs: reads what those settings say about one certificate, so that only authorities trusted as roots are kept. The verifier of macOS (`SecTrustEvaluateWithError` and its like) is not imported: rustls builds and checks every certificate chain itself
+
+[process]
+
+[dynamic]
+
+[registry]

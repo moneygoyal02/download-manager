@@ -6,3 +6,17 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-04T19:06:39,1,harness-script,0,51,357,715.1,113
 2026-12-04T19:08:01,1,network-script,0,119,207.3,954.1,31
 2026-12-04T19:10:31,1,kill-loop-short,0,374,1658.5,2657.3,134
+2026-12-04T22:08:36,ci,test-support-first-try,0,15,49.3,193.4,14
+2026-12-04T22:10:09,ci,proxy-tests-without-the-fix,101,24,42.2,64.3,8
+2026-12-04T22:13:40,ci,experiment-1-engine-test-proxy-as-it-was,101,25,121.3,132.8,9
+2026-12-04T22:14:45,ci,experiment-2-engine-test-with-the-fix,0,18,109,95.5,9
+2026-12-04T22:15:43,ci,experiment-3-engine-tests-every-connection-as-on-linux,1,76,797.2,1044.5,15
+2026-12-04T22:21:31,ci,experiment-3-repeat-one-test-with-the-delay,0,98,14.4,544.3,47
+2026-12-04T22:23:47,ci,repeat-one-test-as-committed,0,118,135.1,476.4,96
+2026-12-04T22:37:17,ci,repeat-one-test-with-events,0,137,115,269,125
+2026-12-04T22:44:13,ci,repeat-one-test-after-its-repair,0,226,135.3,1251.6,185
+2026-12-04T22:48:50,ci,fix-compile-checks,0,32,172.4,153.2,45
+2026-12-04T22:51:42,ci,fix-tests-workspace,0,154,1721.9,2962,95
+2026-12-04T22:54:47,ci,fix-engine-tests-through-each-proxy,0,125,1478.2,2186.5,21
+2026-12-04T22:57:11,ci,fix-rules-and-audits,0,39,60.6,72.7,78
+2026-12-04T23:02:22,ci,fix-final-compile-and-test-support,0,25,302.8,412,58
