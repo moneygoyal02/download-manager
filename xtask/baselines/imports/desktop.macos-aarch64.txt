@@ -1,0 +1,53 @@
+# What `desktop` imports from the operating system on macos-aarch64.
+# Recorded with `cargo xtask audit-binary desktop --record` and reviewed by a person.
+# 
+# [libraries]     every library the program is linked against
+# [network]       operating-system networking functions
+# [certificates]  functions of the system's certificate stores and of its own verifier
+# [process]       functions that start another program
+# [dynamic]       functions that load code or system components at run time
+# [registry]      functions of the registry of Windows, which holds the settings of the
+#                 system and of the user
+# 
+# Every entry in the last five sections carries the reason it is present. A difference
+# between this file and a built program fails `cargo xtask audit-binary desktop`.
+
+[libraries]
+/System/Library/Frameworks/AppKit.framework/Versions/C/AppKit
+/System/Library/Frameworks/ApplicationServices.framework/Versions/A/ApplicationServices
+/System/Library/Frameworks/Carbon.framework/Versions/A/Carbon
+/System/Library/Frameworks/ColorSync.framework/Versions/A/ColorSync
+/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation
+/System/Library/Frameworks/CoreGraphics.framework/Versions/A/CoreGraphics
+/System/Library/Frameworks/CoreServices.framework/Versions/A/CoreServices
+/System/Library/Frameworks/CoreVideo.framework/Versions/A/CoreVideo
+/System/Library/Frameworks/Foundation.framework/Versions/C/Foundation
+/System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore
+/System/Library/Frameworks/WebKit.framework/Versions/A/WebKit
+/usr/lib/libSystem.B.dylib
+/usr/lib/libiconv.2.dylib
+/usr/lib/libobjc.A.dylib
+
+[network]
+/usr/lib/libSystem.B.dylib!accept      # mio, for tokio's `UnixListener`, used by tauri-plugin-single-instance: the program that runs takes the connection of a later launch on its socket file (see bind)
+/usr/lib/libSystem.B.dylib!bind        # mio, for tokio's `UnixListener`, used by tauri-plugin-single-instance: the first launch of the program makes a socket that is a file, `/tmp/<identifier>_si.sock`, so that a later launch finds the program and hands over to it. Such a socket has no port and no address of a network, and nothing outside this machine can reach it. What arrives on it can ask for two things, to show the window or to quit (apps/desktop/src-tauri/src/shell.rs, `second_launch`). It is the only socket of the program: tokio's `net` feature is compiled in for this alone (xtask/baselines/shell-network-libraries.txt), and `getaddrinfo` is not imported, so the program can look up no name
+/usr/lib/libSystem.B.dylib!connect     # Rust standard library's `UnixStream`, used by tauri-plugin-single-instance: a later launch looks for that socket file, and ends itself when it has found the program running (see bind)
+/usr/lib/libSystem.B.dylib!listen      # mio, for tokio's `UnixListener`: the first launch waits on its socket file for later ones (see bind)
+/usr/lib/libSystem.B.dylib!recv        # mio and the Rust standard library: the program that runs reads what a later launch wrote to the socket file, which is its folder and its arguments (see bind)
+/usr/lib/libSystem.B.dylib!send        # mio and the Rust standard library: write to a connected socket. The only one this program can have is the socket file's: a later launch writes its folder and its arguments to it (see bind)
+/usr/lib/libSystem.B.dylib!setsockopt  # mio and the Rust standard library: on macOS a new socket is told to fail a write to a connection that is gone instead of ending the program with a signal (SO_NOSIGPIPE)
+/usr/lib/libSystem.B.dylib!socket      # mio and the Rust standard library: create the socket of the socket file, on either side (see bind)
+
+[certificates]
+
+[process]
+/usr/lib/libSystem.B.dylib!execvp        # Rust standard library: with fork, the child becomes the program that was to be started (see posix_spawnp)
+/usr/lib/libSystem.B.dylib!fork          # Rust standard library's other way of starting a program, for what posix_spawnp cannot do (see posix_spawnp)
+/usr/lib/libSystem.B.dylib!posix_spawnp  # Rust standard library's way of starting a program, linked because Tauri is able to restart the program (tauri::process::restart, reached from its event loop): on macOS by asking `/usr/bin/open` for the program's own bundle, or by starting its own file again. This project never asks for a restart, and its own code may not start programs (clippy.toml)
+
+[dynamic]
+/usr/lib/libSystem.B.dylib!dlopen       # objc2, the binding to the system's Objective-C libraries under the window libraries (tao, wry, muda): to learn the version of macOS it opens CoreFoundation, which the program is linked against already, and has it read the system's own version file. Nothing else in the program opens a library
+/usr/lib/libSystem.B.dylib!dlsym        # objc2: asks CoreFoundation by name for the functions it reads that file with (see dlopen). The Rust standard library looks up functions of the system the same way where it starts a program (see [process])
+/usr/lib/libobjc.A.dylib!objc_getClass  # objc2, for tao, wry, muda and Tauri's own code for macOS: finds a class of the system's frameworks by its name, which is how a program written in Rust reaches AppKit and WebKit
+
+[registry]

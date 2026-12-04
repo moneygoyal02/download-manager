@@ -1,0 +1,31 @@
+# What `engine-tests` imports from the operating system on macos-aarch64.
+# Recorded with `cargo xtask audit-binary engine-tests --record` and reviewed by a person.
+# 
+# [libraries]     every library the program is linked against
+# [network]       operating-system networking functions
+# [certificates]  functions of the system's certificate stores and of its own verifier
+# [process]       functions that start another program
+# [dynamic]       functions that load code or system components at run time
+# [registry]      functions of the registry of Windows, which holds the settings of the
+#                 system and of the user
+# 
+# Every entry in the last five sections carries the reason it is present. A difference
+# between this file and a built program fails `cargo xtask audit-binary engine-tests`.
+
+[libraries]
+/usr/lib/libSystem.B.dylib
+/usr/lib/libiconv.2.dylib
+
+[network]
+
+[certificates]
+
+[process]
+/usr/lib/libSystem.B.dylib!execvp        # Rust standard library: with fork, the child becomes the program that was to be started (see posix_spawnp)
+/usr/lib/libSystem.B.dylib!fork          # Rust standard library's other way of starting a program, for what posix_spawnp cannot do (see posix_spawnp)
+/usr/lib/libSystem.B.dylib!posix_spawnp  # Rust's test harness, which can run a test in a child process, through the standard library's way of starting a program. An empty test program imports it; a program that starts nothing, such as the engine program, does not. No project crate starts programs
+
+[dynamic]
+/usr/lib/libSystem.B.dylib!dlsym  # Rust standard library: looks up by name a function of the system that an older macOS lacks, and uses it only where it is there. It comes with starting a program (see [process]): the engine program, which starts none, does not import it
+
+[registry]
