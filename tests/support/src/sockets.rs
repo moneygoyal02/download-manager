@@ -80,13 +80,22 @@ impl LoopbackListener {
     /// If accepting fails.
     pub async fn accept(&self) -> io::Result<Connection> {
         let (stream, peer) = self.listener.accept().await?;
-        // Small writes, such as response headers, are sent at once.
-        stream.set_nodelay(true)?;
+        send_small_writes_at_once(&stream);
         Ok(Connection {
             stream: Stream::Plain(stream),
             peer,
         })
     }
+}
+
+/// Asks that small writes, such as the head of a response, are sent at once.
+///
+/// The answer is not looked at. macOS refuses the setting, with "invalid argument", for a
+/// connection that the other side has already reset. Such a connection was made all the same,
+/// and whoever asked for it has to be shown its end, at the next read or write, and not be told
+/// that it never was: the side that reset it has counted a connection.
+fn send_small_writes_at_once(stream: &TcpStream) {
+    let _ = stream.set_nodelay(true);
 }
 
 /// A port on `127.0.0.1` on which nothing listens: connecting to it is refused. The port was free
@@ -119,7 +128,10 @@ impl Connection {
     /// # Errors
     ///
     /// If the address is not a loopback address, or the connection fails or takes longer than
-    /// ten seconds.
+    /// ten seconds. A failure that says "connection reset" is one of a connection that was made:
+    /// Linux reports it when the other side took the connection and aborted it before this side
+    /// had looked at it. Other systems return such a connection as made, and its end shows at
+    /// the first read or write.
     pub async fn open(address: SocketAddr) -> io::Result<Self> {
         if !address.ip().is_loopback() {
             return Err(io::Error::new(
@@ -130,7 +142,7 @@ impl Connection {
         let stream = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(address))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "the source did not answer"))??;
-        stream.set_nodelay(true)?;
+        send_small_writes_at_once(&stream);
         Ok(Self {
             stream: Stream::Plain(stream),
             peer: address,
@@ -220,6 +232,19 @@ impl Connection {
         }
     }
 
+    /// Completes when the peer has aborted the connection. A peer that closes in an orderly way
+    /// or that sends something has not, and the wait then never completes.
+    pub async fn peer_aborted(&self) {
+        let stream = match &self.stream {
+            Stream::Plain(stream) => stream,
+            Stream::Tls(stream) => stream.get_ref().0,
+        };
+        let mut byte = [0_u8; 1];
+        if stream.peek(&mut byte).await.is_ok() {
+            std::future::pending::<()>().await;
+        }
+    }
+
     /// Whether the peer is known to have closed or reset the connection, without waiting.
     pub async fn peer_is_gone(&self) -> bool {
         tokio::select! {
@@ -277,7 +302,9 @@ impl RawClient {
         }
         let stream = std::net::TcpStream::connect_timeout(&address, Duration::from_secs(10))?;
         stream.set_read_timeout(Some(Duration::from_secs(20)))?;
-        stream.set_nodelay(true)?;
+        // As `send_small_writes_at_once` does, and for its reason: a server that resets the
+        // connection at once is one this client is there to look at.
+        let _ = stream.set_nodelay(true);
         Ok(Self { stream })
     }
 

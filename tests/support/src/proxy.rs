@@ -32,6 +32,15 @@
 //! closes the client's: a client sees through it what it would see without it. A tunnel is a relay
 //! in both directions, in which an end and a reset on one side become an end and a reset on the
 //! other.
+//!
+//! The proxy makes one connection to a source for each connection of a client that asks it for
+//! one, and the tests count on that: what the sources counted is then what the clients opened. A
+//! source that takes a connection and aborts it at once has counted it, whenever the proxy comes
+//! to know of the reset: when it writes to the connection, when it reads from it, or, on Linux,
+//! when it looks at the connection it has just made, where the attempt to connect then fails
+//! with "connection reset". In each case the client is shown the reset and its connection is
+//! over. It is not answered in the proxy's own name: that would leave its connection open, and
+//! what it asked next on it would be a second connection to the source that no client opened.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -56,6 +65,11 @@ const PIECES_PER_SECOND: u64 = 50;
 /// How long a client is left to read what was sent before its connection is aborted on purpose
 /// (see the same constant of the test server).
 const BEFORE_A_RESET: Duration = Duration::from_millis(100);
+/// How long a proxy that takes an early reset for a failure to connect waits for the reset
+/// ([`ProxyOptions::taking_an_early_reset_for_a_failure_to_connect`]).
+const EARLY_RESET_PATIENCE: Duration = Duration::from_secs(1);
+/// What such a failure says, where the system's words would be.
+const EARLY_RESET_WORDS: &str = "the source reset the connection before the proxy had looked at it";
 /// How much is kept of what a client sends after an answer that ends the conversation, and how
 /// long the proxy listens for it.
 const AFTERWORD_LIMIT: usize = 4 * 1024;
@@ -123,6 +137,7 @@ pub struct ProxyOptions {
     names: Vec<(String, IpAddr)>,
     greeting: Option<Vec<u8>>,
     threads: usize,
+    early_reset_fails_to_connect: bool,
 }
 
 impl ProxyOptions {
@@ -137,6 +152,7 @@ impl ProxyOptions {
             names: Vec::new(),
             greeting: None,
             threads: 1,
+            early_reset_fails_to_connect: false,
         }
     }
 
@@ -212,6 +228,24 @@ impl ProxyOptions {
     #[must_use]
     pub fn threads(mut self, threads: usize) -> Self {
         self.threads = threads.max(1);
+        self
+    }
+
+    /// For the tests of the proxy itself: a connection that its source aborts at once counts as
+    /// one that could not be made, and fails with "connection reset".
+    ///
+    /// Linux reports such a connection that way by itself when the reset arrives before the
+    /// program that connects has looked at it: the attempt to connect fails, although the source
+    /// took the connection and counted it. Windows returns the connection as made, and its end
+    /// shows at the first write or read. With this option a proxy can be tried on any system as
+    /// it has to behave on Linux.
+    ///
+    /// The proxy then waits for a reset on every connection it makes to a source, for a second
+    /// at most. A connection that is still there after that, or that its source has closed in
+    /// an orderly way, is one that was made, as it is on Linux.
+    #[must_use]
+    pub fn taking_an_early_reset_for_a_failure_to_connect(mut self) -> Self {
+        self.early_reset_fails_to_connect = true;
         self
     }
 }
@@ -375,6 +409,10 @@ pub enum Outcome {
     NoSuchHost,
     /// The proxy could not connect to the source: `502`, or "connection refused". The words are
     /// the system's.
+    ///
+    /// Or the source took the connection for a request with a full address and ended it before
+    /// the request could be passed on. The words then begin with "the source closed at once", and
+    /// the client got no answer: its connection ended as the source's did.
     SourceUnreachable(String),
     /// What the test told the proxy to do in place of relaying.
     Said(Does),
@@ -467,6 +505,8 @@ struct Shared {
     challenges: Vec<String>,
     names: Vec<(String, IpAddr)>,
     greeting: Option<Vec<u8>>,
+    /// See [`ProxyOptions::taking_an_early_reset_for_a_failure_to_connect`].
+    early_reset_fails_to_connect: bool,
     handler: Box<Handler>,
     started: Instant,
     record: Mutex<Record>,
@@ -656,6 +696,7 @@ impl TestProxy {
             names,
             greeting,
             threads,
+            early_reset_fails_to_connect,
         } = options;
         for (name, address) in &names {
             assert!(
@@ -669,6 +710,7 @@ impl TestProxy {
             challenges,
             names,
             greeting,
+            early_reset_fails_to_connect,
             handler,
             started: Instant::now(),
             record: Mutex::new(Record::default()),
@@ -926,6 +968,60 @@ async fn accept_connections(listener: LoopbackListener, acceptor: Option<TlsAcce
 /// end, as an end of a plain connection is, and not a reset.
 fn left_without_notice(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::UnexpectedEof
+}
+
+/// How an attempt of the proxy to connect to a source went.
+enum Attempt {
+    /// The connection is there.
+    Made(Connection),
+    /// The source took the connection and aborted it before the proxy had looked at it. The
+    /// source has counted a connection, so the client is shown the end of one.
+    AbortedAtOnce(std::io::Error),
+    /// Nothing took the connection, and the source has seen none.
+    Failed(std::io::Error),
+}
+
+/// Whether a failure to connect speaks of a connection that was there and was cut, and not of
+/// one that nothing took.
+///
+/// Linux says "connection reset" when a source took the connection and aborted it before the
+/// program that connects had looked at it. An address on which nothing listens gives "connection
+/// refused" there, as everywhere.
+fn aborted_at_once(error: &std::io::Error) -> bool {
+    matches!(
+        error.kind(),
+        std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::ConnectionAborted
+    )
+}
+
+/// Connects to a source for a client, and says which of the two failures a failure is.
+async fn connect_to_source(address: SocketAddr, early_reset_fails_to_connect: bool) -> Attempt {
+    let attempt = match Connection::open(address).await {
+        // What Linux does by itself, for a test of the proxy on any system.
+        Ok(connection) if early_reset_fails_to_connect => {
+            let waited = tokio::time::timeout(EARLY_RESET_PATIENCE, connection.peer_aborted()).await;
+            match waited {
+                Ok(()) => Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    EARLY_RESET_WORDS,
+                )),
+                Err(_) => Ok(connection),
+            }
+        }
+        other => other,
+    };
+    match attempt {
+        Ok(connection) => Attempt::Made(connection),
+        Err(error) if aborted_at_once(&error) => Attempt::AbortedAtOnce(error),
+        Err(error) => Attempt::Failed(error),
+    }
+}
+
+/// Leaves a client that was told its connection to a source is made the time to read that, and
+/// to say the first thing it has to say, before it is shown the end the source gave.
+async fn hear_out(client: &mut Connection) {
+    let mut buffer = [0_u8; 1024];
+    let _ = tokio::time::timeout(BEFORE_A_RESET, client.read(&mut buffer)).await;
 }
 
 /// Waits for `time`. `false` if the client went away before it had passed.
@@ -1508,9 +1604,22 @@ async fn answer_http(
         if let Some(earlier) = source.take() {
             earlier.connection.close().await;
         }
-        let mut reached = match Connection::open(address).await {
-            Ok(reached) => reached,
-            Err(error) => {
+        let mut reached = match connect_to_source(address, shared.early_reset_fails_to_connect).await {
+            Attempt::Made(reached) => reached,
+            Attempt::AbortedAtOnce(_) => {
+                // The connection was made, and the source has counted it. The client is told
+                // so, and then shown what the source did: the same as on a system that reports
+                // the reset only when the relay reads from the source.
+                shared.conclude(asked.index, Outcome::Reached(address));
+                if client.write_all(&own_answer(200, &[])).await.is_err() {
+                    return Step::Close;
+                }
+                if pending.is_empty() {
+                    hear_out(client).await;
+                }
+                return Step::Reset;
+            }
+            Attempt::Failed(error) => {
                 shared.conclude(asked.index, Outcome::SourceUnreachable(error.to_string()));
                 return match client.write_all(&own_answer(502, &[])).await {
                     Ok(()) => Step::Next,
@@ -1565,9 +1674,18 @@ async fn answer_http(
             Step::Reset
         };
     }
-    let mut reached = match Connection::open(address).await {
-        Ok(reached) => reached,
-        Err(error) => {
+    let mut reached = match connect_to_source(address, shared.early_reset_fails_to_connect).await {
+        Attempt::Made(reached) => reached,
+        Attempt::AbortedAtOnce(error) => {
+            // The same as below, found out one step earlier: the source took the connection,
+            // counted it and aborted it, and the system said so when the proxy connected.
+            shared.conclude(
+                asked.index,
+                Outcome::SourceUnreachable(format!("the source closed at once: {error}")),
+            );
+            return Step::Reset;
+        }
+        Attempt::Failed(error) => {
             shared.conclude(asked.index, Outcome::SourceUnreachable(error.to_string()));
             return match client.write_all(&own_answer(502, &[])).await {
                 Ok(()) => Step::Next,
@@ -1841,9 +1959,23 @@ async fn serve_socks(mut client: Connection, open: &OpenConnection) {
         open.close(client).await;
         return;
     };
-    let mut source = match Connection::open(address).await {
-        Ok(source) => source,
-        Err(error) => {
+    let mut source = match connect_to_source(address, shared.early_reset_fails_to_connect).await {
+        Attempt::Made(source) => source,
+        Attempt::AbortedAtOnce(_) => {
+            // As for a tunnel: the connection was made, the client is told so, and then it is
+            // shown what the source did.
+            shared.conclude(asked.index, Outcome::Reached(address));
+            if client.write_all(&socks_reply(reply::SUCCEEDED)).await.is_err() {
+                open.close(client).await;
+                return;
+            }
+            if inbox.pending.is_empty() {
+                hear_out(&mut client).await;
+            }
+            open.reset(client);
+            return;
+        }
+        Attempt::Failed(error) => {
             shared.conclude(asked.index, Outcome::SourceUnreachable(error.to_string()));
             let _ = client.write_all(&socks_reply(reply::CONNECTION_REFUSED)).await;
             open.close(client).await;
@@ -2570,41 +2702,48 @@ mod tests {
         assert_eq!(proxy.connections(), 8);
     }
 
-    #[test]
-    fn a_source_that_ends_a_connection_at_once_is_shown_to_the_client_and_counts_no_second_one() {
-        // A server that is full from the start: whatever connects is taken and aborted at once,
-        // before a byte of it is read.
+    /// A server that is full from the start: whatever connects is taken, counted and aborted at
+    /// once, before a byte of it is read.
+    fn full_server() -> TestServer {
         let file = FileResource::new(Content::new(57, 10_000));
-        let server = TestServer::start_with(
+        TestServer::start_with(
             Options::new().limits(Limits::none().at_most(0, Beyond::Reset)),
             move |request| file.respond(request),
-        );
+        )
+    }
+
+    /// The client's connection ends and nothing more arrives on it: no answer of the proxy's own,
+    /// and no wait for the next request.
+    #[track_caller]
+    fn assert_ends_without_an_answer(client: &mut RawClient, what: &str) {
+        match client.read_until_closed() {
+            Ok(bytes) => assert!(bytes.is_empty(), "{what}: {}", String::from_utf8_lossy(&bytes)),
+            // A reset is what the source did. A client that gave up waiting was sent an answer
+            // and then kept on the line.
+            Err(error) => assert!(
+                !matches!(
+                    error.kind(),
+                    std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+                ),
+                "{what}: the proxy kept the connection open: {error}"
+            ),
+        }
+    }
+
+    #[test]
+    fn a_source_that_ends_a_connection_at_once_is_shown_to_the_client_and_counts_no_second_one() {
+        let server = full_server();
         let proxy = TestProxy::start(ProxyOptions::http());
 
         // Asked to fetch from it, the proxy shows its client what the source did: the client's
-        // connection ends without an answer, whether the proxy met the reset when it passed the
-        // request on or when it waited for the answer. An answer of the proxy's own would leave
-        // the client's connection open, and the client's next request on it would be a second
-        // connection to the source that no client opened.
+        // connection ends without an answer, whether the proxy met the reset when it connected,
+        // when it passed the request on or when it waited for the answer. An answer of the
+        // proxy's own would leave the client's connection open, and the client's next request on
+        // it would be a second connection to the source that no client opened.
         for round in 0..40 {
             let mut client = RawClient::connect(proxy.address()).unwrap();
             client.send(&get_through(&server.url("/full"), "")).unwrap();
-            match client.read_until_closed() {
-                Ok(bytes) => assert!(
-                    bytes.is_empty(),
-                    "round {round}: {}",
-                    String::from_utf8_lossy(&bytes)
-                ),
-                // A reset is what the source did. A client that gave up waiting was sent an
-                // answer and then kept on the line.
-                Err(error) => assert!(
-                    !matches!(
-                        error.kind(),
-                        std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
-                    ),
-                    "round {round}: the proxy kept the connection open: {error}"
-                ),
-            }
+            assert_ends_without_an_answer(&mut client, &format!("round {round}"));
         }
 
         assert!(eventually(|| proxy.open_connections() == 0));
@@ -2612,6 +2751,138 @@ mod tests {
         assert_eq!((server.connections(), server.turned_away()), (40, 40));
         assert!(server.requests().is_empty());
         proxy.assert_downloads_only();
+    }
+
+    #[test]
+    fn only_a_failure_that_speaks_of_a_cut_connection_says_that_the_source_took_it() {
+        use std::io::{Error, ErrorKind};
+
+        for kind in [ErrorKind::ConnectionReset, ErrorKind::ConnectionAborted] {
+            assert!(aborted_at_once(&Error::from(kind)), "{kind:?}");
+        }
+        // Nothing listens there; nothing answered; the address is not one the proxy connects to.
+        for kind in [
+            ErrorKind::ConnectionRefused,
+            ErrorKind::TimedOut,
+            ErrorKind::InvalidInput,
+            ErrorKind::AddrNotAvailable,
+        ] {
+            assert!(!aborted_at_once(&Error::from(kind)), "{kind:?}");
+        }
+    }
+
+    #[test]
+    fn a_reset_at_once_can_be_taken_for_a_failure_to_connect_as_linux_takes_it() {
+        let full = full_server();
+        let serving = file_server(Content::new(58, 1_000));
+        let nothing = SocketAddr::new(LOOPBACK, unused_port().unwrap());
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        runtime.block_on(async {
+            // With the option, on every system: the connection that the server took and reset is
+            // a failure to connect, of the kind that says the source took it.
+            match connect_to_source(full.address(), true).await {
+                Attempt::AbortedAtOnce(error) => {
+                    assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
+                }
+                Attempt::Made(_) => panic!("the connection counts as made"),
+                Attempt::Failed(error) => panic!("nothing is said to have taken it: {error}"),
+            }
+            // Without it the system decides between a connection that was made and that failure.
+            // It is never the failure of a connection that nothing took.
+            if let Attempt::Failed(error) = connect_to_source(full.address(), false).await {
+                panic!("nothing is said to have taken it: {error}");
+            }
+            // Where nothing listens, nothing took the connection, with the option and without.
+            for early_reset_fails_to_connect in [true, false] {
+                assert!(matches!(
+                    connect_to_source(nothing, early_reset_fails_to_connect).await,
+                    Attempt::Failed(_)
+                ));
+            }
+            // And a connection that its source keeps is made, after the wait for a reset.
+            let asked = Instant::now();
+            assert!(matches!(
+                connect_to_source(serving.address(), true).await,
+                Attempt::Made(_)
+            ));
+            assert!(asked.elapsed() >= EARLY_RESET_PATIENCE);
+        });
+
+        // The server that is full counted both connections, although one of them was reported as
+        // a failure to connect.
+        assert!(eventually(|| full.connections() == 2));
+        assert_eq!(full.turned_away(), 2);
+    }
+
+    #[test]
+    fn a_reset_that_fails_the_attempt_to_connect_is_shown_to_the_client_and_counts_no_second_one() {
+        const ROUNDS: u64 = 10;
+        let server = full_server();
+        let target = server.address().to_string();
+        let proxy = TestProxy::start(ProxyOptions::http().taking_an_early_reset_for_a_failure_to_connect());
+        let socks = TestProxy::start(ProxyOptions::socks5().taking_an_early_reset_for_a_failure_to_connect());
+
+        for round in 0..ROUNDS {
+            // Asked to fetch: no answer, and the connection is over. A `502` would leave it open
+            // for a second request, and with it for a second connection to the source.
+            let mut client = RawClient::connect(proxy.address()).unwrap();
+            client.send(&get_through(&server.url("/full"), "")).unwrap();
+            assert_ends_without_an_answer(&mut client, &format!("fetched, round {round}"));
+
+            // Asked for a tunnel: the connection was made, and the client is told so. What it
+            // sends into the tunnel is answered as the source answered: with the end. That the
+            // reset comes first and the client cannot send is as good.
+            let mut client = RawClient::connect(proxy.address()).unwrap();
+            assert_eq!(open_tunnel(&mut client, &target), 200, "round {round}");
+            let _ = client.send(&get("/full", ""));
+            assert_ends_without_an_answer(&mut client, &format!("through a tunnel, round {round}"));
+
+            // Asked by SOCKS5: the same, in its words.
+            let mut client = greeted(&socks);
+            client.send(&connect_to(server.address())).unwrap();
+            assert_eq!(
+                client.read_exact(10).unwrap(),
+                socks_reply(reply::SUCCEEDED),
+                "round {round}"
+            );
+            let _ = client.send(&get("/full", ""));
+            assert_ends_without_an_answer(&mut client, &format!("through SOCKS5, round {round}"));
+        }
+
+        assert!(eventually(
+            || proxy.open_connections() == 0 && socks.open_connections() == 0
+        ));
+        // One connection to the source for each connection of a client, and no more.
+        assert_eq!((proxy.connections(), socks.connections()), (2 * ROUNDS, ROUNDS));
+        assert_eq!(
+            (server.connections(), server.turned_away()),
+            (3 * ROUNDS, 3 * ROUNDS)
+        );
+        assert!(server.requests().is_empty());
+
+        // The record says what happened. A request with a full address was never passed on; a
+        // tunnel and a SOCKS5 connection were made and carried nothing.
+        for passage in proxy.passages().iter().chain(&socks.passages()) {
+            match passage.asked.way {
+                Way::Forward => assert!(
+                    matches!(
+                        &passage.outcome,
+                        Outcome::SourceUnreachable(words) if words.starts_with("the source closed at once: ")
+                    ),
+                    "{passage:?}"
+                ),
+                Way::Tunnel | Way::Socks => {
+                    assert_eq!(passage.outcome, Outcome::Reached(server.address()), "{passage:?}");
+                }
+            }
+            assert_eq!((passage.to_source, passage.to_client), (0, 0), "{passage:?}");
+        }
+        proxy.assert_downloads_only();
+        socks.assert_downloads_only();
     }
 
     #[test]
