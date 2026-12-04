@@ -433,8 +433,13 @@ mod tests {
 
     impl Bench {
         fn new() -> Self {
+            Self::ticking_every(TICK)
+        }
+
+        /// A bench whose timer ticks at another interval than [`TICK`].
+        fn ticking_every(interval: Duration) -> Self {
             let records = Arc::new(MemoryRecords::new());
-            let checkpoints = Checkpoints::new(Arc::clone(&records) as Arc<dyn Records>, TICK);
+            let checkpoints = Checkpoints::new(Arc::clone(&records) as Arc<dyn Records>, interval);
             Self {
                 records,
                 checkpoints,
@@ -542,7 +547,10 @@ mod tests {
 
     #[tokio::test]
     async fn the_timer_lives_only_while_a_file_is_looked_after() {
-        let bench = Bench::new();
+        // A tick that is long beside what a busy machine adds to a wait of a few milliseconds:
+        // "at once" and "at its next tick" are then far apart, whatever else the machine does.
+        let tick = Duration::from_secs(1);
+        let bench = Bench::ticking_every(tick);
         assert!(!bench.checkpoints.is_ticking());
 
         let first_writer = Arc::new(Writer::start(Box::new(MemorySink::new()), 4));
@@ -562,7 +570,7 @@ mod tests {
         // The task ends at once, not at its next tick.
         let ended = Instant::now();
         assert!(eventually(|| !bench.checkpoints.is_ticking()).await);
-        assert!(ended.elapsed() < TICK, "{:?}", ended.elapsed());
+        assert!(ended.elapsed() < tick / 2, "{:?}", ended.elapsed());
 
         // A file that arrives later starts it again.
         first.follow(Arc::clone(&first_writer), Some(8));
