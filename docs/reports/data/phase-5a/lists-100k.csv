@@ -1,0 +1,1765 @@
+reading,downloads,indexes,what,sort,order,states,text,window,in_front,matching,rows,way,middle_ms,longest_ms
+1,10000,as built,window,Added,Ascending,every state,,start,0,10000,500,Chosen,0.92,1.30
+1,10000,as built,window,Added,Ascending,every state,,middle,4750,10000,500,Chosen,0.89,1.11
+1,10000,as built,window,Added,Ascending,every state,,end,9500,10000,500,Chosen,1.05,1.83
+1,10000,as built,window,Added,Ascending,completed,,start,0,9498,500,Chosen,0.98,1.18
+1,10000,as built,window,Added,Ascending,completed,,middle,4499,9498,500,Chosen,1.12,1.39
+1,10000,as built,window,Added,Ascending,completed,,end,8998,9498,500,Chosen,1.04,1.44
+1,10000,as built,window,Added,Ascending,at work,,start,0,26,26,Chosen,0.11,0.85
+1,10000,as built,window,Added,Ascending,at work,,middle,0,26,26,Chosen,0.11,0.14
+1,10000,as built,window,Added,Ascending,at work,,end,0,26,26,Chosen,0.12,0.16
+1,10000,as built,window,Added,Ascending,failed or waiting for the user,,start,0,246,246,Chosen,1.62,1.87
+1,10000,as built,window,Added,Ascending,failed or waiting for the user,,middle,0,246,246,Chosen,1.28,2.27
+1,10000,as built,window,Added,Ascending,failed or waiting for the user,,end,0,246,246,Chosen,1.65,2.02
+1,10000,as built,window,Added,Ascending,paused,,start,0,108,108,Chosen,0.83,1.35
+1,10000,as built,window,Added,Ascending,paused,,middle,0,108,108,Chosen,0.82,0.94
+1,10000,as built,window,Added,Ascending,paused,,end,0,108,108,Chosen,1.21,1.71
+1,10000,as built,window,Added,Ascending,not completed,,start,0,502,500,Chosen,2.62,5.80
+1,10000,as built,window,Added,Ascending,not completed,,middle,1,502,500,Chosen,2.73,3.08
+1,10000,as built,window,Added,Ascending,not completed,,end,2,502,500,Chosen,2.55,2.68
+1,10000,as built,window,Added,Descending,every state,,start,0,10000,500,Chosen,1.35,1.47
+1,10000,as built,window,Added,Descending,every state,,middle,4750,10000,500,Chosen,1.66,1.92
+1,10000,as built,window,Added,Descending,every state,,end,9500,10000,500,Chosen,1.29,1.57
+1,10000,as built,window,Added,Descending,completed,,start,0,9498,500,Chosen,1.17,2.37
+1,10000,as built,window,Added,Descending,completed,,middle,4499,9498,500,Chosen,1.16,1.22
+1,10000,as built,window,Added,Descending,completed,,end,8998,9498,500,Chosen,0.90,1.20
+1,10000,as built,window,Added,Descending,at work,,start,0,26,26,Chosen,0.11,0.26
+1,10000,as built,window,Added,Descending,at work,,middle,0,26,26,Chosen,0.10,0.10
+1,10000,as built,window,Added,Descending,at work,,end,0,26,26,Chosen,0.10,0.10
+1,10000,as built,window,Added,Descending,failed or waiting for the user,,start,0,246,246,Chosen,1.17,1.28
+1,10000,as built,window,Added,Descending,failed or waiting for the user,,middle,0,246,246,Chosen,0.99,1.05
+1,10000,as built,window,Added,Descending,failed or waiting for the user,,end,0,246,246,Chosen,1.03,1.06
+1,10000,as built,window,Added,Descending,paused,,start,0,108,108,Chosen,0.82,0.84
+1,10000,as built,window,Added,Descending,paused,,middle,0,108,108,Chosen,0.71,0.82
+1,10000,as built,window,Added,Descending,paused,,end,0,108,108,Chosen,0.67,0.69
+1,10000,as built,window,Added,Descending,not completed,,start,0,502,500,Chosen,1.94,2.74
+1,10000,as built,window,Added,Descending,not completed,,middle,1,502,500,Chosen,1.91,2.05
+1,10000,as built,window,Added,Descending,not completed,,end,2,502,500,Chosen,2.05,2.34
+1,10000,as built,window,Name,Ascending,every state,,start,0,10000,500,Chosen,1.33,2.96
+1,10000,as built,window,Name,Ascending,every state,,middle,4750,10000,500,Chosen,1.72,3.41
+1,10000,as built,window,Name,Ascending,every state,,end,9500,10000,500,Chosen,1.35,2.96
+1,10000,as built,window,Name,Ascending,completed,,start,0,9498,500,Chosen,1.56,3.13
+1,10000,as built,window,Name,Ascending,completed,,middle,4499,9498,500,Chosen,1.20,2.59
+1,10000,as built,window,Name,Ascending,completed,,end,8998,9498,500,Chosen,1.36,2.66
+1,10000,as built,window,Name,Ascending,at work,,start,0,26,26,Chosen,0.20,0.52
+1,10000,as built,window,Name,Ascending,at work,,middle,0,26,26,Chosen,0.12,0.17
+1,10000,as built,window,Name,Ascending,at work,,end,0,26,26,Chosen,0.12,0.16
+1,10000,as built,window,Name,Ascending,failed or waiting for the user,,start,0,246,246,Chosen,1.29,2.24
+1,10000,as built,window,Name,Ascending,failed or waiting for the user,,middle,0,246,246,Chosen,1.20,1.34
+1,10000,as built,window,Name,Ascending,failed or waiting for the user,,end,0,246,246,Chosen,1.23,1.32
+1,10000,as built,window,Name,Ascending,paused,,start,0,108,108,Chosen,0.86,1.35
+1,10000,as built,window,Name,Ascending,paused,,middle,0,108,108,Chosen,1.02,1.11
+1,10000,as built,window,Name,Ascending,paused,,end,0,108,108,Chosen,0.70,0.91
+1,10000,as built,window,Name,Ascending,not completed,,start,0,502,500,Chosen,2.09,2.64
+1,10000,as built,window,Name,Ascending,not completed,,middle,1,502,500,Chosen,1.76,2.00
+1,10000,as built,window,Name,Ascending,not completed,,end,2,502,500,Chosen,2.05,2.15
+1,10000,as built,window,Name,Descending,every state,,start,0,10000,500,Chosen,1.29,3.40
+1,10000,as built,window,Name,Descending,every state,,middle,4750,10000,500,Chosen,0.99,2.43
+1,10000,as built,window,Name,Descending,every state,,end,9500,10000,500,Chosen,1.09,2.30
+1,10000,as built,window,Name,Descending,completed,,start,0,9498,500,Chosen,0.97,2.08
+1,10000,as built,window,Name,Descending,completed,,middle,4499,9498,500,Chosen,1.36,2.81
+1,10000,as built,window,Name,Descending,completed,,end,8998,9498,500,Chosen,1.10,2.09
+1,10000,as built,window,Name,Descending,at work,,start,0,26,26,Chosen,0.21,0.49
+1,10000,as built,window,Name,Descending,at work,,middle,0,26,26,Chosen,0.11,0.15
+1,10000,as built,window,Name,Descending,at work,,end,0,26,26,Chosen,0.12,0.18
+1,10000,as built,window,Name,Descending,failed or waiting for the user,,start,0,246,246,Chosen,1.42,2.50
+1,10000,as built,window,Name,Descending,failed or waiting for the user,,middle,0,246,246,Chosen,1.15,1.22
+1,10000,as built,window,Name,Descending,failed or waiting for the user,,end,0,246,246,Chosen,1.08,1.11
+1,10000,as built,window,Name,Descending,paused,,start,0,108,108,Chosen,0.69,0.95
+1,10000,as built,window,Name,Descending,paused,,middle,0,108,108,Chosen,0.81,0.88
+1,10000,as built,window,Name,Descending,paused,,end,0,108,108,Chosen,0.67,0.85
+1,10000,as built,window,Name,Descending,not completed,,start,0,502,500,Chosen,1.79,2.23
+1,10000,as built,window,Name,Descending,not completed,,middle,1,502,500,Chosen,1.89,2.25
+1,10000,as built,window,Name,Descending,not completed,,end,2,502,500,Chosen,1.96,2.13
+1,10000,as built,window,Size,Ascending,every state,,start,0,10000,500,Chosen,0.98,2.27
+1,10000,as built,window,Size,Ascending,every state,,middle,4750,10000,500,Chosen,1.10,2.12
+1,10000,as built,window,Size,Ascending,every state,,end,9500,10000,500,Chosen,0.98,1.76
+1,10000,as built,window,Size,Ascending,completed,,start,0,9498,500,Chosen,1.15,1.75
+1,10000,as built,window,Size,Ascending,completed,,middle,4499,9498,500,Chosen,1.53,2.79
+1,10000,as built,window,Size,Ascending,completed,,end,8998,9498,500,Chosen,1.08,2.01
+1,10000,as built,window,Size,Ascending,at work,,start,0,26,26,Chosen,0.15,0.35
+1,10000,as built,window,Size,Ascending,at work,,middle,0,26,26,Chosen,0.16,0.17
+1,10000,as built,window,Size,Ascending,at work,,end,0,26,26,Chosen,0.12,0.15
+1,10000,as built,window,Size,Ascending,failed or waiting for the user,,start,0,246,246,Chosen,1.19,1.96
+1,10000,as built,window,Size,Ascending,failed or waiting for the user,,middle,0,246,246,Chosen,1.28,1.33
+1,10000,as built,window,Size,Ascending,failed or waiting for the user,,end,0,246,246,Chosen,1.29,1.41
+1,10000,as built,window,Size,Ascending,paused,,start,0,108,108,Chosen,0.97,1.34
+1,10000,as built,window,Size,Ascending,paused,,middle,0,108,108,Chosen,0.73,0.91
+1,10000,as built,window,Size,Ascending,paused,,end,0,108,108,Chosen,0.71,0.73
+1,10000,as built,window,Size,Ascending,not completed,,start,0,502,500,Chosen,2.11,2.22
+1,10000,as built,window,Size,Ascending,not completed,,middle,1,502,500,Chosen,2.14,2.25
+1,10000,as built,window,Size,Ascending,not completed,,end,2,502,500,Chosen,1.96,2.16
+1,10000,as built,window,Size,Descending,every state,,start,0,10000,500,Chosen,1.25,2.20
+1,10000,as built,window,Size,Descending,every state,,middle,4750,10000,500,Chosen,1.24,2.33
+1,10000,as built,window,Size,Descending,every state,,end,9500,10000,500,Chosen,1.20,1.96
+1,10000,as built,window,Size,Descending,completed,,start,0,9498,500,Chosen,1.18,2.46
+1,10000,as built,window,Size,Descending,completed,,middle,4499,9498,500,Chosen,1.83,2.99
+1,10000,as built,window,Size,Descending,completed,,end,8998,9498,500,Chosen,1.15,2.05
+1,10000,as built,window,Size,Descending,at work,,start,0,26,26,Chosen,0.20,0.47
+1,10000,as built,window,Size,Descending,at work,,middle,0,26,26,Chosen,0.17,0.20
+1,10000,as built,window,Size,Descending,at work,,end,0,26,26,Chosen,0.19,0.25
+1,10000,as built,window,Size,Descending,failed or waiting for the user,,start,0,246,246,Chosen,1.42,2.13
+1,10000,as built,window,Size,Descending,failed or waiting for the user,,middle,0,246,246,Chosen,1.25,1.41
+1,10000,as built,window,Size,Descending,failed or waiting for the user,,end,0,246,246,Chosen,1.24,1.44
+1,10000,as built,window,Size,Descending,paused,,start,0,108,108,Chosen,1.05,1.33
+1,10000,as built,window,Size,Descending,paused,,middle,0,108,108,Chosen,0.78,1.05
+1,10000,as built,window,Size,Descending,paused,,end,0,108,108,Chosen,1.02,1.10
+1,10000,as built,window,Size,Descending,not completed,,start,0,502,500,Chosen,2.60,3.63
+1,10000,as built,window,Size,Descending,not completed,,middle,1,502,500,Chosen,2.21,2.29
+1,10000,as built,window,Size,Descending,not completed,,end,2,502,500,Chosen,1.97,2.19
+1,10000,as built,window,State,Ascending,every state,,start,0,10000,500,Chosen,1.21,1.42
+1,10000,as built,window,State,Ascending,every state,,middle,4750,10000,500,Chosen,1.12,1.34
+1,10000,as built,window,State,Ascending,every state,,end,9500,10000,500,Chosen,1.30,1.83
+1,10000,as built,window,State,Ascending,completed,,start,0,9498,500,Chosen,1.18,1.44
+1,10000,as built,window,State,Ascending,completed,,middle,4499,9498,500,Chosen,1.31,2.30
+1,10000,as built,window,State,Ascending,completed,,end,8998,9498,500,Chosen,1.19,1.61
+1,10000,as built,window,State,Ascending,at work,,start,0,26,26,Chosen,0.16,0.25
+1,10000,as built,window,State,Ascending,at work,,middle,0,26,26,Chosen,0.13,0.14
+1,10000,as built,window,State,Ascending,at work,,end,0,26,26,Chosen,0.13,0.18
+1,10000,as built,window,State,Ascending,failed or waiting for the user,,start,0,246,246,Chosen,1.13,1.24
+1,10000,as built,window,State,Ascending,failed or waiting for the user,,middle,0,246,246,Chosen,0.62,0.67
+1,10000,as built,window,State,Ascending,failed or waiting for the user,,end,0,246,246,Chosen,0.76,1.11
+1,10000,as built,window,State,Ascending,paused,,start,0,108,108,Chosen,0.27,0.36
+1,10000,as built,window,State,Ascending,paused,,middle,0,108,108,Chosen,0.41,0.46
+1,10000,as built,window,State,Ascending,paused,,end,0,108,108,Chosen,0.29,0.30
+1,10000,as built,window,State,Ascending,not completed,,start,0,502,500,Chosen,1.23,1.26
+1,10000,as built,window,State,Ascending,not completed,,middle,1,502,500,Chosen,1.40,2.44
+1,10000,as built,window,State,Ascending,not completed,,end,2,502,500,Chosen,1.11,1.34
+1,10000,as built,window,State,Descending,every state,,start,0,10000,500,Chosen,0.86,0.95
+1,10000,as built,window,State,Descending,every state,,middle,4750,10000,500,Chosen,0.93,1.09
+1,10000,as built,window,State,Descending,every state,,end,9500,10000,500,Chosen,0.84,1.03
+1,10000,as built,window,State,Descending,completed,,start,0,9498,500,Chosen,1.08,1.14
+1,10000,as built,window,State,Descending,completed,,middle,4499,9498,500,Chosen,1.13,1.35
+1,10000,as built,window,State,Descending,completed,,end,8998,9498,500,Chosen,0.84,0.90
+1,10000,as built,window,State,Descending,at work,,start,0,26,26,Chosen,0.11,0.18
+1,10000,as built,window,State,Descending,at work,,middle,0,26,26,Chosen,0.10,0.11
+1,10000,as built,window,State,Descending,at work,,end,0,26,26,Chosen,0.10,0.20
+1,10000,as built,window,State,Descending,failed or waiting for the user,,start,0,246,246,Chosen,0.59,0.70
+1,10000,as built,window,State,Descending,failed or waiting for the user,,middle,0,246,246,Chosen,0.47,0.58
+1,10000,as built,window,State,Descending,failed or waiting for the user,,end,0,246,246,Chosen,0.53,0.60
+1,10000,as built,window,State,Descending,paused,,start,0,108,108,Chosen,0.25,0.34
+1,10000,as built,window,State,Descending,paused,,middle,0,108,108,Chosen,0.25,0.34
+1,10000,as built,window,State,Descending,paused,,end,0,108,108,Chosen,0.29,0.37
+1,10000,as built,window,State,Descending,not completed,,start,0,502,500,Chosen,1.36,1.50
+1,10000,as built,window,State,Descending,not completed,,middle,1,502,500,Chosen,1.18,1.30
+1,10000,as built,window,State,Descending,not completed,,end,2,502,500,Chosen,1.05,1.23
+1,10000,as built,window,Completed,Ascending,every state,,start,0,10000,500,Chosen,1.29,1.54
+1,10000,as built,window,Completed,Ascending,every state,,middle,4750,10000,500,Chosen,0.99,1.15
+1,10000,as built,window,Completed,Ascending,every state,,end,9500,10000,500,Chosen,0.86,1.29
+1,10000,as built,window,Completed,Ascending,completed,,start,0,9498,500,Chosen,0.93,1.08
+1,10000,as built,window,Completed,Ascending,completed,,middle,4499,9498,500,Chosen,1.22,1.41
+1,10000,as built,window,Completed,Ascending,completed,,end,8998,9498,500,Chosen,0.97,1.12
+1,10000,as built,window,Completed,Ascending,at work,,start,0,26,26,Chosen,0.14,0.21
+1,10000,as built,window,Completed,Ascending,at work,,middle,0,26,26,Chosen,0.11,0.13
+1,10000,as built,window,Completed,Ascending,at work,,end,0,26,26,Chosen,0.11,0.12
+1,10000,as built,window,Completed,Ascending,failed or waiting for the user,,start,0,246,246,Chosen,1.26,1.49
+1,10000,as built,window,Completed,Ascending,failed or waiting for the user,,middle,0,246,246,Chosen,1.11,1.23
+1,10000,as built,window,Completed,Ascending,failed or waiting for the user,,end,0,246,246,Chosen,1.25,1.45
+1,10000,as built,window,Completed,Ascending,paused,,start,0,108,108,Chosen,0.76,0.99
+1,10000,as built,window,Completed,Ascending,paused,,middle,0,108,108,Chosen,0.66,0.67
+1,10000,as built,window,Completed,Ascending,paused,,end,0,108,108,Chosen,0.68,0.68
+1,10000,as built,window,Completed,Ascending,not completed,,start,0,502,500,Chosen,1.04,1.29
+1,10000,as built,window,Completed,Ascending,not completed,,middle,1,502,500,Chosen,0.98,1.06
+1,10000,as built,window,Completed,Ascending,not completed,,end,2,502,500,Chosen,1.90,2.14
+1,10000,as built,window,Completed,Descending,every state,,start,0,10000,500,Chosen,0.81,0.89
+1,10000,as built,window,Completed,Descending,every state,,middle,4750,10000,500,Chosen,0.94,1.08
+1,10000,as built,window,Completed,Descending,every state,,end,9500,10000,500,Chosen,0.92,0.98
+1,10000,as built,window,Completed,Descending,completed,,start,0,9498,500,Chosen,0.89,0.99
+1,10000,as built,window,Completed,Descending,completed,,middle,4499,9498,500,Chosen,1.11,1.31
+1,10000,as built,window,Completed,Descending,completed,,end,8998,9498,500,Chosen,0.91,1.18
+1,10000,as built,window,Completed,Descending,at work,,start,0,26,26,Chosen,0.11,0.21
+1,10000,as built,window,Completed,Descending,at work,,middle,0,26,26,Chosen,0.10,0.10
+1,10000,as built,window,Completed,Descending,at work,,end,0,26,26,Chosen,0.10,0.10
+1,10000,as built,window,Completed,Descending,failed or waiting for the user,,start,0,246,246,Chosen,1.10,1.35
+1,10000,as built,window,Completed,Descending,failed or waiting for the user,,middle,0,246,246,Chosen,1.05,1.05
+1,10000,as built,window,Completed,Descending,failed or waiting for the user,,end,0,246,246,Chosen,0.94,0.97
+1,10000,as built,window,Completed,Descending,paused,,start,0,108,108,Chosen,0.74,1.01
+1,10000,as built,window,Completed,Descending,paused,,middle,0,108,108,Chosen,0.63,0.66
+1,10000,as built,window,Completed,Descending,paused,,end,0,108,108,Chosen,0.67,0.76
+1,10000,as built,window,Completed,Descending,not completed,,start,0,502,500,Chosen,1.57,1.75
+1,10000,as built,window,Completed,Descending,not completed,,middle,1,502,500,Chosen,1.95,2.35
+1,10000,as built,window,Completed,Descending,not completed,,end,2,502,500,Chosen,1.01,1.17
+1,10000,as built,way,Added,Descending,completed,,a window,0,9498,,Chosen,0.87,1.13
+1,10000,as built,way,Added,Descending,completed,,a window,0,9498,,Walked,0.92,1.07
+1,10000,as built,way,Added,Descending,completed,,a window,0,9498,,GatheredThroughTheStates,5.76,7.25
+1,10000,as built,way,Added,Descending,completed,,a window,0,9498,,GatheredFromTheTable,6.13,6.46
+1,10000,as built,way,Added,Descending,completed,,the count alone,0,9498,0,Chosen,0.18,0.36
+1,10000,as built,way,Added,Descending,completed,,the count alone,0,9498,0,Walked,0.11,0.13
+1,10000,as built,way,Added,Descending,completed,,the count alone,0,9498,0,GatheredThroughTheStates,5.33,10.32
+1,10000,as built,way,Added,Descending,completed,,the count alone,0,9498,0,GatheredFromTheTable,5.69,10.17
+1,10000,as built,way,Added,Descending,at work,,a window,0,26,,Chosen,0.10,0.38
+1,10000,as built,way,Added,Descending,at work,,a window,0,26,,Walked,0.97,1.19
+1,10000,as built,way,Added,Descending,at work,,a window,0,26,,GatheredThroughTheStates,0.11,0.20
+1,10000,as built,way,Added,Descending,at work,,a window,0,26,,GatheredFromTheTable,2.27,2.68
+1,10000,as built,way,Added,Descending,at work,,the count alone,0,26,0,Chosen,0.03,0.10
+1,10000,as built,way,Added,Descending,at work,,the count alone,0,26,0,Walked,0.03,0.07
+1,10000,as built,way,Added,Descending,at work,,the count alone,0,26,0,GatheredThroughTheStates,0.03,0.04
+1,10000,as built,way,Added,Descending,at work,,the count alone,0,26,0,GatheredFromTheTable,2.23,2.54
+1,10000,as built,way,Added,Descending,failed or waiting for the user,,a window,0,246,,Chosen,1.33,1.66
+1,10000,as built,way,Added,Descending,failed or waiting for the user,,a window,0,246,,Walked,1.02,1.04
+1,10000,as built,way,Added,Descending,failed or waiting for the user,,a window,0,246,,GatheredThroughTheStates,0.62,0.67
+1,10000,as built,way,Added,Descending,failed or waiting for the user,,a window,0,246,,GatheredFromTheTable,2.60,2.92
+1,10000,as built,way,Added,Descending,failed or waiting for the user,,the count alone,0,246,0,Chosen,0.03,0.08
+1,10000,as built,way,Added,Descending,failed or waiting for the user,,the count alone,0,246,0,Walked,0.03,0.08
+1,10000,as built,way,Added,Descending,failed or waiting for the user,,the count alone,0,246,0,GatheredThroughTheStates,0.14,0.25
+1,10000,as built,way,Added,Descending,failed or waiting for the user,,the count alone,0,246,0,GatheredFromTheTable,2.15,2.48
+1,10000,as built,way,Added,Descending,paused,,a window,0,108,,Chosen,0.75,1.14
+1,10000,as built,way,Added,Descending,paused,,a window,0,108,,Walked,0.65,0.68
+1,10000,as built,way,Added,Descending,paused,,a window,0,108,,GatheredThroughTheStates,0.28,0.30
+1,10000,as built,way,Added,Descending,paused,,a window,0,108,,GatheredFromTheTable,2.06,2.15
+1,10000,as built,way,Added,Descending,paused,,the count alone,0,108,0,Chosen,0.03,0.17
+1,10000,as built,way,Added,Descending,paused,,the count alone,0,108,0,Walked,0.03,0.13
+1,10000,as built,way,Added,Descending,paused,,the count alone,0,108,0,GatheredThroughTheStates,0.06,0.16
+1,10000,as built,way,Added,Descending,paused,,the count alone,0,108,0,GatheredFromTheTable,1.93,2.07
+1,10000,as built,way,Added,Descending,not completed,,a window,0,502,,Chosen,1.83,2.60
+1,10000,as built,way,Added,Descending,not completed,,a window,0,502,,Walked,1.73,1.81
+1,10000,as built,way,Added,Descending,not completed,,a window,0,502,,GatheredThroughTheStates,1.54,1.67
+1,10000,as built,way,Added,Descending,not completed,,a window,0,502,,GatheredFromTheTable,3.40,4.05
+1,10000,as built,way,Added,Descending,not completed,,the count alone,0,502,0,Chosen,0.04,0.09
+1,10000,as built,way,Added,Descending,not completed,,the count alone,0,502,0,Walked,0.05,0.05
+1,10000,as built,way,Added,Descending,not completed,,the count alone,0,502,0,GatheredThroughTheStates,0.28,0.37
+1,10000,as built,way,Added,Descending,not completed,,the count alone,0,502,0,GatheredFromTheTable,2.76,2.87
+1,10000,as built,way,Added,Descending,queued,,a window,0,56,,Chosen,0.18,0.27
+1,10000,as built,way,Added,Descending,queued,,a window,0,56,,Walked,0.70,0.94
+1,10000,as built,way,Added,Descending,queued,,a window,0,56,,GatheredThroughTheStates,0.15,0.17
+1,10000,as built,way,Added,Descending,queued,,a window,0,56,,GatheredFromTheTable,2.03,2.39
+1,10000,as built,way,Added,Descending,queued,,the count alone,0,56,0,Chosen,0.01,0.07
+1,10000,as built,way,Added,Descending,queued,,the count alone,0,56,0,Walked,0.01,0.02
+1,10000,as built,way,Added,Descending,queued,,the count alone,0,56,0,GatheredThroughTheStates,0.03,0.05
+1,10000,as built,way,Added,Descending,queued,,the count alone,0,56,0,GatheredFromTheTable,2.07,2.22
+1,10000,as built,way,Added,Descending,stopped,,a window,0,66,,Chosen,0.21,0.38
+1,10000,as built,way,Added,Descending,stopped,,a window,0,66,,Walked,0.70,1.02
+1,10000,as built,way,Added,Descending,stopped,,a window,0,66,,GatheredThroughTheStates,0.21,0.29
+1,10000,as built,way,Added,Descending,stopped,,a window,0,66,,GatheredFromTheTable,2.42,2.45
+1,10000,as built,way,Added,Descending,stopped,,the count alone,0,66,0,Chosen,0.03,0.05
+1,10000,as built,way,Added,Descending,stopped,,the count alone,0,66,0,Walked,0.02,0.03
+1,10000,as built,way,Added,Descending,stopped,,the count alone,0,66,0,GatheredThroughTheStates,0.05,0.05
+1,10000,as built,way,Added,Descending,stopped,,the count alone,0,66,0,GatheredFromTheTable,2.22,2.27
+1,10000,as built,text,Added,Descending,every state,holiday-12,start,0,8,8,Chosen,4.22,8.11
+1,10000,as built,text,Name,Descending,every state,holiday-12,start,0,8,8,Chosen,4.83,5.29
+1,10000,as built,text,Added,Descending,completed,holiday-12,start,0,8,8,Chosen,4.78,5.52
+1,10000,as built,text,Added,Descending,completed,holiday-12,start,0,8,8,GatheredThroughTheStates,6.08,7.05
+1,10000,as built,text,Added,Descending,completed,holiday-12,start,0,8,8,GatheredFromTheTable,4.70,6.10
+1,10000,as built,text,Name,Descending,completed,holiday-12,start,0,8,8,Chosen,4.91,5.02
+1,10000,as built,text,Name,Descending,completed,holiday-12,start,0,8,8,GatheredThroughTheStates,4.80,5.01
+1,10000,as built,text,Name,Descending,completed,holiday-12,start,0,8,8,GatheredFromTheTable,4.55,4.86
+1,10000,as built,text,Added,Descending,at work,holiday-12,start,0,0,0,Chosen,0.08,0.49
+1,10000,as built,text,Added,Descending,at work,holiday-12,start,0,0,0,GatheredThroughTheStates,0.09,0.12
+1,10000,as built,text,Added,Descending,at work,holiday-12,start,0,0,0,GatheredFromTheTable,2.73,2.89
+1,10000,as built,text,Name,Descending,at work,holiday-12,start,0,0,0,Chosen,0.05,0.26
+1,10000,as built,text,Name,Descending,at work,holiday-12,start,0,0,0,GatheredThroughTheStates,0.08,0.16
+1,10000,as built,text,Name,Descending,at work,holiday-12,start,0,0,0,GatheredFromTheTable,2.39,2.73
+1,10000,as built,text,Added,Descending,failed or waiting for the user,holiday-12,start,0,0,0,Chosen,0.20,0.65
+1,10000,as built,text,Added,Descending,failed or waiting for the user,holiday-12,start,0,0,0,GatheredThroughTheStates,0.14,0.21
+1,10000,as built,text,Added,Descending,failed or waiting for the user,holiday-12,start,0,0,0,GatheredFromTheTable,2.29,2.56
+1,10000,as built,text,Name,Descending,failed or waiting for the user,holiday-12,start,0,0,0,Chosen,0.25,0.75
+1,10000,as built,text,Name,Descending,failed or waiting for the user,holiday-12,start,0,0,0,GatheredThroughTheStates,0.18,0.20
+1,10000,as built,text,Name,Descending,failed or waiting for the user,holiday-12,start,0,0,0,GatheredFromTheTable,2.31,2.38
+1,10000,as built,text,Added,Descending,paused,holiday-12,start,0,0,0,Chosen,0.10,0.30
+1,10000,as built,text,Added,Descending,paused,holiday-12,start,0,0,0,GatheredThroughTheStates,0.06,0.07
+1,10000,as built,text,Added,Descending,paused,holiday-12,start,0,0,0,GatheredFromTheTable,2.05,2.14
+1,10000,as built,text,Name,Descending,paused,holiday-12,start,0,0,0,Chosen,0.08,0.20
+1,10000,as built,text,Name,Descending,paused,holiday-12,start,0,0,0,GatheredThroughTheStates,0.07,0.07
+1,10000,as built,text,Name,Descending,paused,holiday-12,start,0,0,0,GatheredFromTheTable,2.33,2.69
+1,10000,as built,text,Added,Descending,not completed,holiday-12,start,0,0,0,Chosen,0.49,1.66
+1,10000,as built,text,Added,Descending,not completed,holiday-12,start,0,0,0,GatheredThroughTheStates,0.42,0.53
+1,10000,as built,text,Added,Descending,not completed,holiday-12,start,0,0,0,GatheredFromTheTable,5.29,5.94
+1,10000,as built,text,Name,Descending,not completed,holiday-12,start,0,0,0,Chosen,0.46,2.00
+1,10000,as built,text,Name,Descending,not completed,holiday-12,start,0,0,0,GatheredThroughTheStates,0.55,0.60
+1,10000,as built,text,Name,Descending,not completed,holiday-12,start,0,0,0,GatheredFromTheTable,5.63,5.93
+1,10000,as built,text,Added,Descending,every state,example.org,start,0,1260,500,Chosen,13.37,13.73
+1,10000,as built,text,Name,Descending,every state,example.org,start,0,1260,500,Chosen,14.50,15.87
+1,10000,as built,text,Added,Descending,completed,example.org,start,0,1202,500,Chosen,12.57,13.36
+1,10000,as built,text,Added,Descending,completed,example.org,start,0,1202,500,GatheredThroughTheStates,14.09,14.59
+1,10000,as built,text,Added,Descending,completed,example.org,start,0,1202,500,GatheredFromTheTable,13.81,14.73
+1,10000,as built,text,Name,Descending,completed,example.org,start,0,1202,500,Chosen,15.78,21.66
+1,10000,as built,text,Name,Descending,completed,example.org,start,0,1202,500,GatheredThroughTheStates,13.07,14.78
+1,10000,as built,text,Name,Descending,completed,example.org,start,0,1202,500,GatheredFromTheTable,13.13,19.10
+1,10000,as built,text,Added,Descending,at work,example.org,start,0,3,3,Chosen,0.12,0.43
+1,10000,as built,text,Added,Descending,at work,example.org,start,0,3,3,GatheredThroughTheStates,0.09,0.11
+1,10000,as built,text,Added,Descending,at work,example.org,start,0,3,3,GatheredFromTheTable,4.20,4.83
+1,10000,as built,text,Name,Descending,at work,example.org,start,0,3,3,Chosen,0.14,0.34
+1,10000,as built,text,Name,Descending,at work,example.org,start,0,3,3,GatheredThroughTheStates,0.13,0.14
+1,10000,as built,text,Name,Descending,at work,example.org,start,0,3,3,GatheredFromTheTable,5.35,5.68
+1,10000,as built,text,Added,Descending,failed or waiting for the user,example.org,start,0,36,36,Chosen,0.54,1.21
+1,10000,as built,text,Added,Descending,failed or waiting for the user,example.org,start,0,36,36,GatheredThroughTheStates,0.50,0.58
+1,10000,as built,text,Added,Descending,failed or waiting for the user,example.org,start,0,36,36,GatheredFromTheTable,5.64,9.88
+1,10000,as built,text,Name,Descending,failed or waiting for the user,example.org,start,0,36,36,Chosen,0.40,1.07
+1,10000,as built,text,Name,Descending,failed or waiting for the user,example.org,start,0,36,36,GatheredThroughTheStates,0.45,0.52
+1,10000,as built,text,Name,Descending,failed or waiting for the user,example.org,start,0,36,36,GatheredFromTheTable,5.70,6.06
+1,10000,as built,text,Added,Descending,paused,example.org,start,0,9,9,Chosen,0.27,0.68
+1,10000,as built,text,Added,Descending,paused,example.org,start,0,9,9,GatheredThroughTheStates,0.26,0.29
+1,10000,as built,text,Added,Descending,paused,example.org,start,0,9,9,GatheredFromTheTable,5.03,9.95
+1,10000,as built,text,Name,Descending,paused,example.org,start,0,9,9,Chosen,0.21,0.51
+1,10000,as built,text,Name,Descending,paused,example.org,start,0,9,9,GatheredThroughTheStates,0.20,0.23
+1,10000,as built,text,Name,Descending,paused,example.org,start,0,9,9,GatheredFromTheTable,4.50,4.89
+1,10000,as built,text,Added,Descending,not completed,example.org,start,0,58,58,Chosen,0.73,1.81
+1,10000,as built,text,Added,Descending,not completed,example.org,start,0,58,58,GatheredThroughTheStates,0.75,0.77
+1,10000,as built,text,Added,Descending,not completed,example.org,start,0,58,58,GatheredFromTheTable,5.52,5.85
+1,10000,as built,text,Name,Descending,not completed,example.org,start,0,58,58,Chosen,0.79,1.80
+1,10000,as built,text,Name,Descending,not completed,example.org,start,0,58,58,GatheredThroughTheStates,0.71,0.83
+1,10000,as built,text,Name,Descending,not completed,example.org,start,0,58,58,GatheredFromTheTable,5.43,5.80
+1,10000,as built,text,Added,Descending,every state,HTTPS://,start,0,10000,500,Chosen,16.92,17.60
+1,10000,as built,text,Name,Descending,every state,HTTPS://,start,0,10000,500,Chosen,16.07,17.83
+1,10000,as built,text,Added,Descending,completed,HTTPS://,start,0,9498,500,Chosen,12.75,14.14
+1,10000,as built,text,Added,Descending,completed,HTTPS://,start,0,9498,500,GatheredThroughTheStates,13.75,20.60
+1,10000,as built,text,Added,Descending,completed,HTTPS://,start,0,9498,500,GatheredFromTheTable,14.43,16.92
+1,10000,as built,text,Name,Descending,completed,HTTPS://,start,0,9498,500,Chosen,17.09,20.61
+1,10000,as built,text,Name,Descending,completed,HTTPS://,start,0,9498,500,GatheredThroughTheStates,17.11,18.54
+1,10000,as built,text,Name,Descending,completed,HTTPS://,start,0,9498,500,GatheredFromTheTable,17.76,19.18
+1,10000,as built,text,Added,Descending,at work,HTTPS://,start,0,26,26,Chosen,0.36,0.78
+1,10000,as built,text,Added,Descending,at work,HTTPS://,start,0,26,26,GatheredThroughTheStates,0.31,0.37
+1,10000,as built,text,Added,Descending,at work,HTTPS://,start,0,26,26,GatheredFromTheTable,5.59,6.58
+1,10000,as built,text,Name,Descending,at work,HTTPS://,start,0,26,26,Chosen,0.23,0.45
+1,10000,as built,text,Name,Descending,at work,HTTPS://,start,0,26,26,GatheredThroughTheStates,0.23,0.28
+1,10000,as built,text,Name,Descending,at work,HTTPS://,start,0,26,26,GatheredFromTheTable,5.98,6.78
+1,10000,as built,text,Added,Descending,failed or waiting for the user,HTTPS://,start,0,246,246,Chosen,1.49,2.41
+1,10000,as built,text,Added,Descending,failed or waiting for the user,HTTPS://,start,0,246,246,GatheredThroughTheStates,1.42,1.47
+1,10000,as built,text,Added,Descending,failed or waiting for the user,HTTPS://,start,0,246,246,GatheredFromTheTable,6.49,7.05
+1,10000,as built,text,Name,Descending,failed or waiting for the user,HTTPS://,start,0,246,246,Chosen,1.56,1.95
+1,10000,as built,text,Name,Descending,failed or waiting for the user,HTTPS://,start,0,246,246,GatheredThroughTheStates,1.54,1.69
+1,10000,as built,text,Name,Descending,failed or waiting for the user,HTTPS://,start,0,246,246,GatheredFromTheTable,6.70,6.94
+1,10000,as built,text,Added,Descending,paused,HTTPS://,start,0,108,108,Chosen,0.64,1.05
+1,10000,as built,text,Added,Descending,paused,HTTPS://,start,0,108,108,GatheredThroughTheStates,0.64,0.66
+1,10000,as built,text,Added,Descending,paused,HTTPS://,start,0,108,108,GatheredFromTheTable,5.08,5.67
+1,10000,as built,text,Name,Descending,paused,HTTPS://,start,0,108,108,Chosen,0.68,0.83
+1,10000,as built,text,Name,Descending,paused,HTTPS://,start,0,108,108,GatheredThroughTheStates,0.67,0.69
+1,10000,as built,text,Name,Descending,paused,HTTPS://,start,0,108,108,GatheredFromTheTable,5.81,6.11
+1,10000,as built,text,Added,Descending,not completed,HTTPS://,start,0,502,500,Chosen,3.33,4.27
+1,10000,as built,text,Added,Descending,not completed,HTTPS://,start,0,502,500,GatheredThroughTheStates,2.88,3.36
+1,10000,as built,text,Added,Descending,not completed,HTTPS://,start,0,502,500,GatheredFromTheTable,8.10,8.48
+1,10000,as built,text,Name,Descending,not completed,HTTPS://,start,0,502,500,Chosen,3.45,3.85
+1,10000,as built,text,Name,Descending,not completed,HTTPS://,start,0,502,500,GatheredThroughTheStates,2.80,3.12
+1,10000,as built,text,Name,Descending,not completed,HTTPS://,start,0,502,500,GatheredFromTheTable,7.65,8.84
+1,10000,as built,text,Added,Descending,every state,no download has this,start,0,0,0,Chosen,7.25,7.68
+1,10000,as built,text,Name,Descending,every state,no download has this,start,0,0,0,Chosen,7.66,7.91
+1,10000,as built,text,Added,Descending,completed,no download has this,start,0,0,0,Chosen,8.26,11.62
+1,10000,as built,text,Added,Descending,completed,no download has this,start,0,0,0,GatheredThroughTheStates,9.11,9.44
+1,10000,as built,text,Added,Descending,completed,no download has this,start,0,0,0,GatheredFromTheTable,7.89,8.15
+1,10000,as built,text,Name,Descending,completed,no download has this,start,0,0,0,Chosen,8.25,9.54
+1,10000,as built,text,Name,Descending,completed,no download has this,start,0,0,0,GatheredThroughTheStates,9.45,10.22
+1,10000,as built,text,Name,Descending,completed,no download has this,start,0,0,0,GatheredFromTheTable,9.32,12.07
+1,10000,as built,text,Added,Descending,at work,no download has this,start,0,0,0,Chosen,0.11,0.41
+1,10000,as built,text,Added,Descending,at work,no download has this,start,0,0,0,GatheredThroughTheStates,0.09,0.14
+1,10000,as built,text,Added,Descending,at work,no download has this,start,0,0,0,GatheredFromTheTable,6.12,6.33
+1,10000,as built,text,Name,Descending,at work,no download has this,start,0,0,0,Chosen,0.12,0.44
+1,10000,as built,text,Name,Descending,at work,no download has this,start,0,0,0,GatheredThroughTheStates,0.12,0.16
+1,10000,as built,text,Name,Descending,at work,no download has this,start,0,0,0,GatheredFromTheTable,6.26,6.54
+1,10000,as built,text,Added,Descending,failed or waiting for the user,no download has this,start,0,0,0,Chosen,0.26,1.18
+1,10000,as built,text,Added,Descending,failed or waiting for the user,no download has this,start,0,0,0,GatheredThroughTheStates,0.27,0.32
+1,10000,as built,text,Added,Descending,failed or waiting for the user,no download has this,start,0,0,0,GatheredFromTheTable,5.16,5.88
+1,10000,as built,text,Name,Descending,failed or waiting for the user,no download has this,start,0,0,0,Chosen,0.29,1.36
+1,10000,as built,text,Name,Descending,failed or waiting for the user,no download has this,start,0,0,0,GatheredThroughTheStates,0.27,0.29
+1,10000,as built,text,Name,Descending,failed or waiting for the user,no download has this,start,0,0,0,GatheredFromTheTable,6.05,6.27
+1,10000,as built,text,Added,Descending,paused,no download has this,start,0,0,0,Chosen,0.21,0.56
+1,10000,as built,text,Added,Descending,paused,no download has this,start,0,0,0,GatheredThroughTheStates,0.17,0.20
+1,10000,as built,text,Added,Descending,paused,no download has this,start,0,0,0,GatheredFromTheTable,6.01,6.29
+1,10000,as built,text,Name,Descending,paused,no download has this,start,0,0,0,Chosen,0.18,0.57
+1,10000,as built,text,Name,Descending,paused,no download has this,start,0,0,0,GatheredThroughTheStates,0.15,0.19
+1,10000,as built,text,Name,Descending,paused,no download has this,start,0,0,0,GatheredFromTheTable,5.18,6.44
+1,10000,as built,text,Added,Descending,not completed,no download has this,start,0,0,0,Chosen,0.78,1.64
+1,10000,as built,text,Added,Descending,not completed,no download has this,start,0,0,0,GatheredThroughTheStates,0.68,0.83
+1,10000,as built,text,Added,Descending,not completed,no download has this,start,0,0,0,GatheredFromTheTable,5.82,8.38
+1,10000,as built,text,Name,Descending,not completed,no download has this,start,0,0,0,Chosen,0.39,1.32
+1,10000,as built,text,Name,Descending,not completed,no download has this,start,0,0,0,GatheredThroughTheStates,0.37,0.41
+1,10000,as built,text,Name,Descending,not completed,no download has this,start,0,0,0,GatheredFromTheTable,5.55,5.65
+1,10000,as built,text,Added,Descending,every state,üBUNG-4,start,0,93,93,Chosen,7.55,8.02
+1,10000,as built,text,Name,Descending,every state,üBUNG-4,start,0,93,93,Chosen,7.99,9.02
+1,10000,as built,text,Added,Descending,completed,üBUNG-4,start,0,90,90,Chosen,8.66,8.98
+1,10000,as built,text,Added,Descending,completed,üBUNG-4,start,0,90,90,GatheredThroughTheStates,8.72,9.13
+1,10000,as built,text,Added,Descending,completed,üBUNG-4,start,0,90,90,GatheredFromTheTable,8.07,9.05
+1,10000,as built,text,Name,Descending,completed,üBUNG-4,start,0,90,90,Chosen,8.26,8.36
+1,10000,as built,text,Name,Descending,completed,üBUNG-4,start,0,90,90,GatheredThroughTheStates,12.97,15.65
+1,10000,as built,text,Name,Descending,completed,üBUNG-4,start,0,90,90,GatheredFromTheTable,9.79,10.92
+1,10000,as built,text,Added,Descending,at work,üBUNG-4,start,0,0,0,Chosen,0.16,0.44
+1,10000,as built,text,Added,Descending,at work,üBUNG-4,start,0,0,0,GatheredThroughTheStates,0.14,0.21
+1,10000,as built,text,Added,Descending,at work,üBUNG-4,start,0,0,0,GatheredFromTheTable,5.91,6.66
+1,10000,as built,text,Name,Descending,at work,üBUNG-4,start,0,0,0,Chosen,0.15,0.47
+1,10000,as built,text,Name,Descending,at work,üBUNG-4,start,0,0,0,GatheredThroughTheStates,0.13,0.17
+1,10000,as built,text,Name,Descending,at work,üBUNG-4,start,0,0,0,GatheredFromTheTable,6.21,6.53
+1,10000,as built,text,Added,Descending,failed or waiting for the user,üBUNG-4,start,0,1,1,Chosen,0.29,1.05
+1,10000,as built,text,Added,Descending,failed or waiting for the user,üBUNG-4,start,0,1,1,GatheredThroughTheStates,0.27,0.31
+1,10000,as built,text,Added,Descending,failed or waiting for the user,üBUNG-4,start,0,1,1,GatheredFromTheTable,5.53,11.68
+1,10000,as built,text,Name,Descending,failed or waiting for the user,üBUNG-4,start,0,1,1,Chosen,0.25,0.92
+1,10000,as built,text,Name,Descending,failed or waiting for the user,üBUNG-4,start,0,1,1,GatheredThroughTheStates,0.27,0.32
+1,10000,as built,text,Name,Descending,failed or waiting for the user,üBUNG-4,start,0,1,1,GatheredFromTheTable,5.40,5.46
+1,10000,as built,text,Added,Descending,paused,üBUNG-4,start,0,1,1,Chosen,0.20,0.49
+1,10000,as built,text,Added,Descending,paused,üBUNG-4,start,0,1,1,GatheredThroughTheStates,0.17,0.18
+1,10000,as built,text,Added,Descending,paused,üBUNG-4,start,0,1,1,GatheredFromTheTable,5.06,5.28
+1,10000,as built,text,Name,Descending,paused,üBUNG-4,start,0,1,1,Chosen,0.18,0.54
+1,10000,as built,text,Name,Descending,paused,üBUNG-4,start,0,1,1,GatheredThroughTheStates,0.18,0.19
+1,10000,as built,text,Name,Descending,paused,üBUNG-4,start,0,1,1,GatheredFromTheTable,6.02,7.11
+1,10000,as built,text,Added,Descending,not completed,üBUNG-4,start,0,3,3,Chosen,0.54,1.67
+1,10000,as built,text,Added,Descending,not completed,üBUNG-4,start,0,3,3,GatheredThroughTheStates,0.52,0.61
+1,10000,as built,text,Added,Descending,not completed,üBUNG-4,start,0,3,3,GatheredFromTheTable,7.34,11.25
+1,10000,as built,text,Name,Descending,not completed,üBUNG-4,start,0,3,3,Chosen,0.75,2.36
+1,10000,as built,text,Name,Descending,not completed,üBUNG-4,start,0,3,3,GatheredThroughTheStates,0.67,0.71
+1,10000,as built,text,Name,Descending,not completed,üBUNG-4,start,0,3,3,GatheredFromTheTable,7.13,7.71
+1,100000,as built,window,Added,Ascending,every state,,start,0,100000,500,Chosen,1.61,4.09
+1,100000,as built,window,Added,Ascending,every state,,middle,49750,100000,500,Chosen,7.94,10.51
+1,100000,as built,window,Added,Ascending,every state,,end,99500,100000,500,Chosen,1.61,4.25
+1,100000,as built,window,Added,Ascending,completed,,start,0,95018,500,Chosen,1.79,2.80
+1,100000,as built,window,Added,Ascending,completed,,middle,47259,95018,500,Chosen,11.22,11.71
+1,100000,as built,window,Added,Ascending,completed,,end,94518,95018,500,Chosen,1.92,4.61
+1,100000,as built,window,Added,Ascending,at work,,start,0,241,241,Chosen,1.39,4.57
+1,100000,as built,window,Added,Ascending,at work,,middle,0,241,241,Chosen,1.56,1.70
+1,100000,as built,window,Added,Ascending,at work,,end,0,241,241,Chosen,1.61,1.91
+1,100000,as built,window,Added,Ascending,failed or waiting for the user,,start,0,2534,500,Chosen,8.57,10.23
+1,100000,as built,window,Added,Ascending,failed or waiting for the user,,middle,1017,2534,500,Chosen,15.12,18.51
+1,100000,as built,window,Added,Ascending,failed or waiting for the user,,end,2034,2534,500,Chosen,7.88,8.97
+1,100000,as built,window,Added,Ascending,paused,,start,0,1008,500,Chosen,11.97,12.46
+1,100000,as built,window,Added,Ascending,paused,,middle,254,1008,500,Chosen,15.44,23.19
+1,100000,as built,window,Added,Ascending,paused,,end,508,1008,500,Chosen,10.06,11.18
+1,100000,as built,window,Added,Ascending,not completed,,start,0,4982,500,Chosen,3.54,7.03
+1,100000,as built,window,Added,Ascending,not completed,,middle,2241,4982,500,Chosen,15.41,15.64
+1,100000,as built,window,Added,Ascending,not completed,,end,4482,4982,500,Chosen,3.39,6.76
+1,100000,as built,window,Added,Descending,every state,,start,0,100000,500,Chosen,1.53,3.88
+1,100000,as built,window,Added,Descending,every state,,middle,49750,100000,500,Chosen,8.10,8.66
+1,100000,as built,window,Added,Descending,every state,,end,99500,100000,500,Chosen,1.35,3.84
+1,100000,as built,window,Added,Descending,completed,,start,0,95018,500,Chosen,3.54,5.66
+1,100000,as built,window,Added,Descending,completed,,middle,47259,95018,500,Chosen,10.70,11.22
+1,100000,as built,window,Added,Descending,completed,,end,94518,95018,500,Chosen,1.86,4.71
+1,100000,as built,window,Added,Descending,at work,,start,0,241,241,Chosen,1.40,4.07
+1,100000,as built,window,Added,Descending,at work,,middle,0,241,241,Chosen,1.49,1.60
+1,100000,as built,window,Added,Descending,at work,,end,0,241,241,Chosen,1.37,1.64
+1,100000,as built,window,Added,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,8.38,9.26
+1,100000,as built,window,Added,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,15.74,16.66
+1,100000,as built,window,Added,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,9.02,10.77
+1,100000,as built,window,Added,Descending,paused,,start,0,1008,500,Chosen,16.86,17.67
+1,100000,as built,window,Added,Descending,paused,,middle,254,1008,500,Chosen,16.07,16.91
+1,100000,as built,window,Added,Descending,paused,,end,508,1008,500,Chosen,12.12,12.66
+1,100000,as built,window,Added,Descending,not completed,,start,0,4982,500,Chosen,3.24,7.52
+1,100000,as built,window,Added,Descending,not completed,,middle,2241,4982,500,Chosen,20.64,22.32
+1,100000,as built,window,Added,Descending,not completed,,end,4482,4982,500,Chosen,3.55,7.33
+1,100000,as built,window,Name,Ascending,every state,,start,0,100000,500,Chosen,7.82,8.89
+1,100000,as built,window,Name,Ascending,every state,,middle,49750,100000,500,Chosen,16.60,18.60
+1,100000,as built,window,Name,Ascending,every state,,end,99500,100000,500,Chosen,10.54,11.61
+1,100000,as built,window,Name,Ascending,completed,,start,0,95018,500,Chosen,10.34,11.87
+1,100000,as built,window,Name,Ascending,completed,,middle,47259,95018,500,Chosen,18.71,35.97
+1,100000,as built,window,Name,Ascending,completed,,end,94518,95018,500,Chosen,11.72,12.16
+1,100000,as built,window,Name,Ascending,at work,,start,0,241,241,Chosen,1.39,3.99
+1,100000,as built,window,Name,Ascending,at work,,middle,0,241,241,Chosen,1.35,1.48
+1,100000,as built,window,Name,Ascending,at work,,end,0,241,241,Chosen,1.39,1.60
+1,100000,as built,window,Name,Ascending,failed or waiting for the user,,start,0,2534,500,Chosen,10.26,11.30
+1,100000,as built,window,Name,Ascending,failed or waiting for the user,,middle,1017,2534,500,Chosen,16.47,17.59
+1,100000,as built,window,Name,Ascending,failed or waiting for the user,,end,2034,2534,500,Chosen,9.89,11.22
+1,100000,as built,window,Name,Ascending,paused,,start,0,1008,500,Chosen,14.45,15.39
+1,100000,as built,window,Name,Ascending,paused,,middle,254,1008,500,Chosen,18.15,19.90
+1,100000,as built,window,Name,Ascending,paused,,end,508,1008,500,Chosen,13.52,14.02
+1,100000,as built,window,Name,Ascending,not completed,,start,0,4982,500,Chosen,8.57,9.11
+1,100000,as built,window,Name,Ascending,not completed,,middle,2241,4982,500,Chosen,17.20,18.43
+1,100000,as built,window,Name,Ascending,not completed,,end,4482,4982,500,Chosen,9.09,9.26
+1,100000,as built,window,Name,Descending,every state,,start,0,100000,500,Chosen,7.70,15.94
+1,100000,as built,window,Name,Descending,every state,,middle,49750,100000,500,Chosen,13.14,13.84
+1,100000,as built,window,Name,Descending,every state,,end,99500,100000,500,Chosen,7.09,14.95
+1,100000,as built,window,Name,Descending,completed,,start,0,95018,500,Chosen,8.29,8.65
+1,100000,as built,window,Name,Descending,completed,,middle,47259,95018,500,Chosen,15.72,16.81
+1,100000,as built,window,Name,Descending,completed,,end,94518,95018,500,Chosen,8.37,10.64
+1,100000,as built,window,Name,Descending,at work,,start,0,241,241,Chosen,1.29,3.24
+1,100000,as built,window,Name,Descending,at work,,middle,0,241,241,Chosen,1.34,1.49
+1,100000,as built,window,Name,Descending,at work,,end,0,241,241,Chosen,1.25,1.54
+1,100000,as built,window,Name,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,9.80,10.51
+1,100000,as built,window,Name,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,16.20,17.27
+1,100000,as built,window,Name,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,10.74,11.30
+1,100000,as built,window,Name,Descending,paused,,start,0,1008,500,Chosen,13.96,14.85
+1,100000,as built,window,Name,Descending,paused,,middle,254,1008,500,Chosen,18.49,19.07
+1,100000,as built,window,Name,Descending,paused,,end,508,1008,500,Chosen,13.58,15.17
+1,100000,as built,window,Name,Descending,not completed,,start,0,4982,500,Chosen,8.04,8.65
+1,100000,as built,window,Name,Descending,not completed,,middle,2241,4982,500,Chosen,17.38,23.87
+1,100000,as built,window,Name,Descending,not completed,,end,4482,4982,500,Chosen,9.43,9.87
+1,100000,as built,window,Size,Ascending,every state,,start,0,100000,500,Chosen,6.52,7.04
+1,100000,as built,window,Size,Ascending,every state,,middle,49750,100000,500,Chosen,11.84,13.08
+1,100000,as built,window,Size,Ascending,every state,,end,99500,100000,500,Chosen,7.70,8.51
+1,100000,as built,window,Size,Ascending,completed,,start,0,95018,500,Chosen,6.35,6.58
+1,100000,as built,window,Size,Ascending,completed,,middle,47259,95018,500,Chosen,14.42,16.51
+1,100000,as built,window,Size,Ascending,completed,,end,94518,95018,500,Chosen,7.66,9.68
+1,100000,as built,window,Size,Ascending,at work,,start,0,241,241,Chosen,1.98,6.47
+1,100000,as built,window,Size,Ascending,at work,,middle,0,241,241,Chosen,1.26,1.47
+1,100000,as built,window,Size,Ascending,at work,,end,0,241,241,Chosen,1.24,1.45
+1,100000,as built,window,Size,Ascending,failed or waiting for the user,,start,0,2534,500,Chosen,9.05,9.30
+1,100000,as built,window,Size,Ascending,failed or waiting for the user,,middle,1017,2534,500,Chosen,16.21,17.90
+1,100000,as built,window,Size,Ascending,failed or waiting for the user,,end,2034,2534,500,Chosen,10.09,10.31
+1,100000,as built,window,Size,Ascending,paused,,start,0,1008,500,Chosen,12.54,14.06
+1,100000,as built,window,Size,Ascending,paused,,middle,254,1008,500,Chosen,15.84,16.42
+1,100000,as built,window,Size,Ascending,paused,,end,508,1008,500,Chosen,14.28,14.97
+1,100000,as built,window,Size,Ascending,not completed,,start,0,4982,500,Chosen,8.52,13.33
+1,100000,as built,window,Size,Ascending,not completed,,middle,2241,4982,500,Chosen,16.65,17.45
+1,100000,as built,window,Size,Ascending,not completed,,end,4482,4982,500,Chosen,8.66,9.05
+1,100000,as built,window,Size,Descending,every state,,start,0,100000,500,Chosen,8.08,8.58
+1,100000,as built,window,Size,Descending,every state,,middle,49750,100000,500,Chosen,14.40,18.07
+1,100000,as built,window,Size,Descending,every state,,end,99500,100000,500,Chosen,5.31,5.61
+1,100000,as built,window,Size,Descending,completed,,start,0,95018,500,Chosen,8.27,8.58
+1,100000,as built,window,Size,Descending,completed,,middle,47259,95018,500,Chosen,16.20,16.52
+1,100000,as built,window,Size,Descending,completed,,end,94518,95018,500,Chosen,9.59,10.61
+1,100000,as built,window,Size,Descending,at work,,start,0,241,241,Chosen,1.25,3.37
+1,100000,as built,window,Size,Descending,at work,,middle,0,241,241,Chosen,1.36,1.45
+1,100000,as built,window,Size,Descending,at work,,end,0,241,241,Chosen,1.43,1.55
+1,100000,as built,window,Size,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,9.72,12.86
+1,100000,as built,window,Size,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,16.32,20.46
+1,100000,as built,window,Size,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,10.87,14.33
+1,100000,as built,window,Size,Descending,paused,,start,0,1008,500,Chosen,13.44,14.13
+1,100000,as built,window,Size,Descending,paused,,middle,254,1008,500,Chosen,17.50,18.26
+1,100000,as built,window,Size,Descending,paused,,end,508,1008,500,Chosen,13.58,14.14
+1,100000,as built,window,Size,Descending,not completed,,start,0,4982,500,Chosen,8.31,9.20
+1,100000,as built,window,Size,Descending,not completed,,middle,2241,4982,500,Chosen,18.38,21.70
+1,100000,as built,window,Size,Descending,not completed,,end,4482,4982,500,Chosen,8.99,9.40
+1,100000,as built,window,State,Ascending,every state,,start,0,100000,500,Chosen,1.25,3.59
+1,100000,as built,window,State,Ascending,every state,,middle,49750,100000,500,Chosen,7.12,8.78
+1,100000,as built,window,State,Ascending,every state,,end,99500,100000,500,Chosen,7.72,8.09
+1,100000,as built,window,State,Ascending,completed,,start,0,95018,500,Chosen,1.66,4.39
+1,100000,as built,window,State,Ascending,completed,,middle,47259,95018,500,Chosen,7.41,8.30
+1,100000,as built,window,State,Ascending,completed,,end,94518,95018,500,Chosen,1.95,5.88
+1,100000,as built,window,State,Ascending,at work,,start,0,241,241,Chosen,1.35,4.63
+1,100000,as built,window,State,Ascending,at work,,middle,0,241,241,Chosen,1.43,1.58
+1,100000,as built,window,State,Ascending,at work,,end,0,241,241,Chosen,1.45,1.94
+1,100000,as built,window,State,Ascending,failed or waiting for the user,,start,0,2534,500,Chosen,2.06,6.65
+1,100000,as built,window,State,Ascending,failed or waiting for the user,,middle,1017,2534,500,Chosen,2.30,5.93
+1,100000,as built,window,State,Ascending,failed or waiting for the user,,end,2034,2534,500,Chosen,2.24,6.27
+1,100000,as built,window,State,Ascending,paused,,start,0,1008,500,Chosen,2.18,6.84
+1,100000,as built,window,State,Ascending,paused,,middle,254,1008,500,Chosen,2.15,4.43
+1,100000,as built,window,State,Ascending,paused,,end,508,1008,500,Chosen,1.96,4.56
+1,100000,as built,window,State,Ascending,not completed,,start,0,4982,500,Chosen,2.17,7.59
+1,100000,as built,window,State,Ascending,not completed,,middle,2241,4982,500,Chosen,2.47,6.15
+1,100000,as built,window,State,Ascending,not completed,,end,4482,4982,500,Chosen,6.77,7.42
+1,100000,as built,window,State,Descending,every state,,start,0,100000,500,Chosen,7.00,8.44
+1,100000,as built,window,State,Descending,every state,,middle,49750,100000,500,Chosen,7.75,8.69
+1,100000,as built,window,State,Descending,every state,,end,99500,100000,500,Chosen,1.49,4.13
+1,100000,as built,window,State,Descending,completed,,start,0,95018,500,Chosen,1.83,2.51
+1,100000,as built,window,State,Descending,completed,,middle,47259,95018,500,Chosen,8.84,8.93
+1,100000,as built,window,State,Descending,completed,,end,94518,95018,500,Chosen,1.90,4.63
+1,100000,as built,window,State,Descending,at work,,start,0,241,241,Chosen,1.66,5.32
+1,100000,as built,window,State,Descending,at work,,middle,0,241,241,Chosen,1.65,1.77
+1,100000,as built,window,State,Descending,at work,,end,0,241,241,Chosen,1.78,1.94
+1,100000,as built,window,State,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,2.42,7.00
+1,100000,as built,window,State,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,2.05,5.62
+1,100000,as built,window,State,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,2.09,5.72
+1,100000,as built,window,State,Descending,paused,,start,0,1008,500,Chosen,1.93,8.13
+1,100000,as built,window,State,Descending,paused,,middle,254,1008,500,Chosen,1.66,4.13
+1,100000,as built,window,State,Descending,paused,,end,508,1008,500,Chosen,1.63,4.83
+1,100000,as built,window,State,Descending,not completed,,start,0,4982,500,Chosen,6.71,8.26
+1,100000,as built,window,State,Descending,not completed,,middle,2241,4982,500,Chosen,2.35,6.82
+1,100000,as built,window,State,Descending,not completed,,end,4482,4982,500,Chosen,2.31,7.21
+1,100000,as built,window,Completed,Ascending,every state,,start,0,100000,500,Chosen,6.65,7.08
+1,100000,as built,window,Completed,Ascending,every state,,middle,49750,100000,500,Chosen,8.43,17.64
+1,100000,as built,window,Completed,Ascending,every state,,end,99500,100000,500,Chosen,1.56,4.24
+1,100000,as built,window,Completed,Ascending,completed,,start,0,95018,500,Chosen,2.04,2.94
+1,100000,as built,window,Completed,Ascending,completed,,middle,47259,95018,500,Chosen,12.36,12.81
+1,100000,as built,window,Completed,Ascending,completed,,end,94518,95018,500,Chosen,1.93,4.17
+1,100000,as built,window,Completed,Ascending,at work,,start,0,241,241,Chosen,1.36,3.94
+1,100000,as built,window,Completed,Ascending,at work,,middle,0,241,241,Chosen,1.66,1.80
+1,100000,as built,window,Completed,Ascending,at work,,end,0,241,241,Chosen,1.38,1.48
+1,100000,as built,window,Completed,Ascending,failed or waiting for the user,,start,0,2534,500,Chosen,2.00,5.57
+1,100000,as built,window,Completed,Ascending,failed or waiting for the user,,middle,1017,2534,500,Chosen,1.85,6.15
+1,100000,as built,window,Completed,Ascending,failed or waiting for the user,,end,2034,2534,500,Chosen,22.66,24.37
+1,100000,as built,window,Completed,Ascending,paused,,start,0,1008,500,Chosen,6.76,29.13
+1,100000,as built,window,Completed,Ascending,paused,,middle,254,1008,500,Chosen,7.50,8.98
+1,100000,as built,window,Completed,Ascending,paused,,end,508,1008,500,Chosen,28.24,49.05
+1,100000,as built,window,Completed,Ascending,not completed,,start,0,4982,500,Chosen,3.08,8.53
+1,100000,as built,window,Completed,Ascending,not completed,,middle,2241,4982,500,Chosen,3.01,6.79
+1,100000,as built,window,Completed,Ascending,not completed,,end,4482,4982,500,Chosen,25.19,31.34
+1,100000,as built,window,Completed,Descending,every state,,start,0,100000,500,Chosen,1.61,4.45
+1,100000,as built,window,Completed,Descending,every state,,middle,49750,100000,500,Chosen,8.46,86.19
+1,100000,as built,window,Completed,Descending,every state,,end,99500,100000,500,Chosen,9.05,10.05
+1,100000,as built,window,Completed,Descending,completed,,start,0,95018,500,Chosen,2.73,6.76
+1,100000,as built,window,Completed,Descending,completed,,middle,47259,95018,500,Chosen,13.44,15.13
+1,100000,as built,window,Completed,Descending,completed,,end,94518,95018,500,Chosen,2.94,6.49
+1,100000,as built,window,Completed,Descending,at work,,start,0,241,241,Chosen,1.54,4.08
+1,100000,as built,window,Completed,Descending,at work,,middle,0,241,241,Chosen,1.60,1.75
+1,100000,as built,window,Completed,Descending,at work,,end,0,241,241,Chosen,1.77,1.84
+1,100000,as built,window,Completed,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,20.63,22.57
+1,100000,as built,window,Completed,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,20.41,23.30
+1,100000,as built,window,Completed,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,2.11,7.65
+1,100000,as built,window,Completed,Descending,paused,,start,0,1008,500,Chosen,18.89,19.96
+1,100000,as built,window,Completed,Descending,paused,,middle,254,1008,500,Chosen,18.17,19.02
+1,100000,as built,window,Completed,Descending,paused,,end,508,1008,500,Chosen,5.35,6.05
+1,100000,as built,window,Completed,Descending,not completed,,start,0,4982,500,Chosen,22.70,23.94
+1,100000,as built,window,Completed,Descending,not completed,,middle,2241,4982,500,Chosen,26.54,30.80
+1,100000,as built,window,Completed,Descending,not completed,,end,4482,4982,500,Chosen,2.80,5.78
+1,100000,as built,way,Added,Descending,completed,,a window,0,95018,,Chosen,2.14,4.32
+1,100000,as built,way,Added,Descending,completed,,a window,0,95018,,Walked,2.01,2.70
+1,100000,as built,way,Added,Descending,completed,,a window,0,95018,,GatheredThroughTheStates,116.38,146.14
+1,100000,as built,way,Added,Descending,completed,,a window,0,95018,,GatheredFromTheTable,106.77,117.46
+1,100000,as built,way,Added,Descending,completed,,the count alone,0,95018,0,Chosen,0.36,2.50
+1,100000,as built,way,Added,Descending,completed,,the count alone,0,95018,0,Walked,0.34,0.38
+1,100000,as built,way,Added,Descending,completed,,the count alone,0,95018,0,GatheredThroughTheStates,105.37,134.77
+1,100000,as built,way,Added,Descending,completed,,the count alone,0,95018,0,GatheredFromTheTable,114.37,142.35
+1,100000,as built,way,Added,Descending,at work,,a window,0,241,,Chosen,1.67,5.08
+1,100000,as built,way,Added,Descending,at work,,a window,0,241,,Walked,23.53,26.69
+1,100000,as built,way,Added,Descending,at work,,a window,0,241,,GatheredThroughTheStates,1.18,3.57
+1,100000,as built,way,Added,Descending,at work,,a window,0,241,,GatheredFromTheTable,57.41,57.91
+1,100000,as built,way,Added,Descending,at work,,the count alone,0,241,0,Chosen,0.11,0.30
+1,100000,as built,way,Added,Descending,at work,,the count alone,0,241,0,Walked,0.07,0.09
+1,100000,as built,way,Added,Descending,at work,,the count alone,0,241,0,GatheredThroughTheStates,0.27,0.39
+1,100000,as built,way,Added,Descending,at work,,the count alone,0,241,0,GatheredFromTheTable,58.42,58.87
+1,100000,as built,way,Added,Descending,failed or waiting for the user,,a window,0,2534,,Chosen,8.87,10.25
+1,100000,as built,way,Added,Descending,failed or waiting for the user,,a window,0,2534,,Walked,8.83,9.29
+1,100000,as built,way,Added,Descending,failed or waiting for the user,,a window,0,2534,,GatheredThroughTheStates,22.25,29.01
+1,100000,as built,way,Added,Descending,failed or waiting for the user,,a window,0,2534,,GatheredFromTheTable,62.20,70.92
+1,100000,as built,way,Added,Descending,failed or waiting for the user,,the count alone,0,2534,0,Chosen,0.23,0.53
+1,100000,as built,way,Added,Descending,failed or waiting for the user,,the count alone,0,2534,0,Walked,0.21,0.25
+1,100000,as built,way,Added,Descending,failed or waiting for the user,,the count alone,0,2534,0,GatheredThroughTheStates,18.28,20.24
+1,100000,as built,way,Added,Descending,failed or waiting for the user,,the count alone,0,2534,0,GatheredFromTheTable,52.98,74.24
+1,100000,as built,way,Added,Descending,paused,,a window,0,1008,,Chosen,12.11,17.71
+1,100000,as built,way,Added,Descending,paused,,a window,0,1008,,Walked,12.38,13.01
+1,100000,as built,way,Added,Descending,paused,,a window,0,1008,,GatheredThroughTheStates,10.22,10.84
+1,100000,as built,way,Added,Descending,paused,,a window,0,1008,,GatheredFromTheTable,57.63,59.21
+1,100000,as built,way,Added,Descending,paused,,the count alone,0,1008,0,Chosen,0.09,0.22
+1,100000,as built,way,Added,Descending,paused,,the count alone,0,1008,0,Walked,0.08,0.10
+1,100000,as built,way,Added,Descending,paused,,the count alone,0,1008,0,GatheredThroughTheStates,8.17,8.92
+1,100000,as built,way,Added,Descending,paused,,the count alone,0,1008,0,GatheredFromTheTable,51.21,53.84
+1,100000,as built,way,Added,Descending,not completed,,a window,0,4982,,Chosen,3.37,6.36
+1,100000,as built,way,Added,Descending,not completed,,a window,0,4982,,Walked,3.43,3.79
+1,100000,as built,way,Added,Descending,not completed,,a window,0,4982,,GatheredThroughTheStates,45.44,49.47
+1,100000,as built,way,Added,Descending,not completed,,a window,0,4982,,GatheredFromTheTable,74.04,83.20
+1,100000,as built,way,Added,Descending,not completed,,the count alone,0,4982,0,Chosen,0.62,1.18
+1,100000,as built,way,Added,Descending,not completed,,the count alone,0,4982,0,Walked,0.47,0.70
+1,100000,as built,way,Added,Descending,not completed,,the count alone,0,4982,0,GatheredThroughTheStates,46.16,55.10
+1,100000,as built,way,Added,Descending,not completed,,the count alone,0,4982,0,GatheredFromTheTable,78.00,83.57
+1,100000,as built,way,Added,Descending,queued,,a window,0,508,,Chosen,4.00,8.48
+1,100000,as built,way,Added,Descending,queued,,a window,0,508,,Walked,26.62,31.22
+1,100000,as built,way,Added,Descending,queued,,a window,0,508,,GatheredThroughTheStates,9.19,12.09
+1,100000,as built,way,Added,Descending,queued,,a window,0,508,,GatheredFromTheTable,73.71,91.86
+1,100000,as built,way,Added,Descending,queued,,the count alone,0,508,0,Chosen,0.10,0.32
+1,100000,as built,way,Added,Descending,queued,,the count alone,0,508,0,Walked,0.17,0.21
+1,100000,as built,way,Added,Descending,queued,,the count alone,0,508,0,GatheredThroughTheStates,4.78,5.71
+1,100000,as built,way,Added,Descending,queued,,the count alone,0,508,0,GatheredFromTheTable,72.93,82.82
+1,100000,as built,way,Added,Descending,stopped,,a window,0,691,,Chosen,7.69,8.02
+1,100000,as built,way,Added,Descending,stopped,,a window,0,691,,Walked,22.81,23.76
+1,100000,as built,way,Added,Descending,stopped,,a window,0,691,,GatheredThroughTheStates,6.23,8.34
+1,100000,as built,way,Added,Descending,stopped,,a window,0,691,,GatheredFromTheTable,62.54,103.62
+1,100000,as built,way,Added,Descending,stopped,,the count alone,0,691,0,Chosen,0.39,0.91
+1,100000,as built,way,Added,Descending,stopped,,the count alone,0,691,0,Walked,0.23,0.27
+1,100000,as built,way,Added,Descending,stopped,,the count alone,0,691,0,GatheredThroughTheStates,7.43,8.37
+1,100000,as built,way,Added,Descending,stopped,,the count alone,0,691,0,GatheredFromTheTable,59.07,80.73
+1,100000,as built,text,Added,Descending,every state,holiday-12,start,0,99,99,Chosen,91.55,112.44
+1,100000,as built,text,Name,Descending,every state,holiday-12,start,0,99,99,Chosen,93.67,128.14
+1,100000,as built,text,Added,Descending,completed,holiday-12,start,0,96,96,Chosen,87.17,94.26
+1,100000,as built,text,Added,Descending,completed,holiday-12,start,0,96,96,GatheredThroughTheStates,98.71,122.23
+1,100000,as built,text,Added,Descending,completed,holiday-12,start,0,96,96,GatheredFromTheTable,103.55,116.18
+1,100000,as built,text,Name,Descending,completed,holiday-12,start,0,96,96,Chosen,101.47,117.14
+1,100000,as built,text,Name,Descending,completed,holiday-12,start,0,96,96,GatheredThroughTheStates,109.04,114.13
+1,100000,as built,text,Name,Descending,completed,holiday-12,start,0,96,96,GatheredFromTheTable,97.88,124.31
+1,100000,as built,text,Added,Descending,at work,holiday-12,start,0,0,0,Chosen,0.41,3.35
+1,100000,as built,text,Added,Descending,at work,holiday-12,start,0,0,0,GatheredThroughTheStates,0.33,0.35
+1,100000,as built,text,Added,Descending,at work,holiday-12,start,0,0,0,GatheredFromTheTable,71.00,76.74
+1,100000,as built,text,Name,Descending,at work,holiday-12,start,0,0,0,Chosen,0.34,3.26
+1,100000,as built,text,Name,Descending,at work,holiday-12,start,0,0,0,GatheredThroughTheStates,0.28,0.34
+1,100000,as built,text,Name,Descending,at work,holiday-12,start,0,0,0,GatheredFromTheTable,68.91,73.78
+1,100000,as built,text,Added,Descending,failed or waiting for the user,holiday-12,start,0,2,2,Chosen,20.28,21.29
+1,100000,as built,text,Added,Descending,failed or waiting for the user,holiday-12,start,0,2,2,GatheredThroughTheStates,19.68,21.68
+1,100000,as built,text,Added,Descending,failed or waiting for the user,holiday-12,start,0,2,2,GatheredFromTheTable,58.85,60.70
+1,100000,as built,text,Name,Descending,failed or waiting for the user,holiday-12,start,0,2,2,Chosen,19.72,20.13
+1,100000,as built,text,Name,Descending,failed or waiting for the user,holiday-12,start,0,2,2,GatheredThroughTheStates,18.70,21.27
+1,100000,as built,text,Name,Descending,failed or waiting for the user,holiday-12,start,0,2,2,GatheredFromTheTable,53.03,53.43
+1,100000,as built,text,Added,Descending,paused,holiday-12,start,0,0,0,Chosen,9.19,10.32
+1,100000,as built,text,Added,Descending,paused,holiday-12,start,0,0,0,GatheredThroughTheStates,8.86,10.54
+1,100000,as built,text,Added,Descending,paused,holiday-12,start,0,0,0,GatheredFromTheTable,52.40,54.13
+1,100000,as built,text,Name,Descending,paused,holiday-12,start,0,0,0,Chosen,8.96,9.17
+1,100000,as built,text,Name,Descending,paused,holiday-12,start,0,0,0,GatheredThroughTheStates,8.10,8.44
+1,100000,as built,text,Name,Descending,paused,holiday-12,start,0,0,0,GatheredFromTheTable,50.34,64.10
+1,100000,as built,text,Added,Descending,not completed,holiday-12,start,0,3,3,Chosen,31.25,39.97
+1,100000,as built,text,Added,Descending,not completed,holiday-12,start,0,3,3,GatheredThroughTheStates,34.73,38.41
+1,100000,as built,text,Added,Descending,not completed,holiday-12,start,0,3,3,GatheredFromTheTable,49.22,55.90
+1,100000,as built,text,Name,Descending,not completed,holiday-12,start,0,3,3,Chosen,35.83,39.47
+1,100000,as built,text,Name,Descending,not completed,holiday-12,start,0,3,3,GatheredThroughTheStates,30.44,47.44
+1,100000,as built,text,Name,Descending,not completed,holiday-12,start,0,3,3,GatheredFromTheTable,45.34,54.40
+1,100000,as built,text,Added,Descending,every state,example.org,start,0,12570,500,Chosen,97.90,121.87
+1,100000,as built,text,Name,Descending,every state,example.org,start,0,12570,500,Chosen,117.86,126.60
+1,100000,as built,text,Added,Descending,completed,example.org,start,0,11927,500,Chosen,104.35,112.09
+1,100000,as built,text,Added,Descending,completed,example.org,start,0,11927,500,GatheredThroughTheStates,113.18,120.55
+1,100000,as built,text,Added,Descending,completed,example.org,start,0,11927,500,GatheredFromTheTable,98.02,112.26
+1,100000,as built,text,Name,Descending,completed,example.org,start,0,11927,500,Chosen,108.97,111.04
+1,100000,as built,text,Name,Descending,completed,example.org,start,0,11927,500,GatheredThroughTheStates,119.62,126.59
+1,100000,as built,text,Name,Descending,completed,example.org,start,0,11927,500,GatheredFromTheTable,102.66,108.64
+1,100000,as built,text,Added,Descending,at work,example.org,start,0,30,30,Chosen,0.49,4.36
+1,100000,as built,text,Added,Descending,at work,example.org,start,0,30,30,GatheredThroughTheStates,0.46,0.50
+1,100000,as built,text,Added,Descending,at work,example.org,start,0,30,30,GatheredFromTheTable,45.70,49.47
+1,100000,as built,text,Name,Descending,at work,example.org,start,0,30,30,Chosen,0.47,2.67
+1,100000,as built,text,Name,Descending,at work,example.org,start,0,30,30,GatheredThroughTheStates,0.49,0.54
+1,100000,as built,text,Name,Descending,at work,example.org,start,0,30,30,GatheredFromTheTable,48.74,89.97
+1,100000,as built,text,Added,Descending,failed or waiting for the user,example.org,start,0,316,316,Chosen,19.89,23.70
+1,100000,as built,text,Added,Descending,failed or waiting for the user,example.org,start,0,316,316,GatheredThroughTheStates,21.26,23.43
+1,100000,as built,text,Added,Descending,failed or waiting for the user,example.org,start,0,316,316,GatheredFromTheTable,52.52,55.09
+1,100000,as built,text,Name,Descending,failed or waiting for the user,example.org,start,0,316,316,Chosen,21.57,25.97
+1,100000,as built,text,Name,Descending,failed or waiting for the user,example.org,start,0,316,316,GatheredThroughTheStates,18.65,20.96
+1,100000,as built,text,Name,Descending,failed or waiting for the user,example.org,start,0,316,316,GatheredFromTheTable,50.25,56.71
+1,100000,as built,text,Added,Descending,paused,example.org,start,0,115,115,Chosen,7.87,9.68
+1,100000,as built,text,Added,Descending,paused,example.org,start,0,115,115,GatheredThroughTheStates,7.25,7.77
+1,100000,as built,text,Added,Descending,paused,example.org,start,0,115,115,GatheredFromTheTable,43.44,48.00
+1,100000,as built,text,Name,Descending,paused,example.org,start,0,115,115,Chosen,10.50,11.84
+1,100000,as built,text,Name,Descending,paused,example.org,start,0,115,115,GatheredThroughTheStates,10.63,11.02
+1,100000,as built,text,Name,Descending,paused,example.org,start,0,115,115,GatheredFromTheTable,41.52,52.41
+1,100000,as built,text,Added,Descending,not completed,example.org,start,0,643,500,Chosen,38.58,43.59
+1,100000,as built,text,Added,Descending,not completed,example.org,start,0,643,500,GatheredThroughTheStates,42.95,47.87
+1,100000,as built,text,Added,Descending,not completed,example.org,start,0,643,500,GatheredFromTheTable,64.24,72.11
+1,100000,as built,text,Name,Descending,not completed,example.org,start,0,643,500,Chosen,39.80,50.91
+1,100000,as built,text,Name,Descending,not completed,example.org,start,0,643,500,GatheredThroughTheStates,41.54,48.42
+1,100000,as built,text,Name,Descending,not completed,example.org,start,0,643,500,GatheredFromTheTable,56.27,65.20
+1,100000,as built,text,Added,Descending,every state,HTTPS://,start,0,100000,500,Chosen,114.82,127.83
+1,100000,as built,text,Name,Descending,every state,HTTPS://,start,0,100000,500,Chosen,156.67,172.13
+1,100000,as built,text,Added,Descending,completed,HTTPS://,start,0,95018,500,Chosen,141.54,146.87
+1,100000,as built,text,Added,Descending,completed,HTTPS://,start,0,95018,500,GatheredThroughTheStates,166.08,202.60
+1,100000,as built,text,Added,Descending,completed,HTTPS://,start,0,95018,500,GatheredFromTheTable,159.48,207.87
+1,100000,as built,text,Name,Descending,completed,HTTPS://,start,0,95018,500,Chosen,187.59,257.82
+1,100000,as built,text,Name,Descending,completed,HTTPS://,start,0,95018,500,GatheredThroughTheStates,202.57,291.33
+1,100000,as built,text,Name,Descending,completed,HTTPS://,start,0,95018,500,GatheredFromTheTable,166.05,213.41
+1,100000,as built,text,Added,Descending,at work,HTTPS://,start,0,241,241,Chosen,1.27,4.21
+1,100000,as built,text,Added,Descending,at work,HTTPS://,start,0,241,241,GatheredThroughTheStates,1.13,1.35
+1,100000,as built,text,Added,Descending,at work,HTTPS://,start,0,241,241,GatheredFromTheTable,47.00,50.18
+1,100000,as built,text,Name,Descending,at work,HTTPS://,start,0,241,241,Chosen,1.39,2.86
+1,100000,as built,text,Name,Descending,at work,HTTPS://,start,0,241,241,GatheredThroughTheStates,1.94,2.67
+1,100000,as built,text,Name,Descending,at work,HTTPS://,start,0,241,241,GatheredFromTheTable,52.89,58.84
+1,100000,as built,text,Added,Descending,failed or waiting for the user,HTTPS://,start,0,2534,500,Chosen,21.38,23.78
+1,100000,as built,text,Added,Descending,failed or waiting for the user,HTTPS://,start,0,2534,500,GatheredThroughTheStates,29.48,38.07
+1,100000,as built,text,Added,Descending,failed or waiting for the user,HTTPS://,start,0,2534,500,GatheredFromTheTable,60.98,72.66
+1,100000,as built,text,Name,Descending,failed or waiting for the user,HTTPS://,start,0,2534,500,Chosen,28.14,32.94
+1,100000,as built,text,Name,Descending,failed or waiting for the user,HTTPS://,start,0,2534,500,GatheredThroughTheStates,32.99,34.85
+1,100000,as built,text,Name,Descending,failed or waiting for the user,HTTPS://,start,0,2534,500,GatheredFromTheTable,83.31,108.60
+1,100000,as built,text,Added,Descending,paused,HTTPS://,start,0,1008,500,Chosen,11.79,15.19
+1,100000,as built,text,Added,Descending,paused,HTTPS://,start,0,1008,500,GatheredThroughTheStates,11.75,14.87
+1,100000,as built,text,Added,Descending,paused,HTTPS://,start,0,1008,500,GatheredFromTheTable,62.34,64.40
+1,100000,as built,text,Name,Descending,paused,HTTPS://,start,0,1008,500,Chosen,14.59,15.57
+1,100000,as built,text,Name,Descending,paused,HTTPS://,start,0,1008,500,GatheredThroughTheStates,15.05,17.05
+1,100000,as built,text,Name,Descending,paused,HTTPS://,start,0,1008,500,GatheredFromTheTable,63.17,72.18
+1,100000,as built,text,Added,Descending,not completed,HTTPS://,start,0,4982,500,Chosen,37.81,38.33
+1,100000,as built,text,Added,Descending,not completed,HTTPS://,start,0,4982,500,GatheredThroughTheStates,39.89,45.68
+1,100000,as built,text,Added,Descending,not completed,HTTPS://,start,0,4982,500,GatheredFromTheTable,54.74,56.41
+1,100000,as built,text,Name,Descending,not completed,HTTPS://,start,0,4982,500,Chosen,41.75,42.91
+1,100000,as built,text,Name,Descending,not completed,HTTPS://,start,0,4982,500,GatheredThroughTheStates,44.51,53.21
+1,100000,as built,text,Name,Descending,not completed,HTTPS://,start,0,4982,500,GatheredFromTheTable,85.59,98.14
+1,100000,as built,text,Added,Descending,every state,no download has this,start,0,0,0,Chosen,87.05,95.07
+1,100000,as built,text,Name,Descending,every state,no download has this,start,0,0,0,Chosen,84.95,95.76
+1,100000,as built,text,Added,Descending,completed,no download has this,start,0,0,0,Chosen,87.22,88.59
+1,100000,as built,text,Added,Descending,completed,no download has this,start,0,0,0,GatheredThroughTheStates,99.39,103.90
+1,100000,as built,text,Added,Descending,completed,no download has this,start,0,0,0,GatheredFromTheTable,84.44,102.89
+1,100000,as built,text,Name,Descending,completed,no download has this,start,0,0,0,Chosen,87.87,96.60
+1,100000,as built,text,Name,Descending,completed,no download has this,start,0,0,0,GatheredThroughTheStates,104.97,115.87
+1,100000,as built,text,Name,Descending,completed,no download has this,start,0,0,0,GatheredFromTheTable,128.15,148.24
+1,100000,as built,text,Added,Descending,at work,no download has this,start,0,0,0,Chosen,0.39,3.30
+1,100000,as built,text,Added,Descending,at work,no download has this,start,0,0,0,GatheredThroughTheStates,0.59,0.77
+1,100000,as built,text,Added,Descending,at work,no download has this,start,0,0,0,GatheredFromTheTable,65.85,90.86
+1,100000,as built,text,Name,Descending,at work,no download has this,start,0,0,0,Chosen,0.42,3.01
+1,100000,as built,text,Name,Descending,at work,no download has this,start,0,0,0,GatheredThroughTheStates,0.37,0.40
+1,100000,as built,text,Name,Descending,at work,no download has this,start,0,0,0,GatheredFromTheTable,74.98,82.69
+1,100000,as built,text,Added,Descending,failed or waiting for the user,no download has this,start,0,0,0,Chosen,30.65,54.92
+1,100000,as built,text,Added,Descending,failed or waiting for the user,no download has this,start,0,0,0,GatheredThroughTheStates,34.30,48.01
+1,100000,as built,text,Added,Descending,failed or waiting for the user,no download has this,start,0,0,0,GatheredFromTheTable,119.32,122.65
+1,100000,as built,text,Name,Descending,failed or waiting for the user,no download has this,start,0,0,0,Chosen,35.60,58.26
+1,100000,as built,text,Name,Descending,failed or waiting for the user,no download has this,start,0,0,0,GatheredThroughTheStates,28.36,35.44
+1,100000,as built,text,Name,Descending,failed or waiting for the user,no download has this,start,0,0,0,GatheredFromTheTable,101.56,187.65
+1,100000,as built,text,Added,Descending,paused,no download has this,start,0,0,0,Chosen,10.57,15.16
+1,100000,as built,text,Added,Descending,paused,no download has this,start,0,0,0,GatheredThroughTheStates,11.48,14.43
+1,100000,as built,text,Added,Descending,paused,no download has this,start,0,0,0,GatheredFromTheTable,69.90,80.73
+1,100000,as built,text,Name,Descending,paused,no download has this,start,0,0,0,Chosen,10.31,11.92
+1,100000,as built,text,Name,Descending,paused,no download has this,start,0,0,0,GatheredThroughTheStates,13.74,42.34
+1,100000,as built,text,Name,Descending,paused,no download has this,start,0,0,0,GatheredFromTheTable,69.26,74.70
+1,100000,as built,text,Added,Descending,not completed,no download has this,start,0,0,0,Chosen,43.67,53.86
+1,100000,as built,text,Added,Descending,not completed,no download has this,start,0,0,0,GatheredThroughTheStates,44.46,45.98
+1,100000,as built,text,Added,Descending,not completed,no download has this,start,0,0,0,GatheredFromTheTable,67.78,86.84
+1,100000,as built,text,Name,Descending,not completed,no download has this,start,0,0,0,Chosen,50.44,93.75
+1,100000,as built,text,Name,Descending,not completed,no download has this,start,0,0,0,GatheredThroughTheStates,61.48,107.64
+1,100000,as built,text,Name,Descending,not completed,no download has this,start,0,0,0,GatheredFromTheTable,75.90,104.73
+1,100000,as built,text,Added,Descending,every state,üBUNG-4,start,0,985,500,Chosen,98.32,110.64
+1,100000,as built,text,Name,Descending,every state,üBUNG-4,start,0,985,500,Chosen,86.01,92.52
+1,100000,as built,text,Added,Descending,completed,üBUNG-4,start,0,936,500,Chosen,93.70,97.30
+1,100000,as built,text,Added,Descending,completed,üBUNG-4,start,0,936,500,GatheredThroughTheStates,99.10,116.88
+1,100000,as built,text,Added,Descending,completed,üBUNG-4,start,0,936,500,GatheredFromTheTable,87.81,97.15
+1,100000,as built,text,Name,Descending,completed,üBUNG-4,start,0,936,500,Chosen,105.55,112.35
+1,100000,as built,text,Name,Descending,completed,üBUNG-4,start,0,936,500,GatheredThroughTheStates,98.62,114.74
+1,100000,as built,text,Name,Descending,completed,üBUNG-4,start,0,936,500,GatheredFromTheTable,109.13,115.70
+1,100000,as built,text,Added,Descending,at work,üBUNG-4,start,0,4,4,Chosen,0.46,2.98
+1,100000,as built,text,Added,Descending,at work,üBUNG-4,start,0,4,4,GatheredThroughTheStates,0.43,0.86
+1,100000,as built,text,Added,Descending,at work,üBUNG-4,start,0,4,4,GatheredFromTheTable,57.23,61.62
+1,100000,as built,text,Name,Descending,at work,üBUNG-4,start,0,4,4,Chosen,0.36,3.90
+1,100000,as built,text,Name,Descending,at work,üBUNG-4,start,0,4,4,GatheredThroughTheStates,0.29,0.33
+1,100000,as built,text,Name,Descending,at work,üBUNG-4,start,0,4,4,GatheredFromTheTable,56.22,58.77
+1,100000,as built,text,Added,Descending,failed or waiting for the user,üBUNG-4,start,0,21,21,Chosen,17.43,17.79
+1,100000,as built,text,Added,Descending,failed or waiting for the user,üBUNG-4,start,0,21,21,GatheredThroughTheStates,19.33,19.63
+1,100000,as built,text,Added,Descending,failed or waiting for the user,üBUNG-4,start,0,21,21,GatheredFromTheTable,53.83,55.12
+1,100000,as built,text,Name,Descending,failed or waiting for the user,üBUNG-4,start,0,21,21,Chosen,17.31,19.77
+1,100000,as built,text,Name,Descending,failed or waiting for the user,üBUNG-4,start,0,21,21,GatheredThroughTheStates,18.83,19.07
+1,100000,as built,text,Name,Descending,failed or waiting for the user,üBUNG-4,start,0,21,21,GatheredFromTheTable,57.85,61.50
+1,100000,as built,text,Added,Descending,paused,üBUNG-4,start,0,16,16,Chosen,9.23,9.77
+1,100000,as built,text,Added,Descending,paused,üBUNG-4,start,0,16,16,GatheredThroughTheStates,7.67,10.42
+1,100000,as built,text,Added,Descending,paused,üBUNG-4,start,0,16,16,GatheredFromTheTable,57.68,70.96
+1,100000,as built,text,Name,Descending,paused,üBUNG-4,start,0,16,16,Chosen,10.20,11.94
+1,100000,as built,text,Name,Descending,paused,üBUNG-4,start,0,16,16,GatheredThroughTheStates,12.37,16.28
+1,100000,as built,text,Name,Descending,paused,üBUNG-4,start,0,16,16,GatheredFromTheTable,50.39,77.76
+1,100000,as built,text,Added,Descending,not completed,üBUNG-4,start,0,49,49,Chosen,43.45,48.63
+1,100000,as built,text,Added,Descending,not completed,üBUNG-4,start,0,49,49,GatheredThroughTheStates,42.54,46.93
+1,100000,as built,text,Added,Descending,not completed,üBUNG-4,start,0,49,49,GatheredFromTheTable,73.91,87.01
+1,100000,as built,text,Name,Descending,not completed,üBUNG-4,start,0,49,49,Chosen,51.48,63.47
+1,100000,as built,text,Name,Descending,not completed,üBUNG-4,start,0,49,49,GatheredThroughTheStates,49.15,67.40
+1,100000,as built,text,Name,Descending,not completed,üBUNG-4,start,0,49,49,GatheredFromTheTable,100.26,101.01
+1,100000,without the state in the indexes,window,Added,Descending,every state,,start,0,100000,500,Chosen,1.45,3.69
+1,100000,without the state in the indexes,window,Added,Descending,every state,,middle,49750,100000,500,Chosen,5.71,6.04
+1,100000,without the state in the indexes,window,Added,Descending,every state,,end,99500,100000,500,Chosen,2.19,4.98
+1,100000,without the state in the indexes,window,Added,Descending,completed,,start,0,95018,500,Chosen,3.23,3.73
+1,100000,without the state in the indexes,window,Added,Descending,completed,,middle,47259,95018,500,Chosen,35.86,37.18
+1,100000,without the state in the indexes,window,Added,Descending,completed,,end,94518,95018,500,Chosen,1.82,4.32
+1,100000,without the state in the indexes,window,Added,Descending,at work,,start,0,241,241,Chosen,1.49,3.64
+1,100000,without the state in the indexes,window,Added,Descending,at work,,middle,0,241,241,Chosen,2.50,2.59
+1,100000,without the state in the indexes,window,Added,Descending,at work,,end,0,241,241,Chosen,1.46,2.03
+1,100000,without the state in the indexes,window,Added,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,12.94,15.33
+1,100000,without the state in the indexes,window,Added,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,50.17,53.33
+1,100000,without the state in the indexes,window,Added,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,10.81,15.41
+1,100000,without the state in the indexes,window,Added,Descending,paused,,start,0,1008,500,Chosen,33.62,59.40
+1,100000,without the state in the indexes,window,Added,Descending,paused,,middle,254,1008,500,Chosen,52.02,60.40
+1,100000,without the state in the indexes,window,Added,Descending,paused,,end,508,1008,500,Chosen,28.57,31.09
+1,100000,without the state in the indexes,window,Added,Descending,not completed,,start,0,4982,500,Chosen,14.81,23.78
+1,100000,without the state in the indexes,window,Added,Descending,not completed,,middle,2241,4982,500,Chosen,52.46,62.09
+1,100000,without the state in the indexes,window,Added,Descending,not completed,,end,4482,4982,500,Chosen,7.91,9.93
+1,100000,without the state in the indexes,window,Name,Descending,every state,,start,0,100000,500,Chosen,10.01,12.71
+1,100000,without the state in the indexes,window,Name,Descending,every state,,middle,49750,100000,500,Chosen,12.10,12.52
+1,100000,without the state in the indexes,window,Name,Descending,every state,,end,99500,100000,500,Chosen,12.10,12.38
+1,100000,without the state in the indexes,window,Name,Descending,completed,,start,0,95018,500,Chosen,7.79,7.90
+1,100000,without the state in the indexes,window,Name,Descending,completed,,middle,47259,95018,500,Chosen,448.72,451.61
+1,100000,without the state in the indexes,window,Name,Descending,completed,,end,94518,95018,500,Chosen,8.31,9.52
+1,100000,without the state in the indexes,window,Name,Descending,at work,,start,0,241,241,Chosen,2.42,3.43
+1,100000,without the state in the indexes,window,Name,Descending,at work,,middle,0,241,241,Chosen,1.47,1.53
+1,100000,without the state in the indexes,window,Name,Descending,at work,,end,0,241,241,Chosen,1.28,1.65
+1,100000,without the state in the indexes,window,Name,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,185.86,186.35
+1,100000,without the state in the indexes,window,Name,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,496.92,521.77
+1,100000,without the state in the indexes,window,Name,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,182.50,184.37
+1,100000,without the state in the indexes,window,Name,Descending,paused,,start,0,1008,500,Chosen,414.75,423.21
+1,100000,without the state in the indexes,window,Name,Descending,paused,,middle,254,1008,500,Chosen,629.16,665.80
+1,100000,without the state in the indexes,window,Name,Descending,paused,,end,508,1008,500,Chosen,437.96,446.41
+1,100000,without the state in the indexes,window,Name,Descending,not completed,,start,0,4982,500,Chosen,85.87,91.90
+1,100000,without the state in the indexes,window,Name,Descending,not completed,,middle,2241,4982,500,Chosen,485.14,561.13
+1,100000,without the state in the indexes,window,Name,Descending,not completed,,end,4482,4982,500,Chosen,92.34,100.95
+1,100000,without the state in the indexes,window,Size,Descending,every state,,start,0,100000,500,Chosen,7.95,8.28
+1,100000,without the state in the indexes,window,Size,Descending,every state,,middle,49750,100000,500,Chosen,10.31,11.08
+1,100000,without the state in the indexes,window,Size,Descending,every state,,end,99500,100000,500,Chosen,5.73,7.34
+1,100000,without the state in the indexes,window,Size,Descending,completed,,start,0,95018,500,Chosen,8.17,8.23
+1,100000,without the state in the indexes,window,Size,Descending,completed,,middle,47259,95018,500,Chosen,411.38,421.27
+1,100000,without the state in the indexes,window,Size,Descending,completed,,end,94518,95018,500,Chosen,6.72,6.79
+1,100000,without the state in the indexes,window,Size,Descending,at work,,start,0,241,241,Chosen,1.44,4.07
+1,100000,without the state in the indexes,window,Size,Descending,at work,,middle,0,241,241,Chosen,1.20,1.57
+1,100000,without the state in the indexes,window,Size,Descending,at work,,end,0,241,241,Chosen,1.38,1.47
+1,100000,without the state in the indexes,window,Size,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,190.87,195.10
+1,100000,without the state in the indexes,window,Size,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,557.09,590.07
+1,100000,without the state in the indexes,window,Size,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,187.46,207.92
+1,100000,without the state in the indexes,window,Size,Descending,paused,,start,0,1008,500,Chosen,541.00,576.86
+1,100000,without the state in the indexes,window,Size,Descending,paused,,middle,254,1008,500,Chosen,702.01,840.73
+1,100000,without the state in the indexes,window,Size,Descending,paused,,end,508,1008,500,Chosen,452.25,539.97
+1,100000,without the state in the indexes,window,Size,Descending,not completed,,start,0,4982,500,Chosen,95.33,104.70
+1,100000,without the state in the indexes,window,Size,Descending,not completed,,middle,2241,4982,500,Chosen,660.97,848.50
+1,100000,without the state in the indexes,window,Size,Descending,not completed,,end,4482,4982,500,Chosen,94.58,98.69
+1,100000,without the state in the indexes,window,State,Descending,every state,,start,0,100000,500,Chosen,11.87,13.64
+1,100000,without the state in the indexes,window,State,Descending,every state,,middle,49750,100000,500,Chosen,7.00,7.90
+1,100000,without the state in the indexes,window,State,Descending,every state,,end,99500,100000,500,Chosen,1.72,4.16
+1,100000,without the state in the indexes,window,State,Descending,completed,,start,0,95018,500,Chosen,2.12,2.68
+1,100000,without the state in the indexes,window,State,Descending,completed,,middle,47259,95018,500,Chosen,8.14,8.57
+1,100000,without the state in the indexes,window,State,Descending,completed,,end,94518,95018,500,Chosen,1.92,4.49
+1,100000,without the state in the indexes,window,State,Descending,at work,,start,0,241,241,Chosen,1.40,5.90
+1,100000,without the state in the indexes,window,State,Descending,at work,,middle,0,241,241,Chosen,1.33,1.39
+1,100000,without the state in the indexes,window,State,Descending,at work,,end,0,241,241,Chosen,1.56,1.73
+1,100000,without the state in the indexes,window,State,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,1.96,5.31
+1,100000,without the state in the indexes,window,State,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,2.49,5.60
+1,100000,without the state in the indexes,window,State,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,1.89,5.17
+1,100000,without the state in the indexes,window,State,Descending,paused,,start,0,1008,500,Chosen,1.84,5.60
+1,100000,without the state in the indexes,window,State,Descending,paused,,middle,254,1008,500,Chosen,1.81,3.50
+1,100000,without the state in the indexes,window,State,Descending,paused,,end,508,1008,500,Chosen,2.00,3.78
+1,100000,without the state in the indexes,window,State,Descending,not completed,,start,0,4982,500,Chosen,9.45,15.21
+1,100000,without the state in the indexes,window,State,Descending,not completed,,middle,2241,4982,500,Chosen,2.50,5.92
+1,100000,without the state in the indexes,window,State,Descending,not completed,,end,4482,4982,500,Chosen,2.35,6.32
+1,100000,without the state in the indexes,window,Completed,Descending,every state,,start,0,100000,500,Chosen,1.65,4.22
+1,100000,without the state in the indexes,window,Completed,Descending,every state,,middle,49750,100000,500,Chosen,3.50,3.62
+1,100000,without the state in the indexes,window,Completed,Descending,every state,,end,99500,100000,500,Chosen,4.71,4.77
+1,100000,without the state in the indexes,window,Completed,Descending,completed,,start,0,95018,500,Chosen,1.80,4.01
+1,100000,without the state in the indexes,window,Completed,Descending,completed,,middle,47259,95018,500,Chosen,35.81,40.32
+1,100000,without the state in the indexes,window,Completed,Descending,completed,,end,94518,95018,500,Chosen,31.41,31.63
+1,100000,without the state in the indexes,window,Completed,Descending,at work,,start,0,241,241,Chosen,1.29,4.30
+1,100000,without the state in the indexes,window,Completed,Descending,at work,,middle,0,241,241,Chosen,1.24,1.33
+1,100000,without the state in the indexes,window,Completed,Descending,at work,,end,0,241,241,Chosen,1.23,1.25
+1,100000,without the state in the indexes,window,Completed,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,76.30,87.38
+1,100000,without the state in the indexes,window,Completed,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,84.28,89.99
+1,100000,without the state in the indexes,window,Completed,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,8.03,8.96
+1,100000,without the state in the indexes,window,Completed,Descending,paused,,start,0,1008,500,Chosen,88.76,100.70
+1,100000,without the state in the indexes,window,Completed,Descending,paused,,middle,254,1008,500,Chosen,91.42,97.49
+1,100000,without the state in the indexes,window,Completed,Descending,paused,,end,508,1008,500,Chosen,14.62,15.48
+1,100000,without the state in the indexes,window,Completed,Descending,not completed,,start,0,4982,500,Chosen,74.31,80.30
+1,100000,without the state in the indexes,window,Completed,Descending,not completed,,middle,2241,4982,500,Chosen,84.47,101.31
+1,100000,without the state in the indexes,window,Completed,Descending,not completed,,end,4482,4982,500,Chosen,3.25,6.51
+2,10000,as built,window,Added,Ascending,every state,,start,0,10000,500,Chosen,1.12,1.53
+2,10000,as built,window,Added,Ascending,every state,,middle,4750,10000,500,Chosen,1.15,2.01
+2,10000,as built,window,Added,Ascending,every state,,end,9500,10000,500,Chosen,1.09,1.35
+2,10000,as built,window,Added,Ascending,completed,,start,0,9498,500,Chosen,1.12,1.77
+2,10000,as built,window,Added,Ascending,completed,,middle,4499,9498,500,Chosen,1.44,1.51
+2,10000,as built,window,Added,Ascending,completed,,end,8998,9498,500,Chosen,1.35,1.49
+2,10000,as built,window,Added,Ascending,at work,,start,0,26,26,Chosen,0.32,0.60
+2,10000,as built,window,Added,Ascending,at work,,middle,0,26,26,Chosen,0.17,0.34
+2,10000,as built,window,Added,Ascending,at work,,end,0,26,26,Chosen,0.14,0.24
+2,10000,as built,window,Added,Ascending,failed or waiting for the user,,start,0,246,246,Chosen,1.73,2.62
+2,10000,as built,window,Added,Ascending,failed or waiting for the user,,middle,0,246,246,Chosen,1.42,1.47
+2,10000,as built,window,Added,Ascending,failed or waiting for the user,,end,0,246,246,Chosen,1.52,1.54
+2,10000,as built,window,Added,Ascending,paused,,start,0,108,108,Chosen,1.04,1.42
+2,10000,as built,window,Added,Ascending,paused,,middle,0,108,108,Chosen,0.99,1.00
+2,10000,as built,window,Added,Ascending,paused,,end,0,108,108,Chosen,0.99,1.01
+2,10000,as built,window,Added,Ascending,not completed,,start,0,502,500,Chosen,3.09,3.43
+2,10000,as built,window,Added,Ascending,not completed,,middle,1,502,500,Chosen,2.37,2.55
+2,10000,as built,window,Added,Ascending,not completed,,end,2,502,500,Chosen,2.34,2.97
+2,10000,as built,window,Added,Descending,every state,,start,0,10000,500,Chosen,1.24,1.39
+2,10000,as built,window,Added,Descending,every state,,middle,4750,10000,500,Chosen,1.27,1.45
+2,10000,as built,window,Added,Descending,every state,,end,9500,10000,500,Chosen,1.12,1.63
+2,10000,as built,window,Added,Descending,completed,,start,0,9498,500,Chosen,1.17,1.29
+2,10000,as built,window,Added,Descending,completed,,middle,4499,9498,500,Chosen,1.52,1.61
+2,10000,as built,window,Added,Descending,completed,,end,8998,9498,500,Chosen,1.11,1.23
+2,10000,as built,window,Added,Descending,at work,,start,0,26,26,Chosen,0.19,0.29
+2,10000,as built,window,Added,Descending,at work,,middle,0,26,26,Chosen,0.13,0.16
+2,10000,as built,window,Added,Descending,at work,,end,0,26,26,Chosen,0.14,0.16
+2,10000,as built,window,Added,Descending,failed or waiting for the user,,start,0,246,246,Chosen,1.40,1.77
+2,10000,as built,window,Added,Descending,failed or waiting for the user,,middle,0,246,246,Chosen,1.33,1.43
+2,10000,as built,window,Added,Descending,failed or waiting for the user,,end,0,246,246,Chosen,1.25,1.31
+2,10000,as built,window,Added,Descending,paused,,start,0,108,108,Chosen,0.80,0.93
+2,10000,as built,window,Added,Descending,paused,,middle,0,108,108,Chosen,0.76,0.85
+2,10000,as built,window,Added,Descending,paused,,end,0,108,108,Chosen,0.89,0.93
+2,10000,as built,window,Added,Descending,not completed,,start,0,502,500,Chosen,2.34,2.78
+2,10000,as built,window,Added,Descending,not completed,,middle,1,502,500,Chosen,2.20,3.18
+2,10000,as built,window,Added,Descending,not completed,,end,2,502,500,Chosen,2.35,3.78
+2,10000,as built,window,Name,Ascending,every state,,start,0,10000,500,Chosen,1.34,2.60
+2,10000,as built,window,Name,Ascending,every state,,middle,4750,10000,500,Chosen,2.65,2.98
+2,10000,as built,window,Name,Ascending,every state,,end,9500,10000,500,Chosen,1.18,2.33
+2,10000,as built,window,Name,Ascending,completed,,start,0,9498,500,Chosen,1.10,2.28
+2,10000,as built,window,Name,Ascending,completed,,middle,4499,9498,500,Chosen,1.61,2.99
+2,10000,as built,window,Name,Ascending,completed,,end,8998,9498,500,Chosen,1.73,2.95
+2,10000,as built,window,Name,Ascending,at work,,start,0,26,26,Chosen,0.18,0.65
+2,10000,as built,window,Name,Ascending,at work,,middle,0,26,26,Chosen,0.12,0.13
+2,10000,as built,window,Name,Ascending,at work,,end,0,26,26,Chosen,0.12,0.25
+2,10000,as built,window,Name,Ascending,failed or waiting for the user,,start,0,246,246,Chosen,1.36,2.30
+2,10000,as built,window,Name,Ascending,failed or waiting for the user,,middle,0,246,246,Chosen,1.35,1.51
+2,10000,as built,window,Name,Ascending,failed or waiting for the user,,end,0,246,246,Chosen,1.13,1.27
+2,10000,as built,window,Name,Ascending,paused,,start,0,108,108,Chosen,0.76,1.10
+2,10000,as built,window,Name,Ascending,paused,,middle,0,108,108,Chosen,0.77,1.11
+2,10000,as built,window,Name,Ascending,paused,,end,0,108,108,Chosen,0.85,0.88
+2,10000,as built,window,Name,Ascending,not completed,,start,0,502,500,Chosen,2.05,2.28
+2,10000,as built,window,Name,Ascending,not completed,,middle,1,502,500,Chosen,2.18,4.69
+2,10000,as built,window,Name,Ascending,not completed,,end,2,502,500,Chosen,2.15,2.27
+2,10000,as built,window,Name,Descending,every state,,start,0,10000,500,Chosen,1.50,3.87
+2,10000,as built,window,Name,Descending,every state,,middle,4750,10000,500,Chosen,1.91,2.35
+2,10000,as built,window,Name,Descending,every state,,end,9500,10000,500,Chosen,1.18,2.41
+2,10000,as built,window,Name,Descending,completed,,start,0,9498,500,Chosen,1.13,2.13
+2,10000,as built,window,Name,Descending,completed,,middle,4499,9498,500,Chosen,1.48,2.50
+2,10000,as built,window,Name,Descending,completed,,end,8998,9498,500,Chosen,1.83,2.65
+2,10000,as built,window,Name,Descending,at work,,start,0,26,26,Chosen,0.46,0.87
+2,10000,as built,window,Name,Descending,at work,,middle,0,26,26,Chosen,0.28,0.34
+2,10000,as built,window,Name,Descending,at work,,end,0,26,26,Chosen,0.29,0.42
+2,10000,as built,window,Name,Descending,failed or waiting for the user,,start,0,246,246,Chosen,1.19,2.50
+2,10000,as built,window,Name,Descending,failed or waiting for the user,,middle,0,246,246,Chosen,1.32,1.65
+2,10000,as built,window,Name,Descending,failed or waiting for the user,,end,0,246,246,Chosen,1.32,2.11
+2,10000,as built,window,Name,Descending,paused,,start,0,108,108,Chosen,0.77,1.29
+2,10000,as built,window,Name,Descending,paused,,middle,0,108,108,Chosen,0.85,1.94
+2,10000,as built,window,Name,Descending,paused,,end,0,108,108,Chosen,0.66,1.44
+2,10000,as built,window,Name,Descending,not completed,,start,0,502,500,Chosen,1.96,2.35
+2,10000,as built,window,Name,Descending,not completed,,middle,1,502,500,Chosen,2.23,3.31
+2,10000,as built,window,Name,Descending,not completed,,end,2,502,500,Chosen,1.91,3.32
+2,10000,as built,window,Size,Ascending,every state,,start,0,10000,500,Chosen,1.53,2.71
+2,10000,as built,window,Size,Ascending,every state,,middle,4750,10000,500,Chosen,1.09,2.00
+2,10000,as built,window,Size,Ascending,every state,,end,9500,10000,500,Chosen,0.99,1.83
+2,10000,as built,window,Size,Ascending,completed,,start,0,9498,500,Chosen,1.11,1.84
+2,10000,as built,window,Size,Ascending,completed,,middle,4499,9498,500,Chosen,1.32,2.26
+2,10000,as built,window,Size,Ascending,completed,,end,8998,9498,500,Chosen,1.12,2.01
+2,10000,as built,window,Size,Ascending,at work,,start,0,26,26,Chosen,0.16,0.37
+2,10000,as built,window,Size,Ascending,at work,,middle,0,26,26,Chosen,0.14,0.19
+2,10000,as built,window,Size,Ascending,at work,,end,0,26,26,Chosen,0.12,0.21
+2,10000,as built,window,Size,Ascending,failed or waiting for the user,,start,0,246,246,Chosen,1.44,2.06
+2,10000,as built,window,Size,Ascending,failed or waiting for the user,,middle,0,246,246,Chosen,1.21,1.30
+2,10000,as built,window,Size,Ascending,failed or waiting for the user,,end,0,246,246,Chosen,1.24,1.31
+2,10000,as built,window,Size,Ascending,paused,,start,0,108,108,Chosen,0.90,1.30
+2,10000,as built,window,Size,Ascending,paused,,middle,0,108,108,Chosen,0.80,0.86
+2,10000,as built,window,Size,Ascending,paused,,end,0,108,108,Chosen,0.93,0.97
+2,10000,as built,window,Size,Ascending,not completed,,start,0,502,500,Chosen,2.02,2.38
+2,10000,as built,window,Size,Ascending,not completed,,middle,1,502,500,Chosen,1.99,2.04
+2,10000,as built,window,Size,Ascending,not completed,,end,2,502,500,Chosen,2.07,2.08
+2,10000,as built,window,Size,Descending,every state,,start,0,10000,500,Chosen,1.13,2.20
+2,10000,as built,window,Size,Descending,every state,,middle,4750,10000,500,Chosen,1.12,2.34
+2,10000,as built,window,Size,Descending,every state,,end,9500,10000,500,Chosen,1.24,1.95
+2,10000,as built,window,Size,Descending,completed,,start,0,9498,500,Chosen,1.13,2.29
+2,10000,as built,window,Size,Descending,completed,,middle,4499,9498,500,Chosen,1.25,2.52
+2,10000,as built,window,Size,Descending,completed,,end,8998,9498,500,Chosen,1.05,1.75
+2,10000,as built,window,Size,Descending,at work,,start,0,26,26,Chosen,0.18,0.38
+2,10000,as built,window,Size,Descending,at work,,middle,0,26,26,Chosen,0.12,0.18
+2,10000,as built,window,Size,Descending,at work,,end,0,26,26,Chosen,0.11,0.16
+2,10000,as built,window,Size,Descending,failed or waiting for the user,,start,0,246,246,Chosen,1.25,1.94
+2,10000,as built,window,Size,Descending,failed or waiting for the user,,middle,0,246,246,Chosen,1.19,1.35
+2,10000,as built,window,Size,Descending,failed or waiting for the user,,end,0,246,246,Chosen,1.18,1.76
+2,10000,as built,window,Size,Descending,paused,,start,0,108,108,Chosen,1.15,1.22
+2,10000,as built,window,Size,Descending,paused,,middle,0,108,108,Chosen,1.08,1.33
+2,10000,as built,window,Size,Descending,paused,,end,0,108,108,Chosen,1.17,1.37
+2,10000,as built,window,Size,Descending,not completed,,start,0,502,500,Chosen,2.29,3.24
+2,10000,as built,window,Size,Descending,not completed,,middle,1,502,500,Chosen,1.92,2.31
+2,10000,as built,window,Size,Descending,not completed,,end,2,502,500,Chosen,2.09,2.95
+2,10000,as built,window,State,Ascending,every state,,start,0,10000,500,Chosen,0.95,1.19
+2,10000,as built,window,State,Ascending,every state,,middle,4750,10000,500,Chosen,1.04,1.26
+2,10000,as built,window,State,Ascending,every state,,end,9500,10000,500,Chosen,1.32,1.55
+2,10000,as built,window,State,Ascending,completed,,start,0,9498,500,Chosen,0.95,1.07
+2,10000,as built,window,State,Ascending,completed,,middle,4499,9498,500,Chosen,1.13,1.16
+2,10000,as built,window,State,Ascending,completed,,end,8998,9498,500,Chosen,1.39,1.66
+2,10000,as built,window,State,Ascending,at work,,start,0,26,26,Chosen,0.15,0.23
+2,10000,as built,window,State,Ascending,at work,,middle,0,26,26,Chosen,0.19,0.32
+2,10000,as built,window,State,Ascending,at work,,end,0,26,26,Chosen,0.20,0.24
+2,10000,as built,window,State,Ascending,failed or waiting for the user,,start,0,246,246,Chosen,1.14,1.25
+2,10000,as built,window,State,Ascending,failed or waiting for the user,,middle,0,246,246,Chosen,0.47,0.59
+2,10000,as built,window,State,Ascending,failed or waiting for the user,,end,0,246,246,Chosen,0.67,0.85
+2,10000,as built,window,State,Ascending,paused,,start,0,108,108,Chosen,0.62,0.77
+2,10000,as built,window,State,Ascending,paused,,middle,0,108,108,Chosen,0.30,0.37
+2,10000,as built,window,State,Ascending,paused,,end,0,108,108,Chosen,0.47,0.69
+2,10000,as built,window,State,Ascending,not completed,,start,0,502,500,Chosen,1.04,1.84
+2,10000,as built,window,State,Ascending,not completed,,middle,1,502,500,Chosen,0.90,0.93
+2,10000,as built,window,State,Ascending,not completed,,end,2,502,500,Chosen,0.96,1.18
+2,10000,as built,window,State,Descending,every state,,start,0,10000,500,Chosen,0.85,1.13
+2,10000,as built,window,State,Descending,every state,,middle,4750,10000,500,Chosen,0.91,1.10
+2,10000,as built,window,State,Descending,every state,,end,9500,10000,500,Chosen,0.92,1.10
+2,10000,as built,window,State,Descending,completed,,start,0,9498,500,Chosen,1.07,2.26
+2,10000,as built,window,State,Descending,completed,,middle,4499,9498,500,Chosen,1.49,2.02
+2,10000,as built,window,State,Descending,completed,,end,8998,9498,500,Chosen,2.04,2.39
+2,10000,as built,window,State,Descending,at work,,start,0,26,26,Chosen,0.38,0.65
+2,10000,as built,window,State,Descending,at work,,middle,0,26,26,Chosen,0.29,0.40
+2,10000,as built,window,State,Descending,at work,,end,0,26,26,Chosen,0.27,0.33
+2,10000,as built,window,State,Descending,failed or waiting for the user,,start,0,246,246,Chosen,1.15,1.44
+2,10000,as built,window,State,Descending,failed or waiting for the user,,middle,0,246,246,Chosen,0.55,1.10
+2,10000,as built,window,State,Descending,failed or waiting for the user,,end,0,246,246,Chosen,0.89,1.34
+2,10000,as built,window,State,Descending,paused,,start,0,108,108,Chosen,0.27,0.38
+2,10000,as built,window,State,Descending,paused,,middle,0,108,108,Chosen,0.24,0.32
+2,10000,as built,window,State,Descending,paused,,end,0,108,108,Chosen,0.34,0.46
+2,10000,as built,window,State,Descending,not completed,,start,0,502,500,Chosen,0.99,1.54
+2,10000,as built,window,State,Descending,not completed,,middle,1,502,500,Chosen,1.13,1.56
+2,10000,as built,window,State,Descending,not completed,,end,2,502,500,Chosen,0.98,2.27
+2,10000,as built,window,Completed,Ascending,every state,,start,0,10000,500,Chosen,0.91,1.49
+2,10000,as built,window,Completed,Ascending,every state,,middle,4750,10000,500,Chosen,0.87,1.27
+2,10000,as built,window,Completed,Ascending,every state,,end,9500,10000,500,Chosen,0.90,1.22
+2,10000,as built,window,Completed,Ascending,completed,,start,0,9498,500,Chosen,0.87,1.02
+2,10000,as built,window,Completed,Ascending,completed,,middle,4499,9498,500,Chosen,1.40,1.84
+2,10000,as built,window,Completed,Ascending,completed,,end,8998,9498,500,Chosen,1.13,2.07
+2,10000,as built,window,Completed,Ascending,at work,,start,0,26,26,Chosen,0.19,0.45
+2,10000,as built,window,Completed,Ascending,at work,,middle,0,26,26,Chosen,0.21,0.28
+2,10000,as built,window,Completed,Ascending,at work,,end,0,26,26,Chosen,0.16,0.19
+2,10000,as built,window,Completed,Ascending,failed or waiting for the user,,start,0,246,246,Chosen,1.20,1.88
+2,10000,as built,window,Completed,Ascending,failed or waiting for the user,,middle,0,246,246,Chosen,0.98,1.13
+2,10000,as built,window,Completed,Ascending,failed or waiting for the user,,end,0,246,246,Chosen,1.00,1.23
+2,10000,as built,window,Completed,Ascending,paused,,start,0,108,108,Chosen,0.75,0.93
+2,10000,as built,window,Completed,Ascending,paused,,middle,0,108,108,Chosen,0.72,0.77
+2,10000,as built,window,Completed,Ascending,paused,,end,0,108,108,Chosen,0.73,0.77
+2,10000,as built,window,Completed,Ascending,not completed,,start,0,502,500,Chosen,0.98,1.42
+2,10000,as built,window,Completed,Ascending,not completed,,middle,1,502,500,Chosen,1.03,1.09
+2,10000,as built,window,Completed,Ascending,not completed,,end,2,502,500,Chosen,1.87,2.40
+2,10000,as built,window,Completed,Descending,every state,,start,0,10000,500,Chosen,0.88,0.96
+2,10000,as built,window,Completed,Descending,every state,,middle,4750,10000,500,Chosen,0.99,1.28
+2,10000,as built,window,Completed,Descending,every state,,end,9500,10000,500,Chosen,0.89,1.12
+2,10000,as built,window,Completed,Descending,completed,,start,0,9498,500,Chosen,0.93,1.10
+2,10000,as built,window,Completed,Descending,completed,,middle,4499,9498,500,Chosen,1.28,1.33
+2,10000,as built,window,Completed,Descending,completed,,end,8998,9498,500,Chosen,1.09,1.19
+2,10000,as built,window,Completed,Descending,at work,,start,0,26,26,Chosen,0.16,0.24
+2,10000,as built,window,Completed,Descending,at work,,middle,0,26,26,Chosen,0.14,0.17
+2,10000,as built,window,Completed,Descending,at work,,end,0,26,26,Chosen,0.15,0.16
+2,10000,as built,window,Completed,Descending,failed or waiting for the user,,start,0,246,246,Chosen,1.20,1.61
+2,10000,as built,window,Completed,Descending,failed or waiting for the user,,middle,0,246,246,Chosen,1.22,1.33
+2,10000,as built,window,Completed,Descending,failed or waiting for the user,,end,0,246,246,Chosen,1.20,1.29
+2,10000,as built,window,Completed,Descending,paused,,start,0,108,108,Chosen,0.81,0.85
+2,10000,as built,window,Completed,Descending,paused,,middle,0,108,108,Chosen,0.78,0.83
+2,10000,as built,window,Completed,Descending,paused,,end,0,108,108,Chosen,0.76,0.82
+2,10000,as built,window,Completed,Descending,not completed,,start,0,502,500,Chosen,1.79,2.09
+2,10000,as built,window,Completed,Descending,not completed,,middle,1,502,500,Chosen,1.77,2.14
+2,10000,as built,window,Completed,Descending,not completed,,end,2,502,500,Chosen,1.11,1.21
+2,10000,as built,way,Added,Descending,completed,,a window,0,9498,,Chosen,1.01,1.15
+2,10000,as built,way,Added,Descending,completed,,a window,0,9498,,Walked,0.95,1.08
+2,10000,as built,way,Added,Descending,completed,,a window,0,9498,,GatheredThroughTheStates,6.20,6.56
+2,10000,as built,way,Added,Descending,completed,,a window,0,9498,,GatheredFromTheTable,6.62,8.03
+2,10000,as built,way,Added,Descending,completed,,the count alone,0,9498,0,Chosen,0.26,0.46
+2,10000,as built,way,Added,Descending,completed,,the count alone,0,9498,0,Walked,0.09,0.19
+2,10000,as built,way,Added,Descending,completed,,the count alone,0,9498,0,GatheredThroughTheStates,7.52,8.05
+2,10000,as built,way,Added,Descending,completed,,the count alone,0,9498,0,GatheredFromTheTable,6.43,9.17
+2,10000,as built,way,Added,Descending,at work,,a window,0,26,,Chosen,0.12,0.42
+2,10000,as built,way,Added,Descending,at work,,a window,0,26,,Walked,2.32,2.57
+2,10000,as built,way,Added,Descending,at work,,a window,0,26,,GatheredThroughTheStates,0.30,0.51
+2,10000,as built,way,Added,Descending,at work,,a window,0,26,,GatheredFromTheTable,2.96,5.27
+2,10000,as built,way,Added,Descending,at work,,the count alone,0,26,0,Chosen,0.09,0.14
+2,10000,as built,way,Added,Descending,at work,,the count alone,0,26,0,Walked,0.04,0.09
+2,10000,as built,way,Added,Descending,at work,,the count alone,0,26,0,GatheredThroughTheStates,0.06,0.08
+2,10000,as built,way,Added,Descending,at work,,the count alone,0,26,0,GatheredFromTheTable,3.26,3.97
+2,10000,as built,way,Added,Descending,failed or waiting for the user,,a window,0,246,,Chosen,1.55,2.38
+2,10000,as built,way,Added,Descending,failed or waiting for the user,,a window,0,246,,Walked,1.26,1.91
+2,10000,as built,way,Added,Descending,failed or waiting for the user,,a window,0,246,,GatheredThroughTheStates,0.88,0.93
+2,10000,as built,way,Added,Descending,failed or waiting for the user,,a window,0,246,,GatheredFromTheTable,2.79,3.06
+2,10000,as built,way,Added,Descending,failed or waiting for the user,,the count alone,0,246,0,Chosen,0.05,0.11
+2,10000,as built,way,Added,Descending,failed or waiting for the user,,the count alone,0,246,0,Walked,0.03,0.08
+2,10000,as built,way,Added,Descending,failed or waiting for the user,,the count alone,0,246,0,GatheredThroughTheStates,0.22,0.27
+2,10000,as built,way,Added,Descending,failed or waiting for the user,,the count alone,0,246,0,GatheredFromTheTable,2.98,3.29
+2,10000,as built,way,Added,Descending,paused,,a window,0,108,,Chosen,0.83,1.64
+2,10000,as built,way,Added,Descending,paused,,a window,0,108,,Walked,0.77,1.11
+2,10000,as built,way,Added,Descending,paused,,a window,0,108,,GatheredThroughTheStates,0.46,0.54
+2,10000,as built,way,Added,Descending,paused,,a window,0,108,,GatheredFromTheTable,2.86,3.60
+2,10000,as built,way,Added,Descending,paused,,the count alone,0,108,0,Chosen,0.06,0.14
+2,10000,as built,way,Added,Descending,paused,,the count alone,0,108,0,Walked,0.03,0.04
+2,10000,as built,way,Added,Descending,paused,,the count alone,0,108,0,GatheredThroughTheStates,0.07,0.12
+2,10000,as built,way,Added,Descending,paused,,the count alone,0,108,0,GatheredFromTheTable,2.34,3.15
+2,10000,as built,way,Added,Descending,not completed,,a window,0,502,,Chosen,2.22,2.65
+2,10000,as built,way,Added,Descending,not completed,,a window,0,502,,Walked,1.73,2.53
+2,10000,as built,way,Added,Descending,not completed,,a window,0,502,,GatheredThroughTheStates,1.51,1.65
+2,10000,as built,way,Added,Descending,not completed,,a window,0,502,,GatheredFromTheTable,3.59,3.67
+2,10000,as built,way,Added,Descending,not completed,,the count alone,0,502,0,Chosen,0.11,0.18
+2,10000,as built,way,Added,Descending,not completed,,the count alone,0,502,0,Walked,0.07,0.11
+2,10000,as built,way,Added,Descending,not completed,,the count alone,0,502,0,GatheredThroughTheStates,0.28,0.36
+2,10000,as built,way,Added,Descending,not completed,,the count alone,0,502,0,GatheredFromTheTable,3.06,3.40
+2,10000,as built,way,Added,Descending,queued,,a window,0,56,,Chosen,0.22,0.55
+2,10000,as built,way,Added,Descending,queued,,a window,0,56,,Walked,0.73,2.65
+2,10000,as built,way,Added,Descending,queued,,a window,0,56,,GatheredThroughTheStates,1.45,2.07
+2,10000,as built,way,Added,Descending,queued,,a window,0,56,,GatheredFromTheTable,4.99,5.53
+2,10000,as built,way,Added,Descending,queued,,the count alone,0,56,0,Chosen,0.07,0.12
+2,10000,as built,way,Added,Descending,queued,,the count alone,0,56,0,Walked,0.08,0.08
+2,10000,as built,way,Added,Descending,queued,,the count alone,0,56,0,GatheredThroughTheStates,0.13,0.13
+2,10000,as built,way,Added,Descending,queued,,the count alone,0,56,0,GatheredFromTheTable,4.51,4.57
+2,10000,as built,way,Added,Descending,stopped,,a window,0,66,,Chosen,0.42,0.63
+2,10000,as built,way,Added,Descending,stopped,,a window,0,66,,Walked,1.34,1.82
+2,10000,as built,way,Added,Descending,stopped,,a window,0,66,,GatheredThroughTheStates,0.41,0.46
+2,10000,as built,way,Added,Descending,stopped,,a window,0,66,,GatheredFromTheTable,5.02,5.22
+2,10000,as built,way,Added,Descending,stopped,,the count alone,0,66,0,Chosen,0.09,0.14
+2,10000,as built,way,Added,Descending,stopped,,the count alone,0,66,0,Walked,0.08,0.11
+2,10000,as built,way,Added,Descending,stopped,,the count alone,0,66,0,GatheredThroughTheStates,0.16,0.20
+2,10000,as built,way,Added,Descending,stopped,,the count alone,0,66,0,GatheredFromTheTable,4.74,4.83
+2,10000,as built,text,Added,Descending,every state,holiday-12,start,0,8,8,Chosen,8.27,9.44
+2,10000,as built,text,Name,Descending,every state,holiday-12,start,0,8,8,Chosen,8.02,8.37
+2,10000,as built,text,Added,Descending,completed,holiday-12,start,0,8,8,Chosen,8.15,8.47
+2,10000,as built,text,Added,Descending,completed,holiday-12,start,0,8,8,GatheredThroughTheStates,8.54,8.96
+2,10000,as built,text,Added,Descending,completed,holiday-12,start,0,8,8,GatheredFromTheTable,8.23,8.40
+2,10000,as built,text,Name,Descending,completed,holiday-12,start,0,8,8,Chosen,7.98,8.25
+2,10000,as built,text,Name,Descending,completed,holiday-12,start,0,8,8,GatheredThroughTheStates,9.09,9.12
+2,10000,as built,text,Name,Descending,completed,holiday-12,start,0,8,8,GatheredFromTheTable,7.87,8.51
+2,10000,as built,text,Added,Descending,at work,holiday-12,start,0,0,0,Chosen,0.15,0.40
+2,10000,as built,text,Added,Descending,at work,holiday-12,start,0,0,0,GatheredThroughTheStates,0.14,0.15
+2,10000,as built,text,Added,Descending,at work,holiday-12,start,0,0,0,GatheredFromTheTable,5.18,5.35
+2,10000,as built,text,Name,Descending,at work,holiday-12,start,0,0,0,Chosen,0.17,0.42
+2,10000,as built,text,Name,Descending,at work,holiday-12,start,0,0,0,GatheredThroughTheStates,0.15,0.18
+2,10000,as built,text,Name,Descending,at work,holiday-12,start,0,0,0,GatheredFromTheTable,5.15,5.34
+2,10000,as built,text,Added,Descending,failed or waiting for the user,holiday-12,start,0,0,0,Chosen,0.30,1.21
+2,10000,as built,text,Added,Descending,failed or waiting for the user,holiday-12,start,0,0,0,GatheredThroughTheStates,0.29,0.36
+2,10000,as built,text,Added,Descending,failed or waiting for the user,holiday-12,start,0,0,0,GatheredFromTheTable,4.83,5.12
+2,10000,as built,text,Name,Descending,failed or waiting for the user,holiday-12,start,0,0,0,Chosen,0.33,1.08
+2,10000,as built,text,Name,Descending,failed or waiting for the user,holiday-12,start,0,0,0,GatheredThroughTheStates,0.28,0.32
+2,10000,as built,text,Name,Descending,failed or waiting for the user,holiday-12,start,0,0,0,GatheredFromTheTable,5.38,5.68
+2,10000,as built,text,Added,Descending,paused,holiday-12,start,0,0,0,Chosen,0.21,0.52
+2,10000,as built,text,Added,Descending,paused,holiday-12,start,0,0,0,GatheredThroughTheStates,0.19,0.22
+2,10000,as built,text,Added,Descending,paused,holiday-12,start,0,0,0,GatheredFromTheTable,5.16,5.23
+2,10000,as built,text,Name,Descending,paused,holiday-12,start,0,0,0,Chosen,0.16,0.45
+2,10000,as built,text,Name,Descending,paused,holiday-12,start,0,0,0,GatheredThroughTheStates,0.13,0.16
+2,10000,as built,text,Name,Descending,paused,holiday-12,start,0,0,0,GatheredFromTheTable,4.55,5.29
+2,10000,as built,text,Added,Descending,not completed,holiday-12,start,0,0,0,Chosen,0.46,1.68
+2,10000,as built,text,Added,Descending,not completed,holiday-12,start,0,0,0,GatheredThroughTheStates,0.43,0.46
+2,10000,as built,text,Added,Descending,not completed,holiday-12,start,0,0,0,GatheredFromTheTable,4.95,5.11
+2,10000,as built,text,Name,Descending,not completed,holiday-12,start,0,0,0,Chosen,0.45,1.37
+2,10000,as built,text,Name,Descending,not completed,holiday-12,start,0,0,0,GatheredThroughTheStates,0.42,0.44
+2,10000,as built,text,Name,Descending,not completed,holiday-12,start,0,0,0,GatheredFromTheTable,5.77,6.09
+2,10000,as built,text,Added,Descending,every state,example.org,start,0,1260,500,Chosen,11.85,15.65
+2,10000,as built,text,Name,Descending,every state,example.org,start,0,1260,500,Chosen,13.58,15.55
+2,10000,as built,text,Added,Descending,completed,example.org,start,0,1202,500,Chosen,11.96,13.36
+2,10000,as built,text,Added,Descending,completed,example.org,start,0,1202,500,GatheredThroughTheStates,12.81,14.46
+2,10000,as built,text,Added,Descending,completed,example.org,start,0,1202,500,GatheredFromTheTable,11.60,12.64
+2,10000,as built,text,Name,Descending,completed,example.org,start,0,1202,500,Chosen,13.05,14.11
+2,10000,as built,text,Name,Descending,completed,example.org,start,0,1202,500,GatheredThroughTheStates,13.03,13.37
+2,10000,as built,text,Name,Descending,completed,example.org,start,0,1202,500,GatheredFromTheTable,12.53,12.85
+2,10000,as built,text,Added,Descending,at work,example.org,start,0,3,3,Chosen,0.16,0.48
+2,10000,as built,text,Added,Descending,at work,example.org,start,0,3,3,GatheredThroughTheStates,0.18,0.25
+2,10000,as built,text,Added,Descending,at work,example.org,start,0,3,3,GatheredFromTheTable,5.03,5.33
+2,10000,as built,text,Name,Descending,at work,example.org,start,0,3,3,Chosen,0.17,0.42
+2,10000,as built,text,Name,Descending,at work,example.org,start,0,3,3,GatheredThroughTheStates,0.14,0.18
+2,10000,as built,text,Name,Descending,at work,example.org,start,0,3,3,GatheredFromTheTable,5.11,5.45
+2,10000,as built,text,Added,Descending,failed or waiting for the user,example.org,start,0,36,36,Chosen,0.56,1.25
+2,10000,as built,text,Added,Descending,failed or waiting for the user,example.org,start,0,36,36,GatheredThroughTheStates,0.50,0.53
+2,10000,as built,text,Added,Descending,failed or waiting for the user,example.org,start,0,36,36,GatheredFromTheTable,6.28,10.68
+2,10000,as built,text,Name,Descending,failed or waiting for the user,example.org,start,0,36,36,Chosen,0.52,1.25
+2,10000,as built,text,Name,Descending,failed or waiting for the user,example.org,start,0,36,36,GatheredThroughTheStates,0.50,0.63
+2,10000,as built,text,Name,Descending,failed or waiting for the user,example.org,start,0,36,36,GatheredFromTheTable,5.35,5.72
+2,10000,as built,text,Added,Descending,paused,example.org,start,0,9,9,Chosen,0.23,0.53
+2,10000,as built,text,Added,Descending,paused,example.org,start,0,9,9,GatheredThroughTheStates,0.20,0.22
+2,10000,as built,text,Added,Descending,paused,example.org,start,0,9,9,GatheredFromTheTable,4.50,4.88
+2,10000,as built,text,Name,Descending,paused,example.org,start,0,9,9,Chosen,0.26,0.49
+2,10000,as built,text,Name,Descending,paused,example.org,start,0,9,9,GatheredThroughTheStates,0.23,0.30
+2,10000,as built,text,Name,Descending,paused,example.org,start,0,9,9,GatheredFromTheTable,4.29,4.88
+2,10000,as built,text,Added,Descending,not completed,example.org,start,0,58,58,Chosen,0.85,2.18
+2,10000,as built,text,Added,Descending,not completed,example.org,start,0,58,58,GatheredThroughTheStates,0.83,0.87
+2,10000,as built,text,Added,Descending,not completed,example.org,start,0,58,58,GatheredFromTheTable,5.60,6.28
+2,10000,as built,text,Name,Descending,not completed,example.org,start,0,58,58,Chosen,0.85,1.96
+2,10000,as built,text,Name,Descending,not completed,example.org,start,0,58,58,GatheredThroughTheStates,0.79,0.91
+2,10000,as built,text,Name,Descending,not completed,example.org,start,0,58,58,GatheredFromTheTable,5.96,7.26
+2,10000,as built,text,Added,Descending,every state,HTTPS://,start,0,10000,500,Chosen,13.54,14.81
+2,10000,as built,text,Name,Descending,every state,HTTPS://,start,0,10000,500,Chosen,15.96,20.70
+2,10000,as built,text,Added,Descending,completed,HTTPS://,start,0,9498,500,Chosen,14.13,15.71
+2,10000,as built,text,Added,Descending,completed,HTTPS://,start,0,9498,500,GatheredThroughTheStates,14.84,15.98
+2,10000,as built,text,Added,Descending,completed,HTTPS://,start,0,9498,500,GatheredFromTheTable,13.20,14.19
+2,10000,as built,text,Name,Descending,completed,HTTPS://,start,0,9498,500,Chosen,15.91,18.81
+2,10000,as built,text,Name,Descending,completed,HTTPS://,start,0,9498,500,GatheredThroughTheStates,16.16,18.73
+2,10000,as built,text,Name,Descending,completed,HTTPS://,start,0,9498,500,GatheredFromTheTable,15.79,15.93
+2,10000,as built,text,Added,Descending,at work,HTTPS://,start,0,26,26,Chosen,0.31,0.82
+2,10000,as built,text,Added,Descending,at work,HTTPS://,start,0,26,26,GatheredThroughTheStates,0.26,0.27
+2,10000,as built,text,Added,Descending,at work,HTTPS://,start,0,26,26,GatheredFromTheTable,5.80,6.57
+2,10000,as built,text,Name,Descending,at work,HTTPS://,start,0,26,26,Chosen,0.28,0.48
+2,10000,as built,text,Name,Descending,at work,HTTPS://,start,0,26,26,GatheredThroughTheStates,0.27,0.27
+2,10000,as built,text,Name,Descending,at work,HTTPS://,start,0,26,26,GatheredFromTheTable,5.92,6.28
+2,10000,as built,text,Added,Descending,failed or waiting for the user,HTTPS://,start,0,246,246,Chosen,1.48,2.24
+2,10000,as built,text,Added,Descending,failed or waiting for the user,HTTPS://,start,0,246,246,GatheredThroughTheStates,1.65,1.69
+2,10000,as built,text,Added,Descending,failed or waiting for the user,HTTPS://,start,0,246,246,GatheredFromTheTable,6.44,6.73
+2,10000,as built,text,Name,Descending,failed or waiting for the user,HTTPS://,start,0,246,246,Chosen,1.83,2.15
+2,10000,as built,text,Name,Descending,failed or waiting for the user,HTTPS://,start,0,246,246,GatheredThroughTheStates,1.70,1.92
+2,10000,as built,text,Name,Descending,failed or waiting for the user,HTTPS://,start,0,246,246,GatheredFromTheTable,6.86,7.10
+2,10000,as built,text,Added,Descending,paused,HTTPS://,start,0,108,108,Chosen,0.70,1.17
+2,10000,as built,text,Added,Descending,paused,HTTPS://,start,0,108,108,GatheredThroughTheStates,0.67,0.71
+2,10000,as built,text,Added,Descending,paused,HTTPS://,start,0,108,108,GatheredFromTheTable,5.17,5.55
+2,10000,as built,text,Name,Descending,paused,HTTPS://,start,0,108,108,Chosen,0.72,0.91
+2,10000,as built,text,Name,Descending,paused,HTTPS://,start,0,108,108,GatheredThroughTheStates,0.69,0.74
+2,10000,as built,text,Name,Descending,paused,HTTPS://,start,0,108,108,GatheredFromTheTable,5.15,5.53
+2,10000,as built,text,Added,Descending,not completed,HTTPS://,start,0,502,500,Chosen,2.72,3.97
+2,10000,as built,text,Added,Descending,not completed,HTTPS://,start,0,502,500,GatheredThroughTheStates,2.77,3.17
+2,10000,as built,text,Added,Descending,not completed,HTTPS://,start,0,502,500,GatheredFromTheTable,7.21,7.72
+2,10000,as built,text,Name,Descending,not completed,HTTPS://,start,0,502,500,Chosen,3.26,3.80
+2,10000,as built,text,Name,Descending,not completed,HTTPS://,start,0,502,500,GatheredThroughTheStates,2.95,3.44
+2,10000,as built,text,Name,Descending,not completed,HTTPS://,start,0,502,500,GatheredFromTheTable,8.42,9.08
+2,10000,as built,text,Added,Descending,every state,no download has this,start,0,0,0,Chosen,7.72,8.10
+2,10000,as built,text,Name,Descending,every state,no download has this,start,0,0,0,Chosen,7.60,7.81
+2,10000,as built,text,Added,Descending,completed,no download has this,start,0,0,0,Chosen,8.48,8.88
+2,10000,as built,text,Added,Descending,completed,no download has this,start,0,0,0,GatheredThroughTheStates,9.34,10.11
+2,10000,as built,text,Added,Descending,completed,no download has this,start,0,0,0,GatheredFromTheTable,7.68,7.88
+2,10000,as built,text,Name,Descending,completed,no download has this,start,0,0,0,Chosen,9.00,15.10
+2,10000,as built,text,Name,Descending,completed,no download has this,start,0,0,0,GatheredThroughTheStates,8.66,8.98
+2,10000,as built,text,Name,Descending,completed,no download has this,start,0,0,0,GatheredFromTheTable,7.94,8.21
+2,10000,as built,text,Added,Descending,at work,no download has this,start,0,0,0,Chosen,0.15,0.37
+2,10000,as built,text,Added,Descending,at work,no download has this,start,0,0,0,GatheredThroughTheStates,0.11,0.13
+2,10000,as built,text,Added,Descending,at work,no download has this,start,0,0,0,GatheredFromTheTable,5.07,5.44
+2,10000,as built,text,Name,Descending,at work,no download has this,start,0,0,0,Chosen,0.13,0.44
+2,10000,as built,text,Name,Descending,at work,no download has this,start,0,0,0,GatheredThroughTheStates,0.13,0.14
+2,10000,as built,text,Name,Descending,at work,no download has this,start,0,0,0,GatheredFromTheTable,5.60,5.74
+2,10000,as built,text,Added,Descending,failed or waiting for the user,no download has this,start,0,0,0,Chosen,0.27,1.08
+2,10000,as built,text,Added,Descending,failed or waiting for the user,no download has this,start,0,0,0,GatheredThroughTheStates,0.29,0.31
+2,10000,as built,text,Added,Descending,failed or waiting for the user,no download has this,start,0,0,0,GatheredFromTheTable,4.66,4.82
+2,10000,as built,text,Name,Descending,failed or waiting for the user,no download has this,start,0,0,0,Chosen,0.30,1.01
+2,10000,as built,text,Name,Descending,failed or waiting for the user,no download has this,start,0,0,0,GatheredThroughTheStates,0.27,0.28
+2,10000,as built,text,Name,Descending,failed or waiting for the user,no download has this,start,0,0,0,GatheredFromTheTable,5.23,5.28
+2,10000,as built,text,Added,Descending,paused,no download has this,start,0,0,0,Chosen,0.16,0.46
+2,10000,as built,text,Added,Descending,paused,no download has this,start,0,0,0,GatheredThroughTheStates,0.16,0.17
+2,10000,as built,text,Added,Descending,paused,no download has this,start,0,0,0,GatheredFromTheTable,4.72,5.00
+2,10000,as built,text,Name,Descending,paused,no download has this,start,0,0,0,Chosen,0.16,0.68
+2,10000,as built,text,Name,Descending,paused,no download has this,start,0,0,0,GatheredThroughTheStates,0.18,0.19
+2,10000,as built,text,Name,Descending,paused,no download has this,start,0,0,0,GatheredFromTheTable,5.21,5.74
+2,10000,as built,text,Added,Descending,not completed,no download has this,start,0,0,0,Chosen,0.50,1.80
+2,10000,as built,text,Added,Descending,not completed,no download has this,start,0,0,0,GatheredThroughTheStates,0.49,0.51
+2,10000,as built,text,Added,Descending,not completed,no download has this,start,0,0,0,GatheredFromTheTable,5.59,5.88
+2,10000,as built,text,Name,Descending,not completed,no download has this,start,0,0,0,Chosen,0.53,1.65
+2,10000,as built,text,Name,Descending,not completed,no download has this,start,0,0,0,GatheredThroughTheStates,0.47,0.48
+2,10000,as built,text,Name,Descending,not completed,no download has this,start,0,0,0,GatheredFromTheTable,8.70,10.08
+2,10000,as built,text,Added,Descending,every state,üBUNG-4,start,0,93,93,Chosen,8.36,8.89
+2,10000,as built,text,Name,Descending,every state,üBUNG-4,start,0,93,93,Chosen,7.57,8.03
+2,10000,as built,text,Added,Descending,completed,üBUNG-4,start,0,90,90,Chosen,7.86,8.52
+2,10000,as built,text,Added,Descending,completed,üBUNG-4,start,0,90,90,GatheredThroughTheStates,9.12,9.43
+2,10000,as built,text,Added,Descending,completed,üBUNG-4,start,0,90,90,GatheredFromTheTable,7.90,8.61
+2,10000,as built,text,Name,Descending,completed,üBUNG-4,start,0,90,90,Chosen,8.12,8.89
+2,10000,as built,text,Name,Descending,completed,üBUNG-4,start,0,90,90,GatheredThroughTheStates,9.16,9.33
+2,10000,as built,text,Name,Descending,completed,üBUNG-4,start,0,90,90,GatheredFromTheTable,8.42,8.71
+2,10000,as built,text,Added,Descending,at work,üBUNG-4,start,0,0,0,Chosen,0.12,0.37
+2,10000,as built,text,Added,Descending,at work,üBUNG-4,start,0,0,0,GatheredThroughTheStates,0.14,0.15
+2,10000,as built,text,Added,Descending,at work,üBUNG-4,start,0,0,0,GatheredFromTheTable,5.47,5.52
+2,10000,as built,text,Name,Descending,at work,üBUNG-4,start,0,0,0,Chosen,0.14,0.41
+2,10000,as built,text,Name,Descending,at work,üBUNG-4,start,0,0,0,GatheredThroughTheStates,0.11,0.12
+2,10000,as built,text,Name,Descending,at work,üBUNG-4,start,0,0,0,GatheredFromTheTable,5.42,5.64
+2,10000,as built,text,Added,Descending,failed or waiting for the user,üBUNG-4,start,0,1,1,Chosen,0.30,0.99
+2,10000,as built,text,Added,Descending,failed or waiting for the user,üBUNG-4,start,0,1,1,GatheredThroughTheStates,0.30,0.32
+2,10000,as built,text,Added,Descending,failed or waiting for the user,üBUNG-4,start,0,1,1,GatheredFromTheTable,5.42,5.43
+2,10000,as built,text,Name,Descending,failed or waiting for the user,üBUNG-4,start,0,1,1,Chosen,0.29,1.13
+2,10000,as built,text,Name,Descending,failed or waiting for the user,üBUNG-4,start,0,1,1,GatheredThroughTheStates,0.28,0.32
+2,10000,as built,text,Name,Descending,failed or waiting for the user,üBUNG-4,start,0,1,1,GatheredFromTheTable,5.10,5.47
+2,10000,as built,text,Added,Descending,paused,üBUNG-4,start,0,1,1,Chosen,0.18,0.48
+2,10000,as built,text,Added,Descending,paused,üBUNG-4,start,0,1,1,GatheredThroughTheStates,0.14,0.17
+2,10000,as built,text,Added,Descending,paused,üBUNG-4,start,0,1,1,GatheredFromTheTable,4.98,5.17
+2,10000,as built,text,Name,Descending,paused,üBUNG-4,start,0,1,1,Chosen,0.17,0.50
+2,10000,as built,text,Name,Descending,paused,üBUNG-4,start,0,1,1,GatheredThroughTheStates,0.17,0.19
+2,10000,as built,text,Name,Descending,paused,üBUNG-4,start,0,1,1,GatheredFromTheTable,4.70,4.90
+2,10000,as built,text,Added,Descending,not completed,üBUNG-4,start,0,3,3,Chosen,0.48,1.70
+2,10000,as built,text,Added,Descending,not completed,üBUNG-4,start,0,3,3,GatheredThroughTheStates,0.44,0.46
+2,10000,as built,text,Added,Descending,not completed,üBUNG-4,start,0,3,3,GatheredFromTheTable,5.57,5.71
+2,10000,as built,text,Name,Descending,not completed,üBUNG-4,start,0,3,3,Chosen,0.49,1.66
+2,10000,as built,text,Name,Descending,not completed,üBUNG-4,start,0,3,3,GatheredThroughTheStates,0.51,0.54
+2,10000,as built,text,Name,Descending,not completed,üBUNG-4,start,0,3,3,GatheredFromTheTable,6.03,6.13
+2,100000,as built,window,Added,Ascending,every state,,start,0,100000,500,Chosen,1.82,4.82
+2,100000,as built,window,Added,Ascending,every state,,middle,49750,100000,500,Chosen,9.66,9.74
+2,100000,as built,window,Added,Ascending,every state,,end,99500,100000,500,Chosen,1.87,4.41
+2,100000,as built,window,Added,Ascending,completed,,start,0,95018,500,Chosen,2.25,2.95
+2,100000,as built,window,Added,Ascending,completed,,middle,47259,95018,500,Chosen,13.97,15.31
+2,100000,as built,window,Added,Ascending,completed,,end,94518,95018,500,Chosen,2.28,5.57
+2,100000,as built,window,Added,Ascending,at work,,start,0,241,241,Chosen,1.81,5.70
+2,100000,as built,window,Added,Ascending,at work,,middle,0,241,241,Chosen,2.09,2.49
+2,100000,as built,window,Added,Ascending,at work,,end,0,241,241,Chosen,1.67,2.09
+2,100000,as built,window,Added,Ascending,failed or waiting for the user,,start,0,2534,500,Chosen,9.93,11.43
+2,100000,as built,window,Added,Ascending,failed or waiting for the user,,middle,1017,2534,500,Chosen,16.75,18.30
+2,100000,as built,window,Added,Ascending,failed or waiting for the user,,end,2034,2534,500,Chosen,9.40,9.59
+2,100000,as built,window,Added,Ascending,paused,,start,0,1008,500,Chosen,13.81,14.22
+2,100000,as built,window,Added,Ascending,paused,,middle,254,1008,500,Chosen,17.32,27.09
+2,100000,as built,window,Added,Ascending,paused,,end,508,1008,500,Chosen,13.56,22.67
+2,100000,as built,window,Added,Ascending,not completed,,start,0,4982,500,Chosen,3.82,8.31
+2,100000,as built,window,Added,Ascending,not completed,,middle,2241,4982,500,Chosen,18.43,24.10
+2,100000,as built,window,Added,Ascending,not completed,,end,4482,4982,500,Chosen,4.07,8.50
+2,100000,as built,window,Added,Descending,every state,,start,0,100000,500,Chosen,1.72,4.62
+2,100000,as built,window,Added,Descending,every state,,middle,49750,100000,500,Chosen,9.68,11.79
+2,100000,as built,window,Added,Descending,every state,,end,99500,100000,500,Chosen,1.76,4.84
+2,100000,as built,window,Added,Descending,completed,,start,0,95018,500,Chosen,2.47,2.72
+2,100000,as built,window,Added,Descending,completed,,middle,47259,95018,500,Chosen,16.79,26.65
+2,100000,as built,window,Added,Descending,completed,,end,94518,95018,500,Chosen,2.22,6.15
+2,100000,as built,window,Added,Descending,at work,,start,0,241,241,Chosen,2.39,6.23
+2,100000,as built,window,Added,Descending,at work,,middle,0,241,241,Chosen,1.87,2.03
+2,100000,as built,window,Added,Descending,at work,,end,0,241,241,Chosen,1.82,2.50
+2,100000,as built,window,Added,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,11.06,11.52
+2,100000,as built,window,Added,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,19.63,23.44
+2,100000,as built,window,Added,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,12.60,14.11
+2,100000,as built,window,Added,Descending,paused,,start,0,1008,500,Chosen,18.25,23.32
+2,100000,as built,window,Added,Descending,paused,,middle,254,1008,500,Chosen,20.24,24.18
+2,100000,as built,window,Added,Descending,paused,,end,508,1008,500,Chosen,13.57,15.79
+2,100000,as built,window,Added,Descending,not completed,,start,0,4982,500,Chosen,4.36,7.77
+2,100000,as built,window,Added,Descending,not completed,,middle,2241,4982,500,Chosen,17.79,18.78
+2,100000,as built,window,Added,Descending,not completed,,end,4482,4982,500,Chosen,3.97,9.01
+2,100000,as built,window,Name,Ascending,every state,,start,0,100000,500,Chosen,8.72,9.03
+2,100000,as built,window,Name,Ascending,every state,,middle,49750,100000,500,Chosen,15.79,17.23
+2,100000,as built,window,Name,Ascending,every state,,end,99500,100000,500,Chosen,10.09,11.07
+2,100000,as built,window,Name,Ascending,completed,,start,0,95018,500,Chosen,10.57,12.40
+2,100000,as built,window,Name,Ascending,completed,,middle,47259,95018,500,Chosen,20.55,23.48
+2,100000,as built,window,Name,Ascending,completed,,end,94518,95018,500,Chosen,10.36,12.36
+2,100000,as built,window,Name,Ascending,at work,,start,0,241,241,Chosen,1.84,5.40
+2,100000,as built,window,Name,Ascending,at work,,middle,0,241,241,Chosen,1.65,1.95
+2,100000,as built,window,Name,Ascending,at work,,end,0,241,241,Chosen,1.52,1.60
+2,100000,as built,window,Name,Ascending,failed or waiting for the user,,start,0,2534,500,Chosen,12.16,15.50
+2,100000,as built,window,Name,Ascending,failed or waiting for the user,,middle,1017,2534,500,Chosen,22.33,23.16
+2,100000,as built,window,Name,Ascending,failed or waiting for the user,,end,2034,2534,500,Chosen,12.22,13.57
+2,100000,as built,window,Name,Ascending,paused,,start,0,1008,500,Chosen,17.78,21.43
+2,100000,as built,window,Name,Ascending,paused,,middle,254,1008,500,Chosen,25.57,26.09
+2,100000,as built,window,Name,Ascending,paused,,end,508,1008,500,Chosen,25.77,39.66
+2,100000,as built,window,Name,Ascending,not completed,,start,0,4982,500,Chosen,12.89,18.99
+2,100000,as built,window,Name,Ascending,not completed,,middle,2241,4982,500,Chosen,27.68,36.89
+2,100000,as built,window,Name,Ascending,not completed,,end,4482,4982,500,Chosen,14.29,16.40
+2,100000,as built,window,Name,Descending,every state,,start,0,100000,500,Chosen,9.64,12.50
+2,100000,as built,window,Name,Descending,every state,,middle,49750,100000,500,Chosen,16.64,17.23
+2,100000,as built,window,Name,Descending,every state,,end,99500,100000,500,Chosen,8.99,11.03
+2,100000,as built,window,Name,Descending,completed,,start,0,95018,500,Chosen,9.06,11.02
+2,100000,as built,window,Name,Descending,completed,,middle,47259,95018,500,Chosen,22.43,24.65
+2,100000,as built,window,Name,Descending,completed,,end,94518,95018,500,Chosen,10.52,11.22
+2,100000,as built,window,Name,Descending,at work,,start,0,241,241,Chosen,1.63,4.76
+2,100000,as built,window,Name,Descending,at work,,middle,0,241,241,Chosen,1.79,1.89
+2,100000,as built,window,Name,Descending,at work,,end,0,241,241,Chosen,1.51,1.81
+2,100000,as built,window,Name,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,13.65,14.84
+2,100000,as built,window,Name,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,21.92,22.23
+2,100000,as built,window,Name,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,13.10,13.95
+2,100000,as built,window,Name,Descending,paused,,start,0,1008,500,Chosen,17.76,23.98
+2,100000,as built,window,Name,Descending,paused,,middle,254,1008,500,Chosen,23.27,24.88
+2,100000,as built,window,Name,Descending,paused,,end,508,1008,500,Chosen,18.73,21.32
+2,100000,as built,window,Name,Descending,not completed,,start,0,4982,500,Chosen,11.28,11.64
+2,100000,as built,window,Name,Descending,not completed,,middle,2241,4982,500,Chosen,24.24,27.60
+2,100000,as built,window,Name,Descending,not completed,,end,4482,4982,500,Chosen,11.22,14.29
+2,100000,as built,window,Size,Ascending,every state,,start,0,100000,500,Chosen,7.84,10.39
+2,100000,as built,window,Size,Ascending,every state,,middle,49750,100000,500,Chosen,14.96,20.46
+2,100000,as built,window,Size,Ascending,every state,,end,99500,100000,500,Chosen,10.17,11.93
+2,100000,as built,window,Size,Ascending,completed,,start,0,95018,500,Chosen,8.38,9.28
+2,100000,as built,window,Size,Ascending,completed,,middle,47259,95018,500,Chosen,18.99,20.26
+2,100000,as built,window,Size,Ascending,completed,,end,94518,95018,500,Chosen,9.42,15.34
+2,100000,as built,window,Size,Ascending,at work,,start,0,241,241,Chosen,1.46,4.29
+2,100000,as built,window,Size,Ascending,at work,,middle,0,241,241,Chosen,1.57,1.91
+2,100000,as built,window,Size,Ascending,at work,,end,0,241,241,Chosen,1.82,2.04
+2,100000,as built,window,Size,Ascending,failed or waiting for the user,,start,0,2534,500,Chosen,11.54,14.07
+2,100000,as built,window,Size,Ascending,failed or waiting for the user,,middle,1017,2534,500,Chosen,21.43,22.72
+2,100000,as built,window,Size,Ascending,failed or waiting for the user,,end,2034,2534,500,Chosen,11.66,12.36
+2,100000,as built,window,Size,Ascending,paused,,start,0,1008,500,Chosen,16.64,24.54
+2,100000,as built,window,Size,Ascending,paused,,middle,254,1008,500,Chosen,19.11,20.96
+2,100000,as built,window,Size,Ascending,paused,,end,508,1008,500,Chosen,16.05,20.21
+2,100000,as built,window,Size,Ascending,not completed,,start,0,4982,500,Chosen,9.82,13.19
+2,100000,as built,window,Size,Ascending,not completed,,middle,2241,4982,500,Chosen,18.90,24.72
+2,100000,as built,window,Size,Ascending,not completed,,end,4482,4982,500,Chosen,9.75,15.76
+2,100000,as built,window,Size,Descending,every state,,start,0,100000,500,Chosen,8.11,10.73
+2,100000,as built,window,Size,Descending,every state,,middle,49750,100000,500,Chosen,18.61,20.00
+2,100000,as built,window,Size,Descending,every state,,end,99500,100000,500,Chosen,7.79,8.67
+2,100000,as built,window,Size,Descending,completed,,start,0,95018,500,Chosen,10.61,14.42
+2,100000,as built,window,Size,Descending,completed,,middle,47259,95018,500,Chosen,18.56,22.77
+2,100000,as built,window,Size,Descending,completed,,end,94518,95018,500,Chosen,8.32,8.96
+2,100000,as built,window,Size,Descending,at work,,start,0,241,241,Chosen,1.58,4.92
+2,100000,as built,window,Size,Descending,at work,,middle,0,241,241,Chosen,1.48,1.67
+2,100000,as built,window,Size,Descending,at work,,end,0,241,241,Chosen,1.92,3.00
+2,100000,as built,window,Size,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,12.26,12.80
+2,100000,as built,window,Size,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,19.47,24.98
+2,100000,as built,window,Size,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,10.59,11.99
+2,100000,as built,window,Size,Descending,paused,,start,0,1008,500,Chosen,15.39,16.30
+2,100000,as built,window,Size,Descending,paused,,middle,254,1008,500,Chosen,20.02,25.62
+2,100000,as built,window,Size,Descending,paused,,end,508,1008,500,Chosen,17.04,18.63
+2,100000,as built,window,Size,Descending,not completed,,start,0,4982,500,Chosen,10.21,15.76
+2,100000,as built,window,Size,Descending,not completed,,middle,2241,4982,500,Chosen,18.82,20.74
+2,100000,as built,window,Size,Descending,not completed,,end,4482,4982,500,Chosen,8.98,9.97
+2,100000,as built,window,State,Ascending,every state,,start,0,100000,500,Chosen,1.63,3.87
+2,100000,as built,window,State,Ascending,every state,,middle,49750,100000,500,Chosen,9.01,9.94
+2,100000,as built,window,State,Ascending,every state,,end,99500,100000,500,Chosen,9.00,9.13
+2,100000,as built,window,State,Ascending,completed,,start,0,95018,500,Chosen,1.69,6.07
+2,100000,as built,window,State,Ascending,completed,,middle,47259,95018,500,Chosen,9.36,14.73
+2,100000,as built,window,State,Ascending,completed,,end,94518,95018,500,Chosen,2.19,6.87
+2,100000,as built,window,State,Ascending,at work,,start,0,241,241,Chosen,1.99,6.32
+2,100000,as built,window,State,Ascending,at work,,middle,0,241,241,Chosen,1.42,1.78
+2,100000,as built,window,State,Ascending,at work,,end,0,241,241,Chosen,1.25,1.32
+2,100000,as built,window,State,Ascending,failed or waiting for the user,,start,0,2534,500,Chosen,1.71,5.08
+2,100000,as built,window,State,Ascending,failed or waiting for the user,,middle,1017,2534,500,Chosen,1.86,6.70
+2,100000,as built,window,State,Ascending,failed or waiting for the user,,end,2034,2534,500,Chosen,1.98,6.36
+2,100000,as built,window,State,Ascending,paused,,start,0,1008,500,Chosen,2.41,7.75
+2,100000,as built,window,State,Ascending,paused,,middle,254,1008,500,Chosen,1.85,3.37
+2,100000,as built,window,State,Ascending,paused,,end,508,1008,500,Chosen,2.11,7.58
+2,100000,as built,window,State,Ascending,not completed,,start,0,4982,500,Chosen,2.19,9.72
+2,100000,as built,window,State,Ascending,not completed,,middle,2241,4982,500,Chosen,2.24,6.30
+2,100000,as built,window,State,Ascending,not completed,,end,4482,4982,500,Chosen,7.98,8.65
+2,100000,as built,window,State,Descending,every state,,start,0,100000,500,Chosen,9.89,11.88
+2,100000,as built,window,State,Descending,every state,,middle,49750,100000,500,Chosen,7.82,9.24
+2,100000,as built,window,State,Descending,every state,,end,99500,100000,500,Chosen,1.44,4.47
+2,100000,as built,window,State,Descending,completed,,start,0,95018,500,Chosen,2.46,2.82
+2,100000,as built,window,State,Descending,completed,,middle,47259,95018,500,Chosen,10.47,13.07
+2,100000,as built,window,State,Descending,completed,,end,94518,95018,500,Chosen,1.82,4.76
+2,100000,as built,window,State,Descending,at work,,start,0,241,241,Chosen,1.38,3.95
+2,100000,as built,window,State,Descending,at work,,middle,0,241,241,Chosen,1.44,1.62
+2,100000,as built,window,State,Descending,at work,,end,0,241,241,Chosen,1.15,1.23
+2,100000,as built,window,State,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,2.12,5.80
+2,100000,as built,window,State,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,2.03,5.52
+2,100000,as built,window,State,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,1.94,5.87
+2,100000,as built,window,State,Descending,paused,,start,0,1008,500,Chosen,2.06,8.84
+2,100000,as built,window,State,Descending,paused,,middle,254,1008,500,Chosen,1.83,4.51
+2,100000,as built,window,State,Descending,paused,,end,508,1008,500,Chosen,2.30,3.72
+2,100000,as built,window,State,Descending,not completed,,start,0,4982,500,Chosen,7.85,10.79
+2,100000,as built,window,State,Descending,not completed,,middle,2241,4982,500,Chosen,2.25,6.15
+2,100000,as built,window,State,Descending,not completed,,end,4482,4982,500,Chosen,3.37,6.48
+2,100000,as built,window,Completed,Ascending,every state,,start,0,100000,500,Chosen,6.96,8.73
+2,100000,as built,window,Completed,Ascending,every state,,middle,49750,100000,500,Chosen,9.16,11.51
+2,100000,as built,window,Completed,Ascending,every state,,end,99500,100000,500,Chosen,2.34,5.54
+2,100000,as built,window,Completed,Ascending,completed,,start,0,95018,500,Chosen,2.74,3.52
+2,100000,as built,window,Completed,Ascending,completed,,middle,47259,95018,500,Chosen,13.72,14.88
+2,100000,as built,window,Completed,Ascending,completed,,end,94518,95018,500,Chosen,2.45,4.92
+2,100000,as built,window,Completed,Ascending,at work,,start,0,241,241,Chosen,2.02,4.67
+2,100000,as built,window,Completed,Ascending,at work,,middle,0,241,241,Chosen,1.53,1.81
+2,100000,as built,window,Completed,Ascending,at work,,end,0,241,241,Chosen,1.31,2.39
+2,100000,as built,window,Completed,Ascending,failed or waiting for the user,,start,0,2534,500,Chosen,2.74,6.07
+2,100000,as built,window,Completed,Ascending,failed or waiting for the user,,middle,1017,2534,500,Chosen,2.10,5.38
+2,100000,as built,window,Completed,Ascending,failed or waiting for the user,,end,2034,2534,500,Chosen,23.66,25.70
+2,100000,as built,window,Completed,Ascending,paused,,start,0,1008,500,Chosen,7.73,8.95
+2,100000,as built,window,Completed,Ascending,paused,,middle,254,1008,500,Chosen,8.33,8.72
+2,100000,as built,window,Completed,Ascending,paused,,end,508,1008,500,Chosen,22.47,25.37
+2,100000,as built,window,Completed,Ascending,not completed,,start,0,4982,500,Chosen,2.30,6.20
+2,100000,as built,window,Completed,Ascending,not completed,,middle,2241,4982,500,Chosen,2.67,5.89
+2,100000,as built,window,Completed,Ascending,not completed,,end,4482,4982,500,Chosen,28.60,30.53
+2,100000,as built,window,Completed,Descending,every state,,start,0,100000,500,Chosen,1.44,4.51
+2,100000,as built,window,Completed,Descending,every state,,middle,49750,100000,500,Chosen,10.24,13.03
+2,100000,as built,window,Completed,Descending,every state,,end,99500,100000,500,Chosen,8.74,10.36
+2,100000,as built,window,Completed,Descending,completed,,start,0,95018,500,Chosen,2.73,4.90
+2,100000,as built,window,Completed,Descending,completed,,middle,47259,95018,500,Chosen,12.53,21.14
+2,100000,as built,window,Completed,Descending,completed,,end,94518,95018,500,Chosen,2.15,5.30
+2,100000,as built,window,Completed,Descending,at work,,start,0,241,241,Chosen,1.40,4.02
+2,100000,as built,window,Completed,Descending,at work,,middle,0,241,241,Chosen,1.54,1.81
+2,100000,as built,window,Completed,Descending,at work,,end,0,241,241,Chosen,1.47,1.53
+2,100000,as built,window,Completed,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,20.32,21.90
+2,100000,as built,window,Completed,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,23.37,24.10
+2,100000,as built,window,Completed,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,2.05,6.54
+2,100000,as built,window,Completed,Descending,paused,,start,0,1008,500,Chosen,18.70,34.53
+2,100000,as built,window,Completed,Descending,paused,,middle,254,1008,500,Chosen,24.89,43.85
+2,100000,as built,window,Completed,Descending,paused,,end,508,1008,500,Chosen,5.45,6.35
+2,100000,as built,window,Completed,Descending,not completed,,start,0,4982,500,Chosen,24.24,24.73
+2,100000,as built,window,Completed,Descending,not completed,,middle,2241,4982,500,Chosen,24.97,29.23
+2,100000,as built,window,Completed,Descending,not completed,,end,4482,4982,500,Chosen,1.73,4.85
+2,100000,as built,way,Added,Descending,completed,,a window,0,95018,,Chosen,1.64,3.97
+2,100000,as built,way,Added,Descending,completed,,a window,0,95018,,Walked,3.85,5.01
+2,100000,as built,way,Added,Descending,completed,,a window,0,95018,,GatheredThroughTheStates,108.78,117.55
+2,100000,as built,way,Added,Descending,completed,,a window,0,95018,,GatheredFromTheTable,100.46,108.49
+2,100000,as built,way,Added,Descending,completed,,the count alone,0,95018,0,Chosen,0.48,2.75
+2,100000,as built,way,Added,Descending,completed,,the count alone,0,95018,0,Walked,0.42,0.62
+2,100000,as built,way,Added,Descending,completed,,the count alone,0,95018,0,GatheredThroughTheStates,107.83,122.95
+2,100000,as built,way,Added,Descending,completed,,the count alone,0,95018,0,GatheredFromTheTable,114.02,124.33
+2,100000,as built,way,Added,Descending,at work,,a window,0,241,,Chosen,1.58,4.91
+2,100000,as built,way,Added,Descending,at work,,a window,0,241,,Walked,23.83,25.82
+2,100000,as built,way,Added,Descending,at work,,a window,0,241,,GatheredThroughTheStates,1.55,3.63
+2,100000,as built,way,Added,Descending,at work,,a window,0,241,,GatheredFromTheTable,67.68,71.29
+2,100000,as built,way,Added,Descending,at work,,the count alone,0,241,0,Chosen,0.10,0.40
+2,100000,as built,way,Added,Descending,at work,,the count alone,0,241,0,Walked,0.08,0.09
+2,100000,as built,way,Added,Descending,at work,,the count alone,0,241,0,GatheredThroughTheStates,0.32,0.41
+2,100000,as built,way,Added,Descending,at work,,the count alone,0,241,0,GatheredFromTheTable,60.71,72.66
+2,100000,as built,way,Added,Descending,failed or waiting for the user,,a window,0,2534,,Chosen,8.92,9.59
+2,100000,as built,way,Added,Descending,failed or waiting for the user,,a window,0,2534,,Walked,10.20,10.68
+2,100000,as built,way,Added,Descending,failed or waiting for the user,,a window,0,2534,,GatheredThroughTheStates,22.53,23.80
+2,100000,as built,way,Added,Descending,failed or waiting for the user,,a window,0,2534,,GatheredFromTheTable,67.15,117.63
+2,100000,as built,way,Added,Descending,failed or waiting for the user,,the count alone,0,2534,0,Chosen,0.27,0.44
+2,100000,as built,way,Added,Descending,failed or waiting for the user,,the count alone,0,2534,0,Walked,0.23,0.28
+2,100000,as built,way,Added,Descending,failed or waiting for the user,,the count alone,0,2534,0,GatheredThroughTheStates,21.21,22.42
+2,100000,as built,way,Added,Descending,failed or waiting for the user,,the count alone,0,2534,0,GatheredFromTheTable,66.96,73.78
+2,100000,as built,way,Added,Descending,paused,,a window,0,1008,,Chosen,14.00,14.38
+2,100000,as built,way,Added,Descending,paused,,a window,0,1008,,Walked,14.33,14.86
+2,100000,as built,way,Added,Descending,paused,,a window,0,1008,,GatheredThroughTheStates,11.56,12.50
+2,100000,as built,way,Added,Descending,paused,,a window,0,1008,,GatheredFromTheTable,61.91,63.95
+2,100000,as built,way,Added,Descending,paused,,the count alone,0,1008,0,Chosen,0.14,0.30
+2,100000,as built,way,Added,Descending,paused,,the count alone,0,1008,0,Walked,0.13,0.15
+2,100000,as built,way,Added,Descending,paused,,the count alone,0,1008,0,GatheredThroughTheStates,8.94,9.92
+2,100000,as built,way,Added,Descending,paused,,the count alone,0,1008,0,GatheredFromTheTable,57.33,59.97
+2,100000,as built,way,Added,Descending,not completed,,a window,0,4982,,Chosen,4.78,6.34
+2,100000,as built,way,Added,Descending,not completed,,a window,0,4982,,Walked,5.55,5.95
+2,100000,as built,way,Added,Descending,not completed,,a window,0,4982,,GatheredThroughTheStates,56.99,69.43
+2,100000,as built,way,Added,Descending,not completed,,a window,0,4982,,GatheredFromTheTable,73.28,88.54
+2,100000,as built,way,Added,Descending,not completed,,the count alone,0,4982,0,Chosen,0.39,0.64
+2,100000,as built,way,Added,Descending,not completed,,the count alone,0,4982,0,Walked,0.35,0.37
+2,100000,as built,way,Added,Descending,not completed,,the count alone,0,4982,0,GatheredThroughTheStates,47.27,50.76
+2,100000,as built,way,Added,Descending,not completed,,the count alone,0,4982,0,GatheredFromTheTable,69.02,83.35
+2,100000,as built,way,Added,Descending,queued,,a window,0,508,,Chosen,4.66,8.97
+2,100000,as built,way,Added,Descending,queued,,a window,0,508,,Walked,21.06,24.75
+2,100000,as built,way,Added,Descending,queued,,a window,0,508,,GatheredThroughTheStates,3.34,5.82
+2,100000,as built,way,Added,Descending,queued,,a window,0,508,,GatheredFromTheTable,64.93,91.75
+2,100000,as built,way,Added,Descending,queued,,the count alone,0,508,0,Chosen,0.10,0.38
+2,100000,as built,way,Added,Descending,queued,,the count alone,0,508,0,Walked,0.08,0.10
+2,100000,as built,way,Added,Descending,queued,,the count alone,0,508,0,GatheredThroughTheStates,4.64,5.20
+2,100000,as built,way,Added,Descending,queued,,the count alone,0,508,0,GatheredFromTheTable,56.32,69.37
+2,100000,as built,way,Added,Descending,stopped,,a window,0,691,,Chosen,6.78,13.04
+2,100000,as built,way,Added,Descending,stopped,,a window,0,691,,Walked,17.24,19.58
+2,100000,as built,way,Added,Descending,stopped,,a window,0,691,,GatheredThroughTheStates,7.44,8.25
+2,100000,as built,way,Added,Descending,stopped,,a window,0,691,,GatheredFromTheTable,69.36,78.25
+2,100000,as built,way,Added,Descending,stopped,,the count alone,0,691,0,Chosen,0.14,0.42
+2,100000,as built,way,Added,Descending,stopped,,the count alone,0,691,0,Walked,0.13,0.46
+2,100000,as built,way,Added,Descending,stopped,,the count alone,0,691,0,GatheredThroughTheStates,6.37,6.55
+2,100000,as built,way,Added,Descending,stopped,,the count alone,0,691,0,GatheredFromTheTable,49.56,53.54
+2,100000,as built,text,Added,Descending,every state,holiday-12,start,0,99,99,Chosen,82.35,97.40
+2,100000,as built,text,Name,Descending,every state,holiday-12,start,0,99,99,Chosen,84.22,96.38
+2,100000,as built,text,Added,Descending,completed,holiday-12,start,0,96,96,Chosen,80.56,94.24
+2,100000,as built,text,Added,Descending,completed,holiday-12,start,0,96,96,GatheredThroughTheStates,102.08,110.67
+2,100000,as built,text,Added,Descending,completed,holiday-12,start,0,96,96,GatheredFromTheTable,83.87,91.97
+2,100000,as built,text,Name,Descending,completed,holiday-12,start,0,96,96,Chosen,76.90,84.22
+2,100000,as built,text,Name,Descending,completed,holiday-12,start,0,96,96,GatheredThroughTheStates,94.62,108.01
+2,100000,as built,text,Name,Descending,completed,holiday-12,start,0,96,96,GatheredFromTheTable,89.15,96.40
+2,100000,as built,text,Added,Descending,at work,holiday-12,start,0,0,0,Chosen,0.33,2.50
+2,100000,as built,text,Added,Descending,at work,holiday-12,start,0,0,0,GatheredThroughTheStates,0.32,0.37
+2,100000,as built,text,Added,Descending,at work,holiday-12,start,0,0,0,GatheredFromTheTable,54.90,61.98
+2,100000,as built,text,Name,Descending,at work,holiday-12,start,0,0,0,Chosen,0.23,2.57
+2,100000,as built,text,Name,Descending,at work,holiday-12,start,0,0,0,GatheredThroughTheStates,0.25,0.30
+2,100000,as built,text,Name,Descending,at work,holiday-12,start,0,0,0,GatheredFromTheTable,49.70,56.78
+2,100000,as built,text,Added,Descending,failed or waiting for the user,holiday-12,start,0,2,2,Chosen,16.29,20.21
+2,100000,as built,text,Added,Descending,failed or waiting for the user,holiday-12,start,0,2,2,GatheredThroughTheStates,15.46,19.32
+2,100000,as built,text,Added,Descending,failed or waiting for the user,holiday-12,start,0,2,2,GatheredFromTheTable,56.59,63.36
+2,100000,as built,text,Name,Descending,failed or waiting for the user,holiday-12,start,0,2,2,Chosen,17.36,22.06
+2,100000,as built,text,Name,Descending,failed or waiting for the user,holiday-12,start,0,2,2,GatheredThroughTheStates,20.23,22.13
+2,100000,as built,text,Name,Descending,failed or waiting for the user,holiday-12,start,0,2,2,GatheredFromTheTable,58.90,62.89
+2,100000,as built,text,Added,Descending,paused,holiday-12,start,0,0,0,Chosen,7.90,8.05
+2,100000,as built,text,Added,Descending,paused,holiday-12,start,0,0,0,GatheredThroughTheStates,8.84,9.39
+2,100000,as built,text,Added,Descending,paused,holiday-12,start,0,0,0,GatheredFromTheTable,52.67,61.55
+2,100000,as built,text,Name,Descending,paused,holiday-12,start,0,0,0,Chosen,8.12,11.98
+2,100000,as built,text,Name,Descending,paused,holiday-12,start,0,0,0,GatheredThroughTheStates,8.76,9.25
+2,100000,as built,text,Name,Descending,paused,holiday-12,start,0,0,0,GatheredFromTheTable,51.56,57.23
+2,100000,as built,text,Added,Descending,not completed,holiday-12,start,0,3,3,Chosen,34.74,35.21
+2,100000,as built,text,Added,Descending,not completed,holiday-12,start,0,3,3,GatheredThroughTheStates,38.24,41.22
+2,100000,as built,text,Added,Descending,not completed,holiday-12,start,0,3,3,GatheredFromTheTable,58.91,62.69
+2,100000,as built,text,Name,Descending,not completed,holiday-12,start,0,3,3,Chosen,35.15,38.16
+2,100000,as built,text,Name,Descending,not completed,holiday-12,start,0,3,3,GatheredThroughTheStates,35.10,35.72
+2,100000,as built,text,Name,Descending,not completed,holiday-12,start,0,3,3,GatheredFromTheTable,52.55,54.26
+2,100000,as built,text,Added,Descending,every state,example.org,start,0,12570,500,Chosen,105.84,121.57
+2,100000,as built,text,Name,Descending,every state,example.org,start,0,12570,500,Chosen,117.58,128.63
+2,100000,as built,text,Added,Descending,completed,example.org,start,0,11927,500,Chosen,115.24,125.21
+2,100000,as built,text,Added,Descending,completed,example.org,start,0,11927,500,GatheredThroughTheStates,118.46,136.52
+2,100000,as built,text,Added,Descending,completed,example.org,start,0,11927,500,GatheredFromTheTable,119.49,134.54
+2,100000,as built,text,Name,Descending,completed,example.org,start,0,11927,500,Chosen,120.93,124.06
+2,100000,as built,text,Name,Descending,completed,example.org,start,0,11927,500,GatheredThroughTheStates,117.20,117.32
+2,100000,as built,text,Name,Descending,completed,example.org,start,0,11927,500,GatheredFromTheTable,118.19,122.18
+2,100000,as built,text,Added,Descending,at work,example.org,start,0,30,30,Chosen,0.48,2.95
+2,100000,as built,text,Added,Descending,at work,example.org,start,0,30,30,GatheredThroughTheStates,0.48,0.51
+2,100000,as built,text,Added,Descending,at work,example.org,start,0,30,30,GatheredFromTheTable,51.72,61.28
+2,100000,as built,text,Name,Descending,at work,example.org,start,0,30,30,Chosen,0.53,2.73
+2,100000,as built,text,Name,Descending,at work,example.org,start,0,30,30,GatheredThroughTheStates,0.50,0.54
+2,100000,as built,text,Name,Descending,at work,example.org,start,0,30,30,GatheredFromTheTable,47.99,48.16
+2,100000,as built,text,Added,Descending,failed or waiting for the user,example.org,start,0,316,316,Chosen,18.60,19.87
+2,100000,as built,text,Added,Descending,failed or waiting for the user,example.org,start,0,316,316,GatheredThroughTheStates,19.35,20.07
+2,100000,as built,text,Added,Descending,failed or waiting for the user,example.org,start,0,316,316,GatheredFromTheTable,50.82,51.05
+2,100000,as built,text,Name,Descending,failed or waiting for the user,example.org,start,0,316,316,Chosen,19.91,20.85
+2,100000,as built,text,Name,Descending,failed or waiting for the user,example.org,start,0,316,316,GatheredThroughTheStates,20.75,21.53
+2,100000,as built,text,Name,Descending,failed or waiting for the user,example.org,start,0,316,316,GatheredFromTheTable,58.08,64.21
+2,100000,as built,text,Added,Descending,paused,example.org,start,0,115,115,Chosen,8.83,9.71
+2,100000,as built,text,Added,Descending,paused,example.org,start,0,115,115,GatheredThroughTheStates,8.89,9.89
+2,100000,as built,text,Added,Descending,paused,example.org,start,0,115,115,GatheredFromTheTable,47.78,51.35
+2,100000,as built,text,Name,Descending,paused,example.org,start,0,115,115,Chosen,8.29,11.14
+2,100000,as built,text,Name,Descending,paused,example.org,start,0,115,115,GatheredThroughTheStates,7.60,8.30
+2,100000,as built,text,Name,Descending,paused,example.org,start,0,115,115,GatheredFromTheTable,46.97,49.14
+2,100000,as built,text,Added,Descending,not completed,example.org,start,0,643,500,Chosen,41.77,43.56
+2,100000,as built,text,Added,Descending,not completed,example.org,start,0,643,500,GatheredThroughTheStates,41.85,44.73
+2,100000,as built,text,Added,Descending,not completed,example.org,start,0,643,500,GatheredFromTheTable,63.15,69.13
+2,100000,as built,text,Name,Descending,not completed,example.org,start,0,643,500,Chosen,45.14,50.96
+2,100000,as built,text,Name,Descending,not completed,example.org,start,0,643,500,GatheredThroughTheStates,43.51,44.26
+2,100000,as built,text,Name,Descending,not completed,example.org,start,0,643,500,GatheredFromTheTable,62.04,62.70
+2,100000,as built,text,Added,Descending,every state,HTTPS://,start,0,100000,500,Chosen,110.76,115.79
+2,100000,as built,text,Name,Descending,every state,HTTPS://,start,0,100000,500,Chosen,156.08,161.12
+2,100000,as built,text,Added,Descending,completed,HTTPS://,start,0,95018,500,Chosen,112.59,118.46
+2,100000,as built,text,Added,Descending,completed,HTTPS://,start,0,95018,500,GatheredThroughTheStates,115.37,119.28
+2,100000,as built,text,Added,Descending,completed,HTTPS://,start,0,95018,500,GatheredFromTheTable,108.15,115.06
+2,100000,as built,text,Name,Descending,completed,HTTPS://,start,0,95018,500,Chosen,148.49,157.53
+2,100000,as built,text,Name,Descending,completed,HTTPS://,start,0,95018,500,GatheredThroughTheStates,157.39,166.83
+2,100000,as built,text,Name,Descending,completed,HTTPS://,start,0,95018,500,GatheredFromTheTable,132.90,145.40
+2,100000,as built,text,Added,Descending,at work,HTTPS://,start,0,241,241,Chosen,1.22,3.47
+2,100000,as built,text,Added,Descending,at work,HTTPS://,start,0,241,241,GatheredThroughTheStates,1.20,1.28
+2,100000,as built,text,Added,Descending,at work,HTTPS://,start,0,241,241,GatheredFromTheTable,47.93,49.01
+2,100000,as built,text,Name,Descending,at work,HTTPS://,start,0,241,241,Chosen,1.37,2.33
+2,100000,as built,text,Name,Descending,at work,HTTPS://,start,0,241,241,GatheredThroughTheStates,1.27,1.43
+2,100000,as built,text,Name,Descending,at work,HTTPS://,start,0,241,241,GatheredFromTheTable,45.06,46.88
+2,100000,as built,text,Added,Descending,failed or waiting for the user,HTTPS://,start,0,2534,500,Chosen,18.65,19.30
+2,100000,as built,text,Added,Descending,failed or waiting for the user,HTTPS://,start,0,2534,500,GatheredThroughTheStates,17.63,18.47
+2,100000,as built,text,Added,Descending,failed or waiting for the user,HTTPS://,start,0,2534,500,GatheredFromTheTable,48.45,50.94
+2,100000,as built,text,Name,Descending,failed or waiting for the user,HTTPS://,start,0,2534,500,Chosen,22.43,23.86
+2,100000,as built,text,Name,Descending,failed or waiting for the user,HTTPS://,start,0,2534,500,GatheredThroughTheStates,21.25,22.88
+2,100000,as built,text,Name,Descending,failed or waiting for the user,HTTPS://,start,0,2534,500,GatheredFromTheTable,53.81,56.49
+2,100000,as built,text,Added,Descending,paused,HTTPS://,start,0,1008,500,Chosen,9.25,9.81
+2,100000,as built,text,Added,Descending,paused,HTTPS://,start,0,1008,500,GatheredThroughTheStates,9.12,9.77
+2,100000,as built,text,Added,Descending,paused,HTTPS://,start,0,1008,500,GatheredFromTheTable,47.65,53.91
+2,100000,as built,text,Name,Descending,paused,HTTPS://,start,0,1008,500,Chosen,12.85,15.00
+2,100000,as built,text,Name,Descending,paused,HTTPS://,start,0,1008,500,GatheredThroughTheStates,12.82,16.30
+2,100000,as built,text,Name,Descending,paused,HTTPS://,start,0,1008,500,GatheredFromTheTable,48.43,52.74
+2,100000,as built,text,Added,Descending,not completed,HTTPS://,start,0,4982,500,Chosen,39.24,49.48
+2,100000,as built,text,Added,Descending,not completed,HTTPS://,start,0,4982,500,GatheredThroughTheStates,37.72,46.64
+2,100000,as built,text,Added,Descending,not completed,HTTPS://,start,0,4982,500,GatheredFromTheTable,54.26,60.08
+2,100000,as built,text,Name,Descending,not completed,HTTPS://,start,0,4982,500,Chosen,41.09,47.65
+2,100000,as built,text,Name,Descending,not completed,HTTPS://,start,0,4982,500,GatheredThroughTheStates,41.71,41.96
+2,100000,as built,text,Name,Descending,not completed,HTTPS://,start,0,4982,500,GatheredFromTheTable,58.67,60.06
+2,100000,as built,text,Added,Descending,every state,no download has this,start,0,0,0,Chosen,67.52,78.33
+2,100000,as built,text,Name,Descending,every state,no download has this,start,0,0,0,Chosen,75.42,80.43
+2,100000,as built,text,Added,Descending,completed,no download has this,start,0,0,0,Chosen,71.77,72.50
+2,100000,as built,text,Added,Descending,completed,no download has this,start,0,0,0,GatheredThroughTheStates,83.67,97.88
+2,100000,as built,text,Added,Descending,completed,no download has this,start,0,0,0,GatheredFromTheTable,71.09,75.85
+2,100000,as built,text,Name,Descending,completed,no download has this,start,0,0,0,Chosen,71.64,73.58
+2,100000,as built,text,Name,Descending,completed,no download has this,start,0,0,0,GatheredThroughTheStates,77.58,81.70
+2,100000,as built,text,Name,Descending,completed,no download has this,start,0,0,0,GatheredFromTheTable,73.46,79.02
+2,100000,as built,text,Added,Descending,at work,no download has this,start,0,0,0,Chosen,0.36,2.23
+2,100000,as built,text,Added,Descending,at work,no download has this,start,0,0,0,GatheredThroughTheStates,0.30,0.35
+2,100000,as built,text,Added,Descending,at work,no download has this,start,0,0,0,GatheredFromTheTable,42.04,45.06
+2,100000,as built,text,Name,Descending,at work,no download has this,start,0,0,0,Chosen,0.30,2.38
+2,100000,as built,text,Name,Descending,at work,no download has this,start,0,0,0,GatheredThroughTheStates,0.23,0.26
+2,100000,as built,text,Name,Descending,at work,no download has this,start,0,0,0,GatheredFromTheTable,41.32,45.81
+2,100000,as built,text,Added,Descending,failed or waiting for the user,no download has this,start,0,0,0,Chosen,13.86,15.65
+2,100000,as built,text,Added,Descending,failed or waiting for the user,no download has this,start,0,0,0,GatheredThroughTheStates,14.28,14.86
+2,100000,as built,text,Added,Descending,failed or waiting for the user,no download has this,start,0,0,0,GatheredFromTheTable,41.39,42.78
+2,100000,as built,text,Name,Descending,failed or waiting for the user,no download has this,start,0,0,0,Chosen,12.39,13.93
+2,100000,as built,text,Name,Descending,failed or waiting for the user,no download has this,start,0,0,0,GatheredThroughTheStates,13.74,14.31
+2,100000,as built,text,Name,Descending,failed or waiting for the user,no download has this,start,0,0,0,GatheredFromTheTable,44.40,47.83
+2,100000,as built,text,Added,Descending,paused,no download has this,start,0,0,0,Chosen,6.45,6.66
+2,100000,as built,text,Added,Descending,paused,no download has this,start,0,0,0,GatheredThroughTheStates,6.73,7.40
+2,100000,as built,text,Added,Descending,paused,no download has this,start,0,0,0,GatheredFromTheTable,40.62,48.67
+2,100000,as built,text,Name,Descending,paused,no download has this,start,0,0,0,Chosen,6.72,6.98
+2,100000,as built,text,Name,Descending,paused,no download has this,start,0,0,0,GatheredThroughTheStates,6.66,7.14
+2,100000,as built,text,Name,Descending,paused,no download has this,start,0,0,0,GatheredFromTheTable,39.72,42.74
+2,100000,as built,text,Added,Descending,not completed,no download has this,start,0,0,0,Chosen,30.15,35.87
+2,100000,as built,text,Added,Descending,not completed,no download has this,start,0,0,0,GatheredThroughTheStates,35.52,40.35
+2,100000,as built,text,Added,Descending,not completed,no download has this,start,0,0,0,GatheredFromTheTable,52.62,56.59
+2,100000,as built,text,Name,Descending,not completed,no download has this,start,0,0,0,Chosen,31.11,33.68
+2,100000,as built,text,Name,Descending,not completed,no download has this,start,0,0,0,GatheredThroughTheStates,34.14,37.88
+2,100000,as built,text,Name,Descending,not completed,no download has this,start,0,0,0,GatheredFromTheTable,55.03,62.72
+2,100000,as built,text,Added,Descending,every state,üBUNG-4,start,0,985,500,Chosen,77.52,86.15
+2,100000,as built,text,Name,Descending,every state,üBUNG-4,start,0,985,500,Chosen,86.06,115.13
+2,100000,as built,text,Added,Descending,completed,üBUNG-4,start,0,936,500,Chosen,75.07,82.69
+2,100000,as built,text,Added,Descending,completed,üBUNG-4,start,0,936,500,GatheredThroughTheStates,82.95,94.54
+2,100000,as built,text,Added,Descending,completed,üBUNG-4,start,0,936,500,GatheredFromTheTable,78.24,83.04
+2,100000,as built,text,Name,Descending,completed,üBUNG-4,start,0,936,500,Chosen,79.06,88.36
+2,100000,as built,text,Name,Descending,completed,üBUNG-4,start,0,936,500,GatheredThroughTheStates,82.98,95.59
+2,100000,as built,text,Name,Descending,completed,üBUNG-4,start,0,936,500,GatheredFromTheTable,77.16,83.48
+2,100000,as built,text,Added,Descending,at work,üBUNG-4,start,0,4,4,Chosen,0.28,2.22
+2,100000,as built,text,Added,Descending,at work,üBUNG-4,start,0,4,4,GatheredThroughTheStates,0.24,0.47
+2,100000,as built,text,Added,Descending,at work,üBUNG-4,start,0,4,4,GatheredFromTheTable,49.53,50.52
+2,100000,as built,text,Name,Descending,at work,üBUNG-4,start,0,4,4,Chosen,0.30,2.30
+2,100000,as built,text,Name,Descending,at work,üBUNG-4,start,0,4,4,GatheredThroughTheStates,0.26,0.30
+2,100000,as built,text,Name,Descending,at work,üBUNG-4,start,0,4,4,GatheredFromTheTable,48.63,52.69
+2,100000,as built,text,Added,Descending,failed or waiting for the user,üBUNG-4,start,0,21,21,Chosen,17.10,22.69
+2,100000,as built,text,Added,Descending,failed or waiting for the user,üBUNG-4,start,0,21,21,GatheredThroughTheStates,15.40,16.28
+2,100000,as built,text,Added,Descending,failed or waiting for the user,üBUNG-4,start,0,21,21,GatheredFromTheTable,48.08,55.67
+2,100000,as built,text,Name,Descending,failed or waiting for the user,üBUNG-4,start,0,21,21,Chosen,14.63,19.62
+2,100000,as built,text,Name,Descending,failed or waiting for the user,üBUNG-4,start,0,21,21,GatheredThroughTheStates,14.05,15.38
+2,100000,as built,text,Name,Descending,failed or waiting for the user,üBUNG-4,start,0,21,21,GatheredFromTheTable,47.90,49.67
+2,100000,as built,text,Added,Descending,paused,üBUNG-4,start,0,16,16,Chosen,7.36,7.72
+2,100000,as built,text,Added,Descending,paused,üBUNG-4,start,0,16,16,GatheredThroughTheStates,7.20,8.01
+2,100000,as built,text,Added,Descending,paused,üBUNG-4,start,0,16,16,GatheredFromTheTable,43.08,45.13
+2,100000,as built,text,Name,Descending,paused,üBUNG-4,start,0,16,16,Chosen,7.42,7.66
+2,100000,as built,text,Name,Descending,paused,üBUNG-4,start,0,16,16,GatheredThroughTheStates,7.00,8.09
+2,100000,as built,text,Name,Descending,paused,üBUNG-4,start,0,16,16,GatheredFromTheTable,44.91,52.06
+2,100000,as built,text,Added,Descending,not completed,üBUNG-4,start,0,49,49,Chosen,34.27,35.62
+2,100000,as built,text,Added,Descending,not completed,üBUNG-4,start,0,49,49,GatheredThroughTheStates,33.86,44.56
+2,100000,as built,text,Added,Descending,not completed,üBUNG-4,start,0,49,49,GatheredFromTheTable,51.62,61.66
+2,100000,as built,text,Name,Descending,not completed,üBUNG-4,start,0,49,49,Chosen,30.24,31.21
+2,100000,as built,text,Name,Descending,not completed,üBUNG-4,start,0,49,49,GatheredThroughTheStates,29.90,33.31
+2,100000,as built,text,Name,Descending,not completed,üBUNG-4,start,0,49,49,GatheredFromTheTable,45.98,56.82
+2,100000,without the state in the indexes,window,Added,Descending,every state,,start,0,100000,500,Chosen,1.29,3.35
+2,100000,without the state in the indexes,window,Added,Descending,every state,,middle,49750,100000,500,Chosen,5.17,5.43
+2,100000,without the state in the indexes,window,Added,Descending,every state,,end,99500,100000,500,Chosen,1.36,3.18
+2,100000,without the state in the indexes,window,Added,Descending,completed,,start,0,95018,500,Chosen,1.70,2.62
+2,100000,without the state in the indexes,window,Added,Descending,completed,,middle,47259,95018,500,Chosen,31.40,33.18
+2,100000,without the state in the indexes,window,Added,Descending,completed,,end,94518,95018,500,Chosen,1.44,4.18
+2,100000,without the state in the indexes,window,Added,Descending,at work,,start,0,241,241,Chosen,1.24,4.49
+2,100000,without the state in the indexes,window,Added,Descending,at work,,middle,0,241,241,Chosen,1.31,1.33
+2,100000,without the state in the indexes,window,Added,Descending,at work,,end,0,241,241,Chosen,1.40,1.87
+2,100000,without the state in the indexes,window,Added,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,14.74,15.98
+2,100000,without the state in the indexes,window,Added,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,41.55,44.33
+2,100000,without the state in the indexes,window,Added,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,11.65,11.92
+2,100000,without the state in the indexes,window,Added,Descending,paused,,start,0,1008,500,Chosen,29.11,30.33
+2,100000,without the state in the indexes,window,Added,Descending,paused,,middle,254,1008,500,Chosen,44.39,45.30
+2,100000,without the state in the indexes,window,Added,Descending,paused,,end,508,1008,500,Chosen,22.95,23.48
+2,100000,without the state in the indexes,window,Added,Descending,not completed,,start,0,4982,500,Chosen,8.46,9.71
+2,100000,without the state in the indexes,window,Added,Descending,not completed,,middle,2241,4982,500,Chosen,38.10,38.32
+2,100000,without the state in the indexes,window,Added,Descending,not completed,,end,4482,4982,500,Chosen,7.22,7.59
+2,100000,without the state in the indexes,window,Name,Descending,every state,,start,0,100000,500,Chosen,8.88,10.59
+2,100000,without the state in the indexes,window,Name,Descending,every state,,middle,49750,100000,500,Chosen,10.49,10.98
+2,100000,without the state in the indexes,window,Name,Descending,every state,,end,99500,100000,500,Chosen,7.04,7.26
+2,100000,without the state in the indexes,window,Name,Descending,completed,,start,0,95018,500,Chosen,8.19,8.49
+2,100000,without the state in the indexes,window,Name,Descending,completed,,middle,47259,95018,500,Chosen,524.06,571.53
+2,100000,without the state in the indexes,window,Name,Descending,completed,,end,94518,95018,500,Chosen,11.40,12.41
+2,100000,without the state in the indexes,window,Name,Descending,at work,,start,0,241,241,Chosen,1.63,4.11
+2,100000,without the state in the indexes,window,Name,Descending,at work,,middle,0,241,241,Chosen,2.41,3.07
+2,100000,without the state in the indexes,window,Name,Descending,at work,,end,0,241,241,Chosen,1.34,1.40
+2,100000,without the state in the indexes,window,Name,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,247.90,332.93
+2,100000,without the state in the indexes,window,Name,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,546.70,549.77
+2,100000,without the state in the indexes,window,Name,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,296.57,315.14
+2,100000,without the state in the indexes,window,Name,Descending,paused,,start,0,1008,500,Chosen,714.32,851.04
+2,100000,without the state in the indexes,window,Name,Descending,paused,,middle,254,1008,500,Chosen,952.96,973.39
+2,100000,without the state in the indexes,window,Name,Descending,paused,,end,508,1008,500,Chosen,541.76,617.29
+2,100000,without the state in the indexes,window,Name,Descending,not completed,,start,0,4982,500,Chosen,105.75,106.14
+2,100000,without the state in the indexes,window,Name,Descending,not completed,,middle,2241,4982,500,Chosen,586.74,595.56
+2,100000,without the state in the indexes,window,Name,Descending,not completed,,end,4482,4982,500,Chosen,96.56,110.09
+2,100000,without the state in the indexes,window,Size,Descending,every state,,start,0,100000,500,Chosen,9.74,10.45
+2,100000,without the state in the indexes,window,Size,Descending,every state,,middle,49750,100000,500,Chosen,14.81,30.43
+2,100000,without the state in the indexes,window,Size,Descending,every state,,end,99500,100000,500,Chosen,9.33,10.11
+2,100000,without the state in the indexes,window,Size,Descending,completed,,start,0,95018,500,Chosen,11.99,14.45
+2,100000,without the state in the indexes,window,Size,Descending,completed,,middle,47259,95018,500,Chosen,731.32,818.50
+2,100000,without the state in the indexes,window,Size,Descending,completed,,end,94518,95018,500,Chosen,8.43,8.63
+2,100000,without the state in the indexes,window,Size,Descending,at work,,start,0,241,241,Chosen,1.64,4.30
+2,100000,without the state in the indexes,window,Size,Descending,at work,,middle,0,241,241,Chosen,1.44,1.53
+2,100000,without the state in the indexes,window,Size,Descending,at work,,end,0,241,241,Chosen,2.19,2.49
+2,100000,without the state in the indexes,window,Size,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,243.96,254.98
+2,100000,without the state in the indexes,window,Size,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,750.91,796.55
+2,100000,without the state in the indexes,window,Size,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,203.90,220.99
+2,100000,without the state in the indexes,window,Size,Descending,paused,,start,0,1008,500,Chosen,507.80,633.48
+2,100000,without the state in the indexes,window,Size,Descending,paused,,middle,254,1008,500,Chosen,664.61,769.92
+2,100000,without the state in the indexes,window,Size,Descending,paused,,end,508,1008,500,Chosen,477.05,524.22
+2,100000,without the state in the indexes,window,Size,Descending,not completed,,start,0,4982,500,Chosen,103.41,105.68
+2,100000,without the state in the indexes,window,Size,Descending,not completed,,middle,2241,4982,500,Chosen,675.19,780.85
+2,100000,without the state in the indexes,window,Size,Descending,not completed,,end,4482,4982,500,Chosen,106.51,119.52
+2,100000,without the state in the indexes,window,State,Descending,every state,,start,0,100000,500,Chosen,6.85,7.34
+2,100000,without the state in the indexes,window,State,Descending,every state,,middle,49750,100000,500,Chosen,6.32,6.83
+2,100000,without the state in the indexes,window,State,Descending,every state,,end,99500,100000,500,Chosen,2.06,4.95
+2,100000,without the state in the indexes,window,State,Descending,completed,,start,0,95018,500,Chosen,2.38,3.11
+2,100000,without the state in the indexes,window,State,Descending,completed,,middle,47259,95018,500,Chosen,20.71,45.16
+2,100000,without the state in the indexes,window,State,Descending,completed,,end,94518,95018,500,Chosen,2.91,11.15
+2,100000,without the state in the indexes,window,State,Descending,at work,,start,0,241,241,Chosen,2.36,6.72
+2,100000,without the state in the indexes,window,State,Descending,at work,,middle,0,241,241,Chosen,1.76,2.03
+2,100000,without the state in the indexes,window,State,Descending,at work,,end,0,241,241,Chosen,1.77,1.83
+2,100000,without the state in the indexes,window,State,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,2.70,7.63
+2,100000,without the state in the indexes,window,State,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,2.92,7.45
+2,100000,without the state in the indexes,window,State,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,2.76,7.71
+2,100000,without the state in the indexes,window,State,Descending,paused,,start,0,1008,500,Chosen,2.80,8.19
+2,100000,without the state in the indexes,window,State,Descending,paused,,middle,254,1008,500,Chosen,2.51,5.09
+2,100000,without the state in the indexes,window,State,Descending,paused,,end,508,1008,500,Chosen,2.24,4.49
+2,100000,without the state in the indexes,window,State,Descending,not completed,,start,0,4982,500,Chosen,7.72,7.80
+2,100000,without the state in the indexes,window,State,Descending,not completed,,middle,2241,4982,500,Chosen,2.84,8.36
+2,100000,without the state in the indexes,window,State,Descending,not completed,,end,4482,4982,500,Chosen,2.54,7.39
+2,100000,without the state in the indexes,window,Completed,Descending,every state,,start,0,100000,500,Chosen,1.61,4.19
+2,100000,without the state in the indexes,window,Completed,Descending,every state,,middle,49750,100000,500,Chosen,3.58,3.91
+2,100000,without the state in the indexes,window,Completed,Descending,every state,,end,99500,100000,500,Chosen,5.83,14.27
+2,100000,without the state in the indexes,window,Completed,Descending,completed,,start,0,95018,500,Chosen,3.04,6.55
+2,100000,without the state in the indexes,window,Completed,Descending,completed,,middle,47259,95018,500,Chosen,52.82,53.18
+2,100000,without the state in the indexes,window,Completed,Descending,completed,,end,94518,95018,500,Chosen,37.55,41.18
+2,100000,without the state in the indexes,window,Completed,Descending,at work,,start,0,241,241,Chosen,2.06,4.97
+2,100000,without the state in the indexes,window,Completed,Descending,at work,,middle,0,241,241,Chosen,1.94,2.12
+2,100000,without the state in the indexes,window,Completed,Descending,at work,,end,0,241,241,Chosen,1.93,2.01
+2,100000,without the state in the indexes,window,Completed,Descending,failed or waiting for the user,,start,0,2534,500,Chosen,78.72,78.93
+2,100000,without the state in the indexes,window,Completed,Descending,failed or waiting for the user,,middle,1017,2534,500,Chosen,90.22,99.43
+2,100000,without the state in the indexes,window,Completed,Descending,failed or waiting for the user,,end,2034,2534,500,Chosen,8.29,8.79
+2,100000,without the state in the indexes,window,Completed,Descending,paused,,start,0,1008,500,Chosen,92.92,109.57
+2,100000,without the state in the indexes,window,Completed,Descending,paused,,middle,254,1008,500,Chosen,101.98,107.37
+2,100000,without the state in the indexes,window,Completed,Descending,paused,,end,508,1008,500,Chosen,17.86,23.16
+2,100000,without the state in the indexes,window,Completed,Descending,not completed,,start,0,4982,500,Chosen,95.44,114.63
+2,100000,without the state in the indexes,window,Completed,Descending,not completed,,middle,2241,4982,500,Chosen,96.28,110.50
+2,100000,without the state in the indexes,window,Completed,Descending,not completed,,end,4482,4982,500,Chosen,2.18,6.75

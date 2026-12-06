@@ -3661,6 +3661,7 @@ name = "storage"
 version = "0.1.0"
 dependencies = [
  "ipc-protocol",
+ "proptest",
  "rusqlite",
  "serde",
  "serde_json",

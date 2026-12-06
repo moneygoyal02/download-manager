@@ -33,7 +33,47 @@ pub const TEXT_LIMITS: &[(&str, usize)] = &[
     ("expected_digest", 1024),
     ("actual_digest", 1024),
     ("part_fingerprint", 1024),
+    // Not from outside: written by this file, from `filename` (see `folded_name`).
+    ("name_folded", NAME_FOLDED_LIMIT),
 ];
+
+/// The longest `name_folded`, in bytes: twice the longest name. Of today's characters three are
+/// longer in lowercase than they were, each by half, so a name of 255 bytes has a form of 382
+/// bytes at the most.
+const NAME_FOLDED_LIMIT: usize = 510;
+
+/// A text in the form in which lists compare names, so that a letter is the same letter in
+/// either case (docs/database.md, section 6): every character in its lowercase form, taken by
+/// itself.
+///
+/// By itself, because a text is looked for inside a name: the form of a part of a text has to be
+/// a part of the form of the text, whatever stands around it. One letter has a lowercase form
+/// that depends on what follows it, the Greek sigma, written `σ` inside a word and `ς` at its
+/// end; a name in capitals would not be found by the word as it is typed. Both are `σ` here.
+pub(crate) fn folded(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|character| if character == 'ς' { 'σ' } else { character })
+        .collect()
+}
+
+/// The name as it is written a second time, for the lists to sort and search by: [`folded`]. It
+/// is written beside the name by whatever writes the name, and by nothing else.
+///
+/// A form longer than its column takes is cut, at the end of a character. No name of today can
+/// have one; if characters to come give a name one, the download is recorded all the same, and
+/// found by the part of its name that fits.
+pub(crate) fn folded_name(name: &str) -> String {
+    let mut form = folded(name);
+    if form.len() > NAME_FOLDED_LIMIT {
+        let mut end = NAME_FOLDED_LIMIT;
+        while !form.is_char_boundary(end) {
+            end -= 1;
+        }
+        form.truncate(end);
+    }
+    form
+}
 
 /// The limit of `column`, if it is one that takes text from outside.
 pub fn text_limit(column: &str) -> Option<usize> {
@@ -264,10 +304,13 @@ impl DownloadPatch {
         self.set("status", text(status.as_str()))
     }
 
-    /// The name the file has, and the name it had before a number was added to it.
+    /// The name the file has, and the name it had before a number was added to it. The name
+    /// is written a second time in the form lists sort and search it by.
     #[must_use]
     pub fn file_name(self, name: &str, base_name: &str) -> Self {
-        self.set("filename", text(name)).set("base_name", text(base_name))
+        self.set("filename", text(name))
+            .set("name_folded", text(&folded_name(name)))
+            .set("base_name", text(base_name))
     }
 
     /// # Errors
@@ -502,12 +545,14 @@ pub(crate) fn add(connection: &mut Connection, new: &NewDownload, now: i64) -> R
         let transaction = connection.transaction()?;
         transaction.execute(
             "INSERT INTO downloads
-               (url, filename, destination, status, created_at, updated_at, url_hash, referrer,
-                conflict_policy, expected_digest, digest_origin, max_connections, origin, size_cap)
-             VALUES (?1, ?2, ?3, 'queued', ?4, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+               (url, filename, name_folded, destination, status, created_at, updated_at, url_hash,
+                referrer, conflict_policy, expected_digest, digest_origin, max_connections, origin,
+                size_cap)
+             VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 new.url,
                 wanted_name,
+                folded_name(wanted_name),
                 new.destination,
                 now,
                 url_hash(&new.url),
@@ -630,12 +675,54 @@ pub(crate) fn checkpoint(
     Ok(applied)
 }
 
-const COLUMNS: &str = "id, url, filename, base_name, destination, total_size, downloaded_size, status, \
+/// The columns of a download as [`DownloadRow`] holds them, in the order in which every statement
+/// that reads a row names them. `name_folded` is not among them: it says nothing that `filename`
+/// does not.
+pub(crate) const COLUMNS: &str = "id, url, filename, base_name, destination, total_size, downloaded_size, status, \
      created_at, updated_at, etag, last_modified, content_type, error_code, error_detail, \
      attention_kind, final_url, referrer, part_path, completed_at, range_support, identity, \
      generation, max_connections, conflict_policy, expected_digest, digest_origin, actual_digest, \
      integrity, retry_count, next_retry_at, clean_stop, part_fingerprint, origin, size_cap, \
      volume_syncs, private_allowed";
+
+/// The place of a column in a row that was read with [`COLUMNS`]. It is worked out when the
+/// crate is built: a row is read by places, which costs nothing, where reading it by names
+/// compared each name with the names of the columns, for every row of a list. A name that is
+/// not among the columns does not build.
+const fn place(name: &str) -> usize {
+    let (columns, name) = (COLUMNS.as_bytes(), name.as_bytes());
+    let mut place = 0;
+    let mut start = 0;
+    let mut at = 0;
+    while at <= columns.len() {
+        // A name ends at a comma, or where the list ends.
+        if at == columns.len() || columns[at] == b',' {
+            if is_the_name(columns, start, at, name) {
+                return place;
+            }
+            place += 1;
+            // Behind the comma there is one space.
+            start = at + 2;
+        }
+        at += 1;
+    }
+    panic!("this is not one of the columns a download is read with")
+}
+
+/// Whether `columns[start..end]` is `name`.
+const fn is_the_name(columns: &[u8], start: usize, end: usize, name: &[u8]) -> bool {
+    if end - start != name.len() {
+        return false;
+    }
+    let mut index = 0;
+    while index < name.len() {
+        if columns[start + index] != name[index] {
+            return false;
+        }
+        index += 1;
+    }
+    true
+}
 
 /// A word of a vocabulary, read back from its column.
 fn word<T: Copy>(
@@ -665,43 +752,43 @@ fn optional_unsigned(column: &'static str, value: Option<i64>) -> Result<Option<
 }
 
 fn read_row(row: &Row<'_>) -> Result<DownloadRow, StorageError> {
-    let status: String = row.get("status")?;
-    let error_code: Option<String> = row.get("error_code")?;
-    let attention_kind: Option<String> = row.get("attention_kind")?;
-    let range_support: String = row.get("range_support")?;
-    let identity: String = row.get("identity")?;
-    let conflict_policy: String = row.get("conflict_policy")?;
-    let integrity: String = row.get("integrity")?;
-    let origin: String = row.get("origin")?;
-    let digest_origin: Option<String> = row.get("digest_origin")?;
-    let max_connections: Option<i64> = row.get("max_connections")?;
-    let retry_count: i64 = row.get("retry_count")?;
+    let status: String = row.get(const { place("status") })?;
+    let error_code: Option<String> = row.get(const { place("error_code") })?;
+    let attention_kind: Option<String> = row.get(const { place("attention_kind") })?;
+    let range_support: String = row.get(const { place("range_support") })?;
+    let identity: String = row.get(const { place("identity") })?;
+    let conflict_policy: String = row.get(const { place("conflict_policy") })?;
+    let integrity: String = row.get(const { place("integrity") })?;
+    let origin: String = row.get(const { place("origin") })?;
+    let digest_origin: Option<String> = row.get(const { place("digest_origin") })?;
+    let max_connections: Option<i64> = row.get(const { place("max_connections") })?;
+    let retry_count: i64 = row.get(const { place("retry_count") })?;
 
     Ok(DownloadRow {
-        id: row.get("id")?,
-        url: row.get("url")?,
-        file_name: row.get("filename")?,
-        base_name: row.get("base_name")?,
-        destination: row.get("destination")?,
-        total_size: optional_unsigned("total_size", row.get("total_size")?)?,
-        downloaded_size: unsigned("downloaded_size", row.get("downloaded_size")?)?,
+        id: row.get(const { place("id") })?,
+        url: row.get(const { place("url") })?,
+        file_name: row.get(const { place("filename") })?,
+        base_name: row.get(const { place("base_name") })?,
+        destination: row.get(const { place("destination") })?,
+        total_size: optional_unsigned("total_size", row.get(const { place("total_size") })?)?,
+        downloaded_size: unsigned("downloaded_size", row.get(const { place("downloaded_size") })?)?,
         status: word("status", &status, DownloadState::ALL, DownloadState::as_str)?,
-        created_at: row.get("created_at")?,
-        updated_at: row.get("updated_at")?,
-        etag: row.get("etag")?,
-        last_modified: row.get("last_modified")?,
-        content_type: row.get("content_type")?,
+        created_at: row.get(const { place("created_at") })?,
+        updated_at: row.get(const { place("updated_at") })?,
+        etag: row.get(const { place("etag") })?,
+        last_modified: row.get(const { place("last_modified") })?,
+        content_type: row.get(const { place("content_type") })?,
         error_code: error_code
             .map(|code| word("error_code", &code, ErrorCode::ALL, ErrorCode::as_str))
             .transpose()?,
-        error_detail: row.get("error_detail")?,
+        error_detail: row.get(const { place("error_detail") })?,
         attention_kind: attention_kind
             .map(|kind| word("attention_kind", &kind, AttentionKind::ALL, AttentionKind::as_str))
             .transpose()?,
-        final_url: row.get("final_url")?,
-        referrer: row.get("referrer")?,
-        part_path: row.get("part_path")?,
-        completed_at: row.get("completed_at")?,
+        final_url: row.get(const { place("final_url") })?,
+        referrer: row.get(const { place("referrer") })?,
+        part_path: row.get(const { place("part_path") })?,
+        completed_at: row.get(const { place("completed_at") })?,
         range_support: word(
             "range_support",
             &range_support,
@@ -714,7 +801,7 @@ fn read_row(row: &Row<'_>) -> Result<DownloadRow, StorageError> {
             IdentityStrength::ALL,
             IdentityStrength::as_str,
         )?,
-        generation: unsigned("generation", row.get("generation")?)?,
+        generation: unsigned("generation", row.get(const { place("generation") })?)?,
         max_connections: max_connections
             .map(|count| {
                 u32::try_from(count).map_err(|_| StorageError::Unreadable {
@@ -729,11 +816,11 @@ fn read_row(row: &Row<'_>) -> Result<DownloadRow, StorageError> {
             ConflictPolicy::ALL,
             ConflictPolicy::as_str,
         )?,
-        expected_digest: row.get("expected_digest")?,
+        expected_digest: row.get(const { place("expected_digest") })?,
         digest_origin: digest_origin
             .map(|origin| word("digest_origin", &origin, DigestOrigin::ALL, DigestOrigin::as_str))
             .transpose()?,
-        actual_digest: row.get("actual_digest")?,
+        actual_digest: row.get(const { place("actual_digest") })?,
         integrity: word(
             "integrity",
             &integrity,
@@ -744,39 +831,38 @@ fn read_row(row: &Row<'_>) -> Result<DownloadRow, StorageError> {
             column: "retry_count",
             value: retry_count.to_string(),
         })?,
-        next_retry_at: row.get("next_retry_at")?,
-        clean_stop: row.get::<_, i64>("clean_stop")? != 0,
-        part_fingerprint: row.get("part_fingerprint")?,
+        next_retry_at: row.get(const { place("next_retry_at") })?,
+        clean_stop: row.get::<_, i64>(const { place("clean_stop") })? != 0,
+        part_fingerprint: row.get(const { place("part_fingerprint") })?,
         requested_by: word(
             "origin",
             &origin,
             &[RequestedBy::Typed, RequestedBy::Captured],
             RequestedBy::as_str,
         )?,
-        size_cap: optional_unsigned("size_cap", row.get("size_cap")?)?,
-        volume_syncs: row.get::<_, i64>("volume_syncs")? != 0,
-        private_allowed: row.get::<_, i64>("private_allowed")? != 0,
+        size_cap: optional_unsigned("size_cap", row.get(const { place("size_cap") })?)?,
+        volume_syncs: row.get::<_, i64>(const { place("volume_syncs") })? != 0,
+        private_allowed: row.get::<_, i64>(const { place("private_allowed") })? != 0,
     })
 }
 
 /// A row as rusqlite wants it read: the error of this crate travels inside rusqlite's.
-fn mapped(row: &Row<'_>) -> rusqlite::Result<Result<DownloadRow, StorageError>> {
+pub(crate) fn mapped(row: &Row<'_>) -> rusqlite::Result<Result<DownloadRow, StorageError>> {
     Ok(read_row(row))
+}
+
+/// The row of one download. `None` if there is no such download.
+pub(crate) fn row(connection: &Connection, id: i64) -> Result<Option<DownloadRow>, StorageError> {
+    let mut statement =
+        connection.prepare_cached(&format!("SELECT {COLUMNS} FROM downloads WHERE id = ?1"))?;
+    statement.query_row(params![id], mapped).optional()?.transpose()
 }
 
 /// The record of one download, with the parts of its file. `None` if there is no such download.
 pub(crate) fn load(connection: &Connection, id: i64) -> Result<Option<DownloadRecord>, StorageError> {
-    let row = connection
-        .query_row(
-            &format!("SELECT {COLUMNS} FROM downloads WHERE id = ?1"),
-            params![id],
-            mapped,
-        )
-        .optional()?;
-    let Some(row) = row else {
+    let Some(row) = row(connection, id)? else {
         return Ok(None);
     };
-    let row = row?;
 
     let mut statement = connection.prepare_cached(
         "SELECT start_byte, end_byte, completed_bytes FROM segments

@@ -1,12 +1,18 @@
 //! Forward-only schema migrations. The version lives in SQLite's `user_version`.
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, params};
 
 use crate::StorageError;
+use crate::downloads::folded_name;
+
+/// A part of a migration that is code: what SQL cannot say.
+type Step = fn(&Transaction<'_>) -> Result<(), StorageError>;
 
 struct Migration {
     version: u32,
     sql: &'static str,
+    /// It runs after `sql`, in its transaction.
+    then: Option<Step>,
 }
 
 /// Each phase adds the tables it needs as a new entry. Entries are never edited after release.
@@ -14,25 +20,61 @@ const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 1,
         sql: include_str!("../migrations/0001_settings.sql"),
+        then: None,
     },
     // Phase 4C: the record of a download and the parts of its file.
     Migration {
         version: 2,
         sql: include_str!("../migrations/0002_downloads.sql"),
+        then: None,
     },
     // Phase 4D: one more decision a download can wait for (docs/roadmap.md, D48). The two tables
     // are made anew to take the word; no column and no row changes.
     Migration {
         version: 3,
         sql: include_str!("../migrations/0003_attention_proxy_setting.sql"),
+        then: None,
     },
     // Phase 5A: the history of a download, the tables of sealed secrets, the words a download can
-    // wait under as a table, two of them new, and two columns (docs/roadmap.md, D50 and D56).
+    // wait under as a table, two of them new, three columns, and the indexes of the lists
+    // (docs/roadmap.md, D50 and D56).
     Migration {
         version: 4,
         sql: include_str!("../migrations/0004_history_and_secrets.sql"),
+        then: Some(fold_the_names),
     },
 ];
+
+/// The fourth migration writes every name a second time, in the form the lists compare
+/// (docs/database.md, section 6). Its SQL does that for the letters A to Z, the ones SQLite
+/// knows. This goes over the names with the function every later write uses, which knows the
+/// letters of every alphabet, and corrects the ones that differ.
+fn fold_the_names(transaction: &Transaction<'_>) -> Result<(), StorageError> {
+    let differing = {
+        let mut names = transaction.prepare("SELECT id, filename, name_folded FROM downloads")?;
+        let rows = names.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut differing = Vec::new();
+        for row in rows {
+            let (id, name, recorded) = row?;
+            let folded = folded_name(&name);
+            if folded != recorded {
+                differing.push((id, folded));
+            }
+        }
+        differing
+    };
+    let mut correct = transaction.prepare("UPDATE downloads SET name_folded = ?1 WHERE id = ?2")?;
+    for (id, folded) in differing {
+        correct.execute(params![folded, id])?;
+    }
+    Ok(())
+}
 
 pub const LATEST_SCHEMA_VERSION: u32 = 4;
 
@@ -65,6 +107,9 @@ fn apply_up_to(connection: &mut Connection, last: u32) -> Result<(), StorageErro
     for migration in due {
         let transaction = connection.transaction()?;
         transaction.execute_batch(migration.sql)?;
+        if let Some(then) = migration.then {
+            then(&transaction)?;
+        }
         transaction.pragma_update(None, "user_version", migration.version)?;
         transaction.commit()?;
         tracing::info!(version = migration.version, "database schema migrated");
@@ -120,7 +165,8 @@ mod tests {
     }
 
     /// Three downloads, one of them the child of another, with every column that can be empty
-    /// filled in one row and left empty in another, and the parts of two of them.
+    /// filled in one row and left empty in another, and the parts of two of them. The name of
+    /// the third has capital letters that are not those of English.
     fn fill(connection: &Connection) {
         connection
             .execute_batch(
@@ -141,8 +187,8 @@ mod tests {
                      'rename', 'aa', 'bb', 'pending', 5, 300, 0, 'fp', 'captured', 5000, 0, 'b');
                  INSERT INTO downloads (id, url, filename, destination, status, created_at, updated_at, url_hash,
                                         parent_id, attention_kind)
-                   VALUES (12, 'http://files.example/c.bin', 'c.bin', 'C:\\Downloads', 'needs_attention', 300, 300,
-                           33, 9, 'private_target');
+                   VALUES (12, 'http://files.example/c.bin', 'Ärger ΟΔΟΣ.BIN', 'C:\\Downloads',
+                           'needs_attention', 300, 300, 33, 9, 'private_target');
                  INSERT INTO segments (id, download_id, start_byte, end_byte, completed_bytes, status, retry_count)
                    VALUES (1, 9, 0, 999, 1000, 'done', 0), (2, 9, 1000, 1999, 200, 'pending', 2),
                           (5, 12, 0, 49, 0, 'pending', 0);",
@@ -328,7 +374,7 @@ mod tests {
                 "from version {version}"
             );
             for (after, before) in downloads_after.iter().zip(&downloads_before) {
-                assert_eq!(after.len(), before.len() + 2, "two columns are new");
+                assert_eq!(after.len(), before.len() + 3, "three columns are new");
                 assert_eq!(after[..before.len()], before[..], "from version {version}");
             }
             assert_eq!(
@@ -336,18 +382,21 @@ mod tests {
                 segments_before,
                 "from version {version}"
             );
-            // The two new columns: nobody was let into the local network, and a digest that was
-            // on record was the user's, because nothing else could put one there.
+            // The three new columns: nobody was let into the local network; a digest that was
+            // on record was the user's, because nothing else could put one there; and every name
+            // is there a second time in the form the lists compare, the letters of every
+            // alphabet in lowercase.
             if version >= 2 {
                 assert_eq!(
                     rows(
                         &connection,
-                        "SELECT id, expected_digest, private_allowed, digest_origin FROM downloads ORDER BY id"
+                        "SELECT id, expected_digest, private_allowed, digest_origin, name_folded
+                         FROM downloads ORDER BY id"
                     ),
                     [
-                        ["7", "NULL", "0", "NULL"],
-                        ["9", "'aa'", "0", "'user'"],
-                        ["12", "NULL", "0", "NULL"]
+                        ["7", "NULL", "0", "NULL", "'a.bin'"],
+                        ["9", "'aa'", "0", "'user'", "'b.bin'"],
+                        ["12", "NULL", "0", "NULL", "'ärger οδοσ.bin'"]
                     ],
                     "from version {version}"
                 );
@@ -421,7 +470,7 @@ mod tests {
     }
 
     #[test]
-    fn the_fourth_migration_adds_two_columns_and_one_reference_and_changes_nothing_else_of_the_two_tables() {
+    fn the_fourth_migration_adds_three_columns_one_reference_and_the_indexes_of_the_lists() {
         let before = database_at(3);
         let after = database_at(4);
 
@@ -440,6 +489,12 @@ mod tests {
         );
         expected.push(
             ["'digest_origin'", "'TEXT'", "0", "NULL", "0"]
+                .map(str::to_owned)
+                .to_vec(),
+        );
+        // Its default is the text of no characters, written as SQL writes it.
+        expected.push(
+            ["'name_folded'", "'TEXT'", "1", "''''", "0"]
                 .map(str::to_owned)
                 .to_vec(),
         );
@@ -481,11 +536,48 @@ mod tests {
             [["'downloads'", "'download_id'", "'id'", "'NO ACTION'", "'CASCADE'"]]
         );
 
-        for table in ["downloads", "segments"] {
-            let indexes = format!(
-                "SELECT name, \"unique\", origin, partial FROM pragma_index_list('{table}') ORDER BY name"
+        // The indexes: those of `segments` are the ones they were. `downloads` has one for
+        // each key a list can be sorted by (docs/database.md, section 6), and the two it had
+        // for other uses.
+        let indexes = |connection: &Connection, table: &str| {
+            rows(
+                connection,
+                &format!(
+                    "SELECT name, \"unique\", origin, partial FROM pragma_index_list('{table}') ORDER BY name"
+                ),
+            )
+        };
+        assert_eq!(indexes(&after, "segments"), indexes(&before, "segments"));
+        assert_eq!(
+            indexes(&after, "downloads"),
+            [
+                ["'idx_downloads_completed'", "0", "'c'", "0"],
+                ["'idx_downloads_created'", "0", "'c'", "0"],
+                ["'idx_downloads_name'", "0", "'c'", "0"],
+                ["'idx_downloads_parent'", "0", "'c'", "1"],
+                ["'idx_downloads_size'", "0", "'c'", "0"],
+                ["'idx_downloads_status'", "0", "'c'", "0"],
+                ["'idx_downloads_urlhash'", "0", "'c'", "0"],
+            ]
+        );
+        // What each index of a list holds, in its order: the key, the number of the download,
+        // and the state. The index of the states holds the state, and the number as every index
+        // does.
+        for (index, columns) in [
+            ("idx_downloads_created", "created_at, id, status"),
+            ("idx_downloads_name", "name_folded, id, status"),
+            ("idx_downloads_size", "total_size, id, status"),
+            ("idx_downloads_completed", "completed_at, id, status"),
+            ("idx_downloads_status", "status"),
+        ] {
+            assert_eq!(
+                rows(
+                    &after,
+                    &format!("SELECT group_concat(name, ', ') FROM pragma_index_info('{index}')")
+                ),
+                [[format!("'{columns}'")]],
+                "{index}"
             );
-            assert_eq!(rows(&after, &indexes), rows(&before, &indexes), "{table}");
         }
         for table in TABLES_OF_THE_FOURTH {
             let strict = format!("SELECT strict FROM pragma_table_list({table})");

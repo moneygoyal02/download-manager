@@ -1,13 +1,15 @@
 -- Phase 5A: the history of a download, the sealed secrets, two more decisions a download can
--- wait for, and two columns (docs/database.md, section 3.4; docs/roadmap.md, D50 and D56).
+-- wait for, three columns, and the indexes of the lists (docs/database.md, sections 3.4 and 6;
+-- docs/roadmap.md, D50 and D56).
 --
 -- 1. The words `attention_kind` may hold move from a CHECK into a table that the column refers
 --    to. The database still cannot hold a word no build understands, as long as foreign keys are
 --    enforced, which they are on the one connection that writes; and the next word is a row and
 --    not two tables made anew. Two words are new: `cannot_continue` and `digest_mismatch`.
 -- 2. `downloads` and `segments` are made anew for that, as in migration 3, and `downloads` gains
---    two columns. Every row is copied with every value it had.
+--    three columns. Every row is copied with every value it had.
 -- 3. `events`, `download_secrets` and `engine_secrets` are created.
+-- 4. A list is read in the order of an index, so each key a list can be sorted by has one.
 --
 -- No table can hold the content of a file: every column that takes text from outside has a limit
 -- in bytes, every other text column takes one of a few words, and the only binary columns are the
@@ -92,14 +94,21 @@ CREATE TABLE downloads_next (
                                                                                 -- reach the local network
   digest_origin    TEXT    CHECK (digest_origin IS NULL OR digest_origin IN (
                      'user', 'server', 'checksum_text')),                        -- where `expected_digest` came from
+  name_folded      TEXT    NOT NULL DEFAULT ''
+                     CHECK (octet_length(name_folded) <= 510),                   -- `filename` with its letters in
+                                                                                -- lowercase: what a list is sorted
+                                                                                -- and searched by. Written by the
+                                                                                -- code that writes `filename`
   -- A reference digest is on record with its origin, and an origin with its digest.
   CHECK ((expected_digest IS NULL) = (digest_origin IS NULL))
 ) STRICT;
 
 
--- A digest that is on record so far was given by the user: nothing else could set one.
+-- A digest that is on record so far was given by the user: nothing else could set one. The
+-- second form of the name is made here for the letters A to Z, which are the ones SQLite knows;
+-- the code that runs this migration goes over the names afterwards for every other letter.
 INSERT INTO downloads_next
-  SELECT *, 0, CASE WHEN expected_digest IS NULL THEN NULL ELSE 'user' END FROM downloads;
+  SELECT *, 0, CASE WHEN expected_digest IS NULL THEN NULL ELSE 'user' END, lower(filename) FROM downloads;
 
 CREATE TABLE segments_next (
   id              INTEGER PRIMARY KEY,
@@ -125,10 +134,26 @@ DROP TABLE downloads;
 ALTER TABLE downloads_next RENAME TO downloads;
 ALTER TABLE segments_next RENAME TO segments;
 
-CREATE INDEX idx_downloads_status  ON downloads(status);
-CREATE INDEX idx_downloads_created ON downloads(created_at DESC);
 CREATE INDEX idx_downloads_urlhash ON downloads(url_hash);
 CREATE INDEX idx_downloads_parent  ON downloads(parent_id) WHERE parent_id IS NOT NULL;
+
+-- The indexes of the lists (docs/database.md, section 6): one for each key a list can be sorted
+-- by. A list is read in the order of its index, forwards or backwards, so nothing is sorted:
+-- the downloads in front of a window are passed in the index, and only the records of the
+-- window are read. Each index but the first holds the number of the download behind the key,
+-- which settles the order of downloads that are alike in the key, and the state behind that: a
+-- list of some states passes the downloads of the others in the index too, without reading
+-- their records. That costs four more entries to write whenever a state changes. Without it,
+-- such a list read the record of every download it passed, and with 100,000 downloads on record
+-- it took half a second where it now takes a fiftieth of one
+-- (docs/reports/data/phase-5a/lists-100k.md). The first index is in the order of the states
+-- already, and behind each state in the order of the numbers, as every index of a table of this
+-- kind is.
+CREATE INDEX idx_downloads_status    ON downloads(status);
+CREATE INDEX idx_downloads_created   ON downloads(created_at, id, status);
+CREATE INDEX idx_downloads_name      ON downloads(name_folded, id, status);
+CREATE INDEX idx_downloads_size      ON downloads(total_size, id, status);
+CREATE INDEX idx_downloads_completed ON downloads(completed_at, id, status);
 
 -- What happened to a download, for the user to read. A change of state is written here in the
 -- transaction that writes the state (docs/database.md, section 5). A row holds no secret and no

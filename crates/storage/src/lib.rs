@@ -10,13 +10,15 @@
 //! - every column that takes outside input carries a size limit in its table definition.
 //!
 //! One thread owns the only read-write connection and a second owns a read-only one, so writes are
-//! serialised without lock contention and reads continue while a write is in progress.
+//! serialised without lock contention and reads continue while a write is in progress. Lists are
+//! read on the second.
 
 mod connection;
 mod downloads;
 mod error;
 mod events;
 mod health;
+mod lists;
 mod migrations;
 mod settings;
 mod worker;
@@ -33,6 +35,7 @@ pub use downloads::{
 pub use error::StorageError;
 pub use events::{EVENT_DETAILS_LIMIT, EventKind, EventRetention, EventRow, StateChange};
 pub use health::Opened;
+pub use lists::{LIST_TEXT_LIMIT, LIST_WINDOW_LIMIT, ListOrder, ListQuery, ListSort, ListWindow};
 pub use migrations::LATEST_SCHEMA_VERSION;
 use worker::Worker;
 
@@ -152,6 +155,15 @@ impl Database {
         self.reader.call(|connection| downloads::list(connection)).await
     }
 
+    /// A window of the downloads on record: the rows that match `query`, in its order, and how
+    /// many match in all (docs/database.md, section 6). It is read on the connection that cannot
+    /// write, as one moment of the database: what is written meanwhile is in the next window.
+    pub async fn list_downloads(&self, query: ListQuery) -> Result<ListWindow, StorageError> {
+        self.reader
+            .call(move |connection| lists::list(connection, &query))
+            .await
+    }
+
     /// What the start of an engine does with the record of the run before it
     /// (docs/database.md, section 8): downloads that were at work become `queued`, marked as not
     /// stopped cleanly, and those whose file was being finished are named.
@@ -195,5 +207,7 @@ fn unix_milliseconds() -> i64 {
 mod download_tests;
 #[cfg(test)]
 mod event_tests;
+#[cfg(test)]
+mod list_tests;
 #[cfg(test)]
 mod tests;

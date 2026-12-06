@@ -35,4 +35,10 @@ pub enum StorageError {
 
     #[error("the damaged database could not be moved aside: {0}")]
     MoveAside(#[source] std::io::Error),
+
+    #[error("a window of a list holds at most {limit} rows; {length} were asked for")]
+    WindowTooLong { limit: u32, length: u32 },
+
+    #[error("a list is searched for a text of at most {limit} bytes; the text has {length}")]
+    SearchTextTooLong { limit: usize, length: usize },
 }

@@ -98,11 +98,14 @@ CREATE TABLE downloads (
   part_fingerprint TEXT                                 -- added: "<length>:<mtime_ns>" at a clean stop
 ) STRICT;
 
-CREATE INDEX idx_downloads_status   ON downloads(status);
-CREATE INDEX idx_downloads_created  ON downloads(created_at DESC);
-CREATE INDEX idx_downloads_category ON downloads(category_id, created_at DESC);
-CREATE INDEX idx_downloads_urlhash  ON downloads(url_hash);
-CREATE INDEX idx_downloads_parent   ON downloads(parent_id) WHERE parent_id IS NOT NULL;
+CREATE INDEX idx_downloads_status    ON downloads(status);                  -- these five are the indexes
+CREATE INDEX idx_downloads_created   ON downloads(created_at, id, status);  -- of the lists, as built in
+CREATE INDEX idx_downloads_name      ON downloads(name_folded, id, status); -- Phase 5A: sections 3.4 and 6
+CREATE INDEX idx_downloads_size      ON downloads(total_size, id, status);
+CREATE INDEX idx_downloads_completed ON downloads(completed_at, id, status);
+CREATE INDEX idx_downloads_category  ON downloads(category_id, created_at DESC);
+CREATE INDEX idx_downloads_urlhash   ON downloads(url_hash);
+CREATE INDEX idx_downloads_parent    ON downloads(parent_id) WHERE parent_id IS NOT NULL;
 
 CREATE TABLE segments (
   id              INTEGER PRIMARY KEY,
@@ -262,6 +265,7 @@ Every column that receives outside input has a length limit in bytes, enforced b
 |---|---|
 | URLs (`url`, `final_url`, `referrer`, `source_url`, `source_page`) | 16 KiB |
 | File name | 255 bytes |
+| `name_folded`, the file name a second time, in the form the lists compare (section 3.4) | 510 bytes |
 | Folder and file paths | 32 KiB |
 | Header-derived values (`etag`, `last_modified`, `content_type`), codes and digests | 1 KiB |
 | Titles, names and other display text | 1 KiB |
@@ -316,7 +320,7 @@ As built in Phase 4D, step 8 (`roadmap.md`, D48), as the third migration, `crate
 
 ### 3.4 What Phase 5A changes
 
-Decided on 2026-12-04 with the plan of Phase 5A (`phase-5a-plan.md`; `roadmap.md`, D50 to D56) and built in step 2 of that phase as the fourth migration, `crates/storage/migrations/0004_history_and_secrets.sql`. Until the phase is delivered the migration may still gain an index; a database that a build between two steps made is disposable, like all data of development builds (`roadmap.md`, section 2.2).
+Decided on 2026-12-04 with the plan of Phase 5A (`phase-5a-plan.md`; `roadmap.md`, D50 to D56) and built in step 2 of that phase as the fourth migration, `crates/storage/migrations/0004_history_and_secrets.sql`. Step 3 added a column and the indexes of the lists to it (section 6). Until the phase is delivered the migration may still change; a database that a build between two steps made is disposable, like all data of development builds (`roadmap.md`, section 2.2).
 
 ```sql
 -- The words `attention_kind` may hold, as rows.
@@ -326,11 +330,19 @@ CREATE TABLE attention_kinds (
 -- url_expired, credentials, file_exists, disk_full, source_changed, private_target, proxy_setting,
 -- and new: cannot_continue, digest_mismatch
 
--- In `downloads`: the list of words gives way to a reference, and two columns are new.
+-- In `downloads`: the list of words gives way to a reference, and three columns are new.
 attention_kind   TEXT    REFERENCES attention_kinds(word),
 private_allowed  INTEGER NOT NULL DEFAULT 0 CHECK (private_allowed IN (0, 1)),
 digest_origin    TEXT    CHECK (digest_origin IS NULL OR digest_origin IN ('user', 'server', 'checksum_text')),
+name_folded      TEXT    NOT NULL DEFAULT '' CHECK (octet_length(name_folded) <= 510),
 CHECK ((expected_digest IS NULL) = (digest_origin IS NULL))
+
+-- The indexes of the lists: one for each key a list can be sorted by (section 6).
+CREATE INDEX idx_downloads_status    ON downloads(status);
+CREATE INDEX idx_downloads_created   ON downloads(created_at, id, status);
+CREATE INDEX idx_downloads_name      ON downloads(name_folded, id, status);
+CREATE INDEX idx_downloads_size      ON downloads(total_size, id, status);
+CREATE INDEX idx_downloads_completed ON downloads(completed_at, id, status);
 
 CREATE TABLE events (
   id          INTEGER PRIMARY KEY,
@@ -359,6 +371,8 @@ CREATE TABLE engine_secrets (
 - **Tables.** `events` and `download_secrets` as section 3 has them, and two that it does not have: `engine_secrets`, of the form of `download_secrets` with a name in place of a download, for secrets that belong to no download (the first is the proxy's user and password); and `attention_kinds`. The other tables of section 3 still arrive with the phases that write them. The two tables of secrets are created by this migration and written from step 7 of the phase.
 - **Words in a table.** `downloads` and `segments` are made anew once more, as in section 3.3, and every row is copied with every value it had. From now on `attention_kind` refers to `attention_kinds` instead of listing its words in a `CHECK`, and two words are new there, `cannot_continue` and `digest_mismatch`. The protocol learns those two with the steps that give them a meaning; until then the table holds two words that no code writes. A reference holds on a connection that enforces references, which the one connection that writes does; a test holds it to that. On such a connection the database still cannot hold a word no build understands, and a word that a download waits under cannot be taken out of the table.
 - **Columns.** `private_allowed`: the user let this one download reach the local network although it was captured from a page (`private_target`). It is stored with the download, so that it holds after a restart and for no other download. `digest_origin`: where the reference digest came from, the user, a server, or a checksum text the user supplied. A digest and its origin are on record together or not at all, which the table checks; a digest that was on record before this migration was the user's, and is marked so.
+- **The name, a second time.** `name_folded` holds `filename` in the form in which the lists compare names: every character in its lowercase form, taken by itself, and the Greek sigma that ends a word (`ς`) as the one inside a word (`σ`). A list is sorted by it, so that a letter is the same letter in either case, and a text is looked for in it, so that a name in capitals is found by the word as it is typed. Plain lowercase would not do for a search: the lowercase of `ΟΔΟΣ` is `οδος`, and of `ΟΔΟΣ.txt` it is `οδοσ.txt`, because what follows the sigma decides its form. `storage` writes the column with every write of the name and nothing else writes it; a property test compares the two after every kind of write. SQLite's own `lower()` knows the letters A to Z only, so the migration fills the column for those in SQL and then goes over every name in code. The column takes 510 bytes, twice the longest name: of today's characters three are longer in lowercase, each by half, so the form of a name of 255 bytes has 382 bytes at the most, and a form that would be longer is cut at the end of a character and not refused.
+- **The indexes of the lists.** `idx_downloads_created` was an index of `created_at` alone, in descending order; it and three new ones now each hold the key, the number of the download and the state. What they are for, what the state in them costs and what it saves is in section 6.
 - **A state and its event.** A change of state writes the new state and a row of `events` in one transaction (section 5). `storage` does that for every patch that names a state, so no caller can write a state without it, and the start of an engine, which puts interrupted downloads back to `queued`, writes their events in its transaction. A download is put on record together with the event that says it was added. A patch that changes no row, because the download is gone or in another generation, writes no event.
 - **What an event holds.** Its kind, the moment, and for a change of state three words at the most: the state, the error code and the kind of decision that is waited for, where the same write named them. The text of a failure stays in `downloads.error_detail` and is not copied into the history, so no address and no query can reach it that way. The details of the other kinds are defined with the steps that write them: taken up, started over, answered, a new address, verified. The list of kinds is a `CHECK`; a further kind would mean making `events` anew, which nothing refers to.
 - **Secrets.** A row of `download_secrets` or `engine_secrets` is a nonce and at most 64 KiB of sealed bytes. They are sealed and opened in `storage` with AES-256-GCM under a key that is handed in when the database is opened; the table and the row are part of what is authenticated. The key is never in the database (`security.md`, section 8). Built in step 7.
@@ -406,6 +420,60 @@ As built in Phase 4C (`phase-4c-plan.md` §4.1; `roadmap.md`, D36):
 - The UI asks for a window of rows with a sort key, filter and search term (`downloads.list`); the engine answers from indexed queries. Active downloads are always pushed through events.
 - Search is a substring match on file name and URL. At the expected scale (up to roughly 100,000 rows) this needs no full-text index; that assumption is checked in Phase 10 with a generated history.
 
+As built in step 3 of Phase 5A (`crates/storage/src/lists.rs`, `Database::list_downloads`), and checked there with a generated history and not in Phase 10 (`phase-5a-plan.md`, section 4.4). Every number below is from `reports/data/phase-5a/lists-100k.md`: the development machine, in use while it was measured, with the database in the system's memory.
+
+### 6.1 What a list is
+
+| Asked for | |
+|---|---|
+| The window | How many of the downloads that match lie in front of it, and how many rows it holds: 500 at the most. A window of no rows gives the count alone |
+| States | Any state, or a group of states |
+| A text | At most 1 KiB, in the name of the file or in the address. In the name a letter matches in either case, in every alphabet: the text is looked for in `name_folded` (section 3.4). In the address the letters A to Z match in either case and every other character matches itself. `%`, `_` and `\` are characters like any other |
+| A sort key | When the download was added, its name, its size, its state, or when it was completed |
+| A direction | Ascending or descending |
+
+The answer is the rows of the window, each the whole record of its download without the parts of its file, and how many downloads match in all.
+
+- **A list has one order.** Downloads that are alike in the sort key follow each other by their numbers, so that a download is in one window and no other. A descending list is the ascending one read from its end, the downloads that are alike too.
+- **What is not known comes first** in ascending order: a size that is not known before every size, a download that is not complete before every moment of completion. A file that has no name yet has the name of no characters. States are in the order of their words.
+- **One moment.** The count and the rows are read in one transaction, on the connection that cannot write. They belong to the same moment of the database, and a write that is open meanwhile is neither waited for nor seen.
+
+### 6.2 How it is answered
+
+Two ways lead to a window. Tests ask for the same window by each and compare.
+
+- **Walking.** Each sort key has an index that holds the downloads in its order (section 3.4). The list is read in that index, forwards or backwards, from the end of the list that is nearer to the window, so nothing is ever sorted. The downloads in front of the window are passed in the index; only the records of the window itself are read. Each index holds the state as well, so a list of some states passes the downloads of the other states in the index too, without reading their records.
+- **Gathering.** The numbers of all downloads that match are found first and put in order, and the rows of the window are read after that. This is the way of every list that is searched for a text, because a text can only be looked for in the records: the records of the states that are asked for, found through the index of the states, or the whole table from end to end where every state is asked for or the complete downloads are among them, which are nearly all of a long history. It is also the way of a group of states that holds few downloads of a long history, one in a hundred or fewer: those are found through the index of the states sooner than by walking past everything else on record.
+
+The count comes from an index and reads no record, except where a text is looked for: then it is the number of downloads that were found. A group that holds the complete downloads is counted by what it leaves out, since every download is in one state.
+
+### 6.3 What it costs
+
+A window of 500 rows, in milliseconds, the middle one of five readings:
+
+| | 10,000 downloads on record | 100,000 downloads on record |
+|---|---:|---:|
+| Any list without a text, at most | 3.1 | 28.6 |
+| Every state, by the moment of adding: the first window | 0.9 to 1.4 | 1.5 to 1.8 |
+| The same, in the middle of the list | 0.9 to 1.7 | 7.9 to 9.7 |
+| The complete downloads, by any key: the first window | 0.9 to 1.6 | 1.7 to 10.6 |
+| The downloads at work, by any key, any window | 0.1 to 0.5 | 1.2 to 2.4 |
+| The count alone, of a group of states | under 0.3 | 0.1 to 0.6 |
+| A text, in every state or in the complete downloads | 4 to 17 | 68 to 188 |
+| A text, in another group of states | under 3.5 | 0.2 to 52 |
+
+- **The first window of a list costs the same in a long history as in a short one.** A test holds that in place without a clock: it counts the steps SQLite takes for the first window in a history of 2,000 and in one of 20,000, and they are the same number.
+- **A window costs more the farther it lies from both ends of its list:** about 0.15 ms for each thousand downloads between it and the nearer end, which is 6 to 8 ms in the middle of 100,000. The plan said the cost of a window would not grow with what lies in front of it (`phase-5a-plan.md`, section 4.4). It grows by that much. A window is asked for by a count of rows, and the only way SQLite has to a row by its count is to pass the rows before it.
+- **A list of some states passes the others**, at 0.2 to 0.3 ms for each thousand, and at worst all of them once: 18 to 29 ms with 100,000 on record. That is the slowest list there is without a text.
+- **A text is looked for without an index.** With 100,000 downloads on record a search of every state took between 68 and 188 ms, on a machine that was doing other things; the longest single reading was 258 ms. With 10,000 it took 4 to 17 ms. It is the one list whose cost grows with the history wherever the window lies. That is slower than every other list and was judged to hold for what a search is, something a user asks for and waits a moment for; the interface of Phase 5B should not start one with every letter that is typed.
+
+### 6.4 What the numbers decided
+
+- **The state is in the index of every sort key.** Without it, a list of some states has to read the record of every download it passes to learn its state, and by name or by size those records lie all over the table: such lists took up to 953 ms with 100,000 downloads on record, where they take up to 29 ms now. The price is paid when a download changes its state: its entry in each of the four indexes is written again. A download writes 271,205 bytes to the write-ahead log from its adding to its completion, with four changes of state; without the state in the indexes it wrote 220,488. That is 50,717 bytes more, 23 in a hundred, and the database is 72 bytes larger for each download. A list that stalls for half a second was judged the worse of the two. What a thousand small downloads write in all is measured with S5 of this phase (`phase-5a-plan.md`, section 9), and whether the indexes should hold a word that changes less often than the state is an open item for Phase 10 (`roadmap.md`, section 2.1).
+- **No index for the text.** The search stays what the design said.
+- **`name_folded`.** A list by name is read in an index, and an index is in the order of what it holds; and a name has to be found whatever the case of its letters. Both need the name in one form, on record.
+- **Two smaller things** came from readings of the same day that were made before they were changed and are not in the file. A row is read by the places of its columns and not by their names: looking each name up among the names of 37 columns took most of the time of a window, about 6 ms for 500 rows where it is 1.5 now. And a group with the complete downloads is counted by what it leaves out: 0.4 ms where counting it entry by entry took about 5.
+
 ## 7. Migrations
 
 - Numbered, forward-only SQL files embedded in the binary; the version is tracked in `PRAGMA user_version`; each migration runs in a transaction.
@@ -414,6 +482,7 @@ As built in Phase 4C (`phase-4c-plan.md` §4.1; `roadmap.md`, D36):
 - A column that lists the words it takes needs a migration for every word the protocol adds. A test writes each kind of decision a download can wait for through the storage layer and reads it back, so a word that was added to `ipc-protocol` without its migration fails there and not in a user's database.
 - Since the fourth migration the words of `attention_kind` are rows of `attention_kinds` (section 3.4). A further word is still a migration, of one row: the version has to move, so that a build that does not know the word refuses the database instead of reading a word it cannot name. It is no longer two tables made anew.
 - The fourth migration has a test for each earlier version: a database as a build of versions 1, 2 and 3 left it, with every table it had filled and every column in use, is migrated and compared row by row.
+- A migration can have a part that is code, for what SQL cannot say. It runs after the SQL, in the same transaction. The fourth has one: it writes `name_folded` for the letters SQLite's `lower()` does not know (section 3.4).
 
 ## 8. Recovery and maintenance
 
