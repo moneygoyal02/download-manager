@@ -141,7 +141,7 @@ pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
     let imports = read_imports(&path)?;
     // What no program of this project may be linked against is checked first, and also when a
     // baseline is being recorded: it cannot be reviewed away.
-    let refused = refused_libraries(&imports);
+    let refused = refused_libraries(name, std::env::consts::OS, &imports);
     if record && !refused.passed() {
         let mut report = Report::new();
         report.add(refused);
@@ -445,16 +445,46 @@ const REFUSED_LIBRARIES: &[&str] = &[
 /// Parts of library names that mark the same kind of library on Linux and macOS.
 const REFUSED_LIBRARY_PARTS: &[&str] = &["libcurl", "libsoup", "CFNetwork.framework"];
 
-fn refused_libraries(imports: &Imports) -> Check {
-    let mut check = Check::new("the system's own HTTP stacks are not linked");
-    for library in &imports.libraries {
-        if REFUSED_LIBRARIES.contains(&library.as_str())
+/// The one exception to the refusal (docs/roadmap.md, D58): the desktop program, on Linux, may be
+/// linked against this library, the HTTP library inside WebKitGTK. Tauri's WebView layer cannot be
+/// built on Linux without the binding to it, which names the types of a page's cookies and of the
+/// headers of its requests. It holds for this program, this system and this library: the engine
+/// programs stay refused everywhere, and this program may be linked against no other such
+/// library, and against this one on no other system. The baseline of the program records the
+/// library with its reason, as it records every networking library.
+const ALLOWED_HTTP_STACK: (&str, &str, &str) = ("desktop", "linux", "libsoup-3.0.so.0");
+
+/// `program` is the name the audit knows a program by, and `system` the name Rust has for the
+/// operating system the tool was built for.
+fn refused_libraries(program: &str, system: &str, imports: &Imports) -> Check {
+    let is_an_http_stack = |library: &String| {
+        REFUSED_LIBRARIES.contains(&library.as_str())
             || REFUSED_LIBRARY_PARTS.iter().any(|part| library.contains(part))
-        {
+    };
+    let is_the_allowed_one = |library: &String| (program, system, library.as_str()) == ALLOWED_HTTP_STACK;
+
+    let allowed: Vec<&String> = imports
+        .libraries
+        .iter()
+        .filter(|library| is_an_http_stack(library) && is_the_allowed_one(library))
+        .collect();
+    let mut check = Check::new(if allowed.is_empty() {
+        "the system's own HTTP stacks are not linked"
+    } else {
+        "the system's own HTTP stacks are not linked, but for the one this program may have here"
+    });
+    for library in &imports.libraries {
+        if is_an_http_stack(library) && !is_the_allowed_one(library) {
             check.problem(format!(
                 "{library} is linked: a connection made through it would pass by the address rules and the connection log"
             ));
         }
+    }
+    for library in allowed {
+        check.note(format!(
+            "{library} is linked: allowed for the desktop program on Linux and for nothing else \
+             (docs/roadmap.md, D58); the baseline says why it is there"
+        ));
     }
     check.note(format!("{} libraries looked at", imports.libraries.len()));
     check
@@ -903,16 +933,68 @@ mod tests {
                 libraries: set(&["kernel32.dll", library]),
                 ..Imports::default()
             };
-            let check = refused_libraries(&imports);
-            assert_eq!(check.problems().len(), 1, "{library}");
-            assert!(check.problems()[0].contains(library), "{:?}", check.problems());
+            // Whichever program it is, and on whichever system.
+            for program in ["engine", "engine-tests", "desktop"] {
+                for system in ["windows", "linux", "macos"] {
+                    let check = refused_libraries(program, system, &imports);
+                    assert_eq!(check.problems().len(), 1, "{library} in {program} on {system}");
+                    assert!(check.problems()[0].contains(library), "{:?}", check.problems());
+                }
+            }
         }
         // Sockets, and the library that holds the certificate stores, are a matter for the baseline.
         let imports = Imports {
             libraries: set(&["kernel32.dll", "ws2_32.dll", "crypt32.dll"]),
             ..Imports::default()
         };
-        assert!(refused_libraries(&imports).passed());
+        assert!(refused_libraries("engine", "windows", &imports).passed());
+    }
+
+    #[test]
+    fn one_http_stack_is_allowed_for_one_program_on_one_system_and_for_nothing_else() {
+        let linked_against = |libraries: &[&str]| Imports {
+            libraries: set(libraries),
+            ..Imports::default()
+        };
+        let with_libsoup = linked_against(&["libc.so.6", "libsoup-3.0.so.0", "libwebkit2gtk-4.1.so.0"]);
+
+        // The desktop program on Linux: WebKitGTK's own HTTP library, which Tauri's WebView layer
+        // is linked against there (docs/roadmap.md, D58).
+        assert!(refused_libraries("desktop", "linux", &with_libsoup).passed());
+
+        // The engine programs are refused it, on Linux as everywhere.
+        for program in ["engine", "engine-tests"] {
+            let check = refused_libraries(program, "linux", &with_libsoup);
+            assert_eq!(check.problems().len(), 1, "{program}");
+            assert!(
+                check.problems()[0].contains("libsoup-3.0.so.0"),
+                "{:?}",
+                check.problems()
+            );
+        }
+        // So is the desktop program on another system: the exception names Linux.
+        for system in ["windows", "macos", "freebsd"] {
+            assert!(
+                !refused_libraries("desktop", system, &with_libsoup).passed(),
+                "{system}"
+            );
+        }
+        // And on Linux it is this library and no other: not an older libsoup, not libcurl beside
+        // it, and not Apple's stack.
+        for other in [
+            "libsoup-2.4.so.1",
+            "libsoup-3.0.so.1",
+            "libcurl.so.4",
+            "/System/Library/Frameworks/CFNetwork.framework/Versions/A/CFNetwork",
+        ] {
+            let check = refused_libraries("desktop", "linux", &linked_against(&["libc.so.6", other]));
+            assert_eq!(check.problems().len(), 1, "{other}");
+            // With the allowed one beside it, the other is still refused, and it alone.
+            let both = linked_against(&["libc.so.6", "libsoup-3.0.so.0", other]);
+            let check = refused_libraries("desktop", "linux", &both);
+            assert_eq!(check.problems().len(), 1, "{other}");
+            assert!(check.problems()[0].contains(other), "{:?}", check.problems());
+        }
     }
 
     #[test]

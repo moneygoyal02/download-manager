@@ -27,7 +27,7 @@ dbus  # tao, the window library under Tauri: the D-Bus session bus of this machi
 mio  # tokio's event loop; it includes socket support because tokio's `net` feature is on (see tokio)
 polling  # part of async-io
 socket2  # socket options for tokio's `net` feature (see tokio)
-soup3  # binding to libsoup, the HTTP library inside WebKitGTK, the system WebView. Tauri's WebView layer uses its types to answer the page's requests for the bundled interface
+soup3  # binding to libsoup, the HTTP library inside WebKitGTK, the system WebView. Tauri's WebView layer uses its types to answer the page's requests for the bundled interface. The built program is linked against libsoup for it, which the audit of built programs allows for this program on Linux only (docs/roadmap.md, D58)
 soup3-sys  # part of soup3
 tokio = bytes, default, fs, io-util, libc, mio, net, rt, rt-multi-thread, socket2, sync, time  # the asynchronous runtime of Tauri and of the engine host. Its `net` feature is switched on by tauri-plugin-single-instance, which needs it on macOS only. No code of this project uses it
 zbus  # tauri-plugin-single-instance: the D-Bus session bus of this machine, through which a second launch finds the running program

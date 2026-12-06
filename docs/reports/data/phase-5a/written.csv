@@ -32,3 +32,5 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-05T02:14:07,2,network-script,0,122,207.5,806.8,31
 2026-12-05T02:16:23,2,kill-loop-short,0,439,1790.2,3412.9,133
 2026-12-05T02:24:49,2,format-check-before-the-commit,0,3,0,1,8
+2026-12-06T16:56:04,ci,libsoup-exception-checks,0,48,94,755.2,100
+2026-12-06T16:59:01,ci,format-check-before-the-d58-commit,0,2,0,13.1,8
