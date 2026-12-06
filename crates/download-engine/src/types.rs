@@ -10,6 +10,14 @@ use network_manager::{ConnectionRecord, NetworkError, RequestOrigin, TrustSummar
 use platform_services::OriginMark;
 use segment_manager::{PoolStatistics, Sha256Digest, WriteFailure};
 
+/// The largest file the engine takes, in bytes: one less than 2^53.
+///
+/// Every whole number of the protocol is exact as a JavaScript number, and the size of a file is
+/// one of them (docs/api.md, section 1.3). A file that a server states to be larger, or that
+/// grows beyond this, is refused as `size_limit`, as is one beyond the cap its download was
+/// given.
+pub const LARGEST_FILE: u64 = ipc_protocol::MAX_SAFE_INTEGER;
+
 /// Everything the engine is told about a download.
 #[derive(Debug, Clone)]
 pub struct DownloadRequest {
@@ -29,7 +37,8 @@ pub struct DownloadRequest {
     /// without it; from then on it goes with every request of this download, cut down as a
     /// browser would cut it (docs/download-engine.md, section 4.4).
     pub referrer: Option<String>,
-    /// The download stops when it grows beyond this many bytes.
+    /// The download stops when it grows beyond this many bytes. Without a cap of its own it
+    /// stops at [`LARGEST_FILE`], and no cap lifts it above that.
     pub size_cap: Option<u64>,
     /// The most connections this download may have, where that is fewer than the mode allows.
     /// One is a download as Phase 4A built it.

@@ -392,13 +392,37 @@ fn engine_info_has_the_documented_shape() {
             cache_dir: "C".into(),
             database_file: "F".into(),
         },
+        mode: None,
     };
+    // An engine that runs no downloads has no mode to tell, and leaves the field out.
+    let without_downloads = concat!(
+        r#"{"engine_version":"0.1.0","protocol":1,"capabilities":["settings"],"schema_version":1,"#,
+        r#""paths":{"data_dir":"D","logs_dir":"L","cache_dir":"C","database_file":"F"}}"#
+    );
+    assert_eq!(to_json(&info), without_downloads);
     assert_eq!(
-        to_json(&info),
+        serde_json::from_str::<EngineInfo>(without_downloads).unwrap(),
+        info
+    );
+
+    // One that runs them says which mode it is in, and lists the capability.
+    let with_downloads = EngineInfo {
+        capabilities: vec![Capability::Settings, Capability::Downloads],
+        mode: Some(ResourceMode::Economy),
+        ..info
+    };
+    let written = to_json(&with_downloads);
+    assert_eq!(
+        written,
         concat!(
-            r#"{"engine_version":"0.1.0","protocol":1,"capabilities":["settings"],"schema_version":1,"#,
-            r#""paths":{"data_dir":"D","logs_dir":"L","cache_dir":"C","database_file":"F"}}"#
+            r#"{"engine_version":"0.1.0","protocol":1,"capabilities":["settings","downloads"],"#,
+            r#""schema_version":1,"paths":{"data_dir":"D","logs_dir":"L","cache_dir":"C","#,
+            r#""database_file":"F"},"mode":"economy"}"#
         )
+    );
+    assert_eq!(
+        serde_json::from_str::<EngineInfo>(&written).unwrap(),
+        with_downloads
     );
 }
 

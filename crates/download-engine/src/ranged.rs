@@ -1692,6 +1692,16 @@ impl Worker {
         } = part;
         let transfer = Arc::clone(&self.transfer);
         if let Some(total) = accepted.total {
+            // A size beyond what the download may have ends it, whenever it is stated.
+            if let Some(cap) = transfer.size_cap
+                && total > cap
+            {
+                return Err(Failure::new(
+                    ErrorCode::SizeLimit,
+                    format!("the file is {total} bytes long; the limit is {cap}"),
+                )
+                .into());
+            }
             // A server that did not know the size at first may state it later.
             let learned = match &mut *transfer.ledger() {
                 Ledger::Open { total: known, .. } if known.is_none() => {

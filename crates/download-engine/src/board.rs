@@ -4,7 +4,7 @@
 //! of a ranged transfer, each from its own task; the board is what keeps what they say in one
 //! order. The numbers are the engine's own counters: nothing is estimated between two readings.
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use ipc_protocol::DownloadState;
@@ -12,6 +12,7 @@ use network_manager::DownloadSlot;
 use segment_manager::WorkerId;
 use tokio::sync::{mpsc, watch};
 
+use crate::live::Interval;
 use crate::rate::RateMeter;
 use crate::types::{Event, Failure, Progress};
 
@@ -29,7 +30,9 @@ enum Phase {
 struct Inner {
     progress: watch::Sender<Progress>,
     state: DownloadState,
-    interval: Duration,
+    /// The numbers are published at most this often. It is the engine's, and is read each time:
+    /// a change of mode is followed by the next bytes that arrive.
+    interval: Arc<Interval>,
     published_at: Option<Instant>,
     /// The speed of the whole download.
     meter: RateMeter,
@@ -87,7 +90,7 @@ impl Board {
     pub(crate) fn new(
         progress: watch::Sender<Progress>,
         events: mpsc::UnboundedSender<Event>,
-        interval: Duration,
+        interval: Arc<Interval>,
         slot: DownloadSlot,
     ) -> Self {
         Self {
@@ -165,9 +168,10 @@ impl Board {
         let mut inner = self.inner();
         inner.bytes += count;
         inner.meter.received(count, now);
+        let interval = inner.interval.get();
         let due = inner
             .published_at
-            .is_none_or(|last| now.saturating_duration_since(last) >= inner.interval);
+            .is_none_or(|last| now.saturating_duration_since(last) >= interval);
         if due {
             inner.publish(now);
         }
@@ -279,7 +283,12 @@ mod tests {
         let (events, said) = mpsc::unbounded_channel();
         let slot = ConnectionManager::new(Ceilings::BALANCED).register(1);
         (
-            Board::new(progress, events, Duration::from_millis(250), slot.clone()),
+            Board::new(
+                progress,
+                events,
+                Arc::new(Interval::new(Duration::from_millis(250))),
+                slot.clone(),
+            ),
             numbers,
             said,
             slot,
@@ -348,6 +357,30 @@ mod tests {
             (last.state, last.bytes, last.bytes_per_second),
             (DownloadState::Stopped, 77, 0)
         );
+    }
+
+    #[test]
+    fn an_interval_that_changes_is_followed_by_the_next_bytes_that_arrive() {
+        let (progress, numbers) = watch::channel(Progress::initial());
+        let (events, _said) = mpsc::unbounded_channel();
+        let interval = Arc::new(Interval::new(Duration::from_millis(250)));
+        let slot = ConnectionManager::new(Ceilings::BALANCED).register(1);
+        let board = Board::new(progress, events, Arc::clone(&interval), slot);
+        let start = Instant::now();
+        board.received(100, start);
+        assert_eq!(numbers.borrow().bytes, 100);
+
+        // Twice a second from now on, as in Economy.
+        interval.set(Duration::from_millis(500));
+        board.received(100, start + Duration::from_millis(300));
+        assert_eq!(numbers.borrow().bytes, 100);
+        board.received(100, start + Duration::from_millis(510));
+        assert_eq!(numbers.borrow().bytes, 300);
+
+        // And four times a second again.
+        interval.set(Duration::from_millis(250));
+        board.received(100, start + Duration::from_millis(770));
+        assert_eq!(numbers.borrow().bytes, 400);
     }
 
     #[test]

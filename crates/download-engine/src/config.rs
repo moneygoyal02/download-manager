@@ -93,6 +93,22 @@ impl Default for EngineConfig {
 }
 
 impl EngineConfig {
+    /// Takes the numbers of a resource mode and leaves every other setting as it is: the
+    /// ceilings on connections, the engine's pool and its buffers, the rate of progress events,
+    /// the interval of checkpoints, and the controller's numbers and epoch. These are the
+    /// settings an engine can be given while its downloads are at work
+    /// ([`crate::Engine::set_mode`]).
+    pub fn take_mode(&mut self, mode: Mode) {
+        let of_the_mode = Self::for_mode(mode);
+        self.ceilings = of_the_mode.ceilings;
+        self.tuning = of_the_mode.tuning;
+        self.epoch = of_the_mode.epoch;
+        self.block_size = of_the_mode.block_size;
+        self.pool_blocks = of_the_mode.pool_blocks;
+        self.progress_interval = of_the_mode.progress_interval;
+        self.checkpoint_interval = of_the_mode.checkpoint_interval;
+    }
+
     /// The settings of a resource mode (docs/download-engine.md, section 16): its ceilings on
     /// connections, the engine's pool and its buffers, the rate of progress events, and the
     /// controller's threshold, epoch and ceilings. Everything else is the same in every mode.
@@ -585,6 +601,43 @@ mod tests {
             // The controller and the map agree on what is worth a connection.
             assert_eq!(config.tuning.smallest_segment, config.smallest_segment, "{mode}");
         }
+    }
+
+    #[test]
+    fn taking_a_mode_changes_the_numbers_of_the_mode_and_nothing_else() {
+        // Every number in which two modes differ is taken.
+        for from in Mode::ALL {
+            for to in Mode::ALL {
+                let mut config = EngineConfig::for_mode(from);
+                config.take_mode(to);
+                assert_eq!(config, EngineConfig::for_mode(to), "{from} to {to}");
+            }
+        }
+
+        // What no mode sets stays as it was.
+        let mut config = EngineConfig::for_mode(Mode::Balanced);
+        config.user_agent = "another".to_owned();
+        config.fixed_connections = Some(4);
+        config.smallest_segment = 64 * 1024;
+        config.max_attempts = None;
+        config.allow_link_local = true;
+        config.proxy = ProxySetting::Direct;
+        let before = config.clone();
+        config.take_mode(Mode::Performance);
+        assert_eq!(config.ceilings.engine, 32);
+        assert_eq!(
+            (
+                config.user_agent.as_str(),
+                config.fixed_connections,
+                config.smallest_segment,
+                config.max_attempts,
+                config.allow_link_local,
+                &config.proxy,
+            ),
+            ("another", Some(4), 64 * 1024, None, true, &ProxySetting::Direct)
+        );
+        config.take_mode(Mode::Balanced);
+        assert_eq!(config, before);
     }
 
     #[test]

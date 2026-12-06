@@ -14,6 +14,7 @@
 //! `network-manager`, the only crate that can open a connection; file content goes through
 //! `segment-manager`.
 
+mod asking;
 mod board;
 mod checkpoints;
 mod clock;
@@ -21,6 +22,7 @@ mod config;
 mod coordinator;
 mod files;
 mod inspect;
+mod live;
 pub mod naming;
 mod placement;
 mod pump;
@@ -39,14 +41,17 @@ use std::sync::{Arc, OnceLock};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
+pub use asking::Checked;
 pub use clock::{Clock, Sleeping, SystemClock};
 #[cfg(feature = "testing")]
 pub use config::testing;
 pub use config::{EngineConfig, Environment, SystemProxyReader};
+pub use files::{NotRemoved, Removal, remove_completed_file, remove_partial_file};
 pub use inspect::Inspection;
 pub use ipc_protocol::{
     AttentionKind, ConflictPolicy, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, RangeSupport,
 };
+use network_manager::LimitHandle;
 pub use network_manager::{
     BypassError, BypassList, Ceilings, ConnectionCount, ConnectionManager, ConnectionRecord, Credentials,
     EnvironmentSetting, Proxy, ProxyError, ProxyKind, ProxyRules, ProxySetting, RequestOrigin, Resolver,
@@ -58,24 +63,26 @@ pub use records::{DownloadId, Records, Recovered};
 pub use resource_manager::{Mode, ModeSettings, Tuning, UnknownMode};
 pub use retry::Backoff;
 use segment_manager::BufferPool;
-pub use segment_manager::{PoolStatistics, Sha256Digest, SpanLimits, StoredPart};
+pub use segment_manager::{PoolBytes, PoolStatistics, Sha256Digest, SpanLimits, StoredPart};
 pub use types::{
-    Activity, Completed, DownloadRequest, Event, Failure, Finished, OneConnection, Outcome, Progress,
-    RecoverError, Report, Resume, ResumeError, TransferMode,
+    Activity, Completed, DownloadRequest, Event, Failure, Finished, LARGEST_FILE, OneConnection, Outcome,
+    Progress, RecoverError, Report, Resume, ResumeError, TransferMode,
 };
 
 use checkpoints::Checkpoints;
 use coordinator::{Coordinator, Membership, Resumption, Secrets, SlowFolders};
+use live::Live;
 use running::{Asked, Ending, Running};
 
 /// The download engine: settings, surroundings, and the way to start a download.
 ///
 /// An engine has one connection manager and one pool of buffers, and every download it starts
-/// registers with both. Copies of an engine share them: however many downloads run, the engine's
-/// ceiling on connections is one, and so is the memory it uses for file content.
+/// registers with both. Copies of an engine share them, and its settings: however many downloads
+/// run, the engine's ceiling on connections is one, and so is the memory it uses for file content.
 #[derive(Debug, Clone)]
 pub struct Engine {
-    config: EngineConfig,
+    /// The settings as they are now. A download is given a copy when it starts.
+    live: Arc<Live>,
     environment: Environment,
     connections: ConnectionManager,
     pool: BufferPool,
@@ -97,7 +104,7 @@ impl Engine {
         let connections = ConnectionManager::new(config.ceilings);
         let pool = BufferPool::new(config.block_size.max(1), config.pool_blocks.max(1));
         Self {
-            config,
+            live: Arc::new(Live::new(config)),
             environment,
             connections,
             pool,
@@ -121,8 +128,48 @@ impl Engine {
         }
     }
 
-    pub const fn config(&self) -> &EngineConfig {
-        &self.config
+    /// The settings of the engine as they are at this moment.
+    pub fn config(&self) -> EngineConfig {
+        self.live.config()
+    }
+
+    /// Puts another resource mode in force, whether downloads are at work or not
+    /// (docs/download-engine.md, section 16). Every copy of the engine is the same engine, and
+    /// has the mode with it.
+    ///
+    /// The numbers of the mode hold from this moment: its ceilings on connections, the memory
+    /// of the pool and the size of a block for a download that starts from now on, the numbers
+    /// of every controller and how often it decides, the rate of progress, and the interval of
+    /// the checkpoints. Settings that no mode sets stay as they are.
+    ///
+    /// Nothing is taken from a download that is at work. Connections it has beyond a ceiling
+    /// that has fallen are given up one by one, each when it has finished what it is doing.
+    /// Blocks it holds beyond the pool's new bound are its own until they come back, and nobody
+    /// is given another until enough have. It keeps the size of block it began with.
+    pub fn set_mode(&self, mode: Mode) {
+        self.reconfigure(|config| config.take_mode(mode));
+        tracing::info!(%mode, "the engine has another resource mode");
+    }
+
+    /// Changes settings of the engine as a test or a measurement wants them, and puts them in
+    /// force as [`Engine::set_mode`] puts those of a mode in force: an interval of a few
+    /// milliseconds in place of one of many seconds.
+    #[cfg(feature = "testing")]
+    pub fn change_settings(&self, change: impl FnOnce(&mut EngineConfig)) {
+        self.reconfigure(change);
+    }
+
+    /// Changes the settings, and puts in force at once what the engine keeps of them outside
+    /// the copy that every download is given.
+    fn reconfigure(&self, change: impl FnOnce(&mut EngineConfig)) {
+        self.live.change(change, |config| {
+            self.connections.set_ceilings(config.ceilings);
+            self.pool
+                .resize(config.block_size.max(1), config.pool_blocks.max(1));
+            if let Some(checkpoints) = &self.checkpoints {
+                checkpoints.set_interval(config.checkpoint_interval);
+            }
+        });
     }
 
     /// The permits of this engine: how many connections are open, and what its hosts have shown.
@@ -134,6 +181,12 @@ impl Engine {
     /// are out, the most that ever were, and how many it holds memory for.
     pub fn buffers(&self) -> PoolStatistics {
         self.pool.statistics()
+    }
+
+    /// The memory of the engine's buffers at this moment, in bytes. After a change of mode,
+    /// blocks of two sizes can be out, and the count of blocks then says less than this does.
+    pub fn buffer_bytes(&self) -> PoolBytes {
+        self.pool.bytes()
     }
 
     /// What the engine is busy with at this moment. With every download ended, paused or
@@ -211,13 +264,15 @@ impl Engine {
         let asked = Arc::new(Asked::default());
         let id = Arc::new(OnceLock::new());
         let place = self.running.enter(&id, &stop, &asked);
+        // All weights are equal until downloads have priorities (Phase 6).
+        let connections = self.connections.register(1);
+        let limit = connections.limit_handle();
         let coordinator = Coordinator::new(
-            self.config.clone(),
+            Arc::clone(&self.live),
             self.environment.clone(),
             request,
             Membership {
-                // All weights are equal until downloads have priorities (Phase 6).
-                connections: self.connections.register(1),
+                connections,
                 // From here on two blocks of the pool are kept for this download.
                 buffers: self.pool.register(),
                 slow_folders: self.slow_folders.clone(),
@@ -237,6 +292,7 @@ impl Engine {
             events,
             stop,
             asked,
+            limit,
             task: tokio::spawn(coordinator.run()),
             id,
         }
@@ -309,12 +365,14 @@ impl Engine {
                 .max_connections
                 .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
         };
+        let connections = self.connections.register(1);
+        let limit = connections.limit_handle();
         let coordinator = Coordinator::new(
-            self.config.clone(),
+            Arc::clone(&self.live),
             self.environment.clone(),
             request,
             Membership {
-                connections: self.connections.register(1),
+                connections,
                 buffers: self.pool.register(),
                 slow_folders: self.slow_folders.clone(),
                 checkpoints: Some(checkpoints),
@@ -333,9 +391,55 @@ impl Engine {
             events,
             stop,
             asked,
+            limit,
             task: tokio::spawn(coordinator.run()),
             id: cell,
         })
+    }
+
+    /// Checks what downloads are asked to do, as each of them checks it before its first
+    /// request, and puts nothing on record: the address is one the engine takes, the destination
+    /// is a folder that is there, and the name is one a file can have. No server is asked
+    /// anything. The answers are in the order of the requests, and each request is taken or
+    /// refused by itself.
+    ///
+    /// A request that is taken comes back as the record its download would get
+    /// ([`Checked`]). Whoever keeps the records of this engine can put it on record itself and
+    /// have the download run with [`Engine::resume`]: a record that holds nothing is a download
+    /// that has not begun.
+    ///
+    /// What a refusal says repeats nothing of the address it refuses.
+    pub async fn check(&self, requests: Vec<DownloadRequest>) -> Vec<Result<Checked, Failure>> {
+        let count = requests.len();
+        match coordinator::blocking(move || asking::check_all(&requests)).await {
+            Ok(answers) => answers,
+            Err(failure) => vec![Err(failure); count],
+        }
+    }
+
+    /// Looks at a folder a download is to go into, and returns it as a record names it: absolute.
+    ///
+    /// # Errors
+    ///
+    /// `path_invalid` if it is not a folder that is there.
+    pub async fn check_folder(&self, folder: std::path::PathBuf) -> Result<String, Failure> {
+        coordinator::blocking(move || {
+            let folder = files::checked_destination(&folder)?;
+            asking::recorded_path(&folder)
+        })
+        .await?
+    }
+
+    /// Keeps a user and a password for the download that is on record as `id`: in memory, for
+    /// as long as the engine lives, and nowhere else. The download asks with them when it is
+    /// taken up, as it does with credentials that were written into its address.
+    pub fn keep_credentials(&self, id: DownloadId, credentials: Credentials) {
+        self.secrets.keep(id, credentials);
+    }
+
+    /// Lets go of the credentials that are kept for download `id`, if any are.
+    pub fn forget_credentials(&self, id: DownloadId) {
+        self.secrets.forget(id);
     }
 
     /// Asks the server about a file without fetching it: name, size, type, and what it says or
@@ -345,10 +449,12 @@ impl Engine {
     /// # Errors
     ///
     /// `url_invalid` for an address the engine does not accept; `proxy_setting` if the engine
-    /// follows the system's setting for proxies and that setting cannot be followed; otherwise
-    /// the failure of the request, or what the server's status means.
+    /// follows the system's setting for proxies and that setting cannot be followed;
+    /// `size_limit` if the server states a size beyond [`LARGEST_FILE`]; otherwise the failure
+    /// of the request, or what the server's status means.
     pub async fn inspect(&self, url: &str, origin: RequestOrigin) -> Result<Inspection, Failure> {
-        inspect::inspect(&self.config, &self.environment, &self.connections, url, origin).await
+        let config = self.live.config();
+        inspect::inspect(&config, &self.environment, &self.connections, url, origin).await
     }
 }
 
@@ -365,6 +471,9 @@ pub struct Download {
     stop: Arc<watch::Sender<bool>>,
     /// Which end was meant.
     asked: Arc<Asked>,
+    /// The limit on connections that this download has of its own. Holding it holds nothing of
+    /// the download.
+    limit: LimitHandle,
     task: JoinHandle<Finished>,
     id: Arc<OnceLock<DownloadId>>,
 }
@@ -392,6 +501,19 @@ impl Download {
     /// The next event. `None` when the download has ended and every event has been taken.
     pub async fn next_event(&mut self) -> Option<Event> {
         self.events.recv().await
+    }
+
+    /// Gives the download another limit on its connections than the one it began with, while
+    /// it is at work: `limit` at the most, and never more than the mode allows; `None` for as
+    /// many as the mode allows.
+    ///
+    /// A lower limit closes nothing: the connections the download has too many of are given up
+    /// one by one, each when it has finished what it is doing. With a higher one the download's
+    /// controller decides, at its next epoch, whether a further connection is worth trying. The
+    /// record of the download is not changed by this: it says what the download is given when
+    /// it is next taken up, and whoever keeps the records writes it there.
+    pub fn set_max_connections(&self, limit: Option<usize>) {
+        self.limit.set(limit);
     }
 
     /// Tells the download to stop. What was fetched so far is kept in its partial file, and

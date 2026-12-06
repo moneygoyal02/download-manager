@@ -255,6 +255,67 @@ pub fn fingerprint(path: &Path) -> io::Result<String> {
     Ok(format!("{}:{modified}", metadata.len()))
 }
 
+/// What became of a file that was to be removed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Removal {
+    /// The file was there and is gone.
+    Removed,
+    /// Nothing had the name: somebody else has removed the file already.
+    NotThere,
+}
+
+/// Why a file was not removed.
+#[derive(Debug, thiserror::Error)]
+pub enum RemoveError {
+    #[error("a link is under the name, and nothing is removed through a link")]
+    Link,
+    #[error("what is under the name is not a file")]
+    NotAFile,
+    #[error("the file under the name has {found} bytes, not the {expected} of the file that was meant")]
+    AnotherLength { expected: u64, found: u64 },
+    #[error("the system refused: {0}")]
+    Refused(#[source] io::Error),
+}
+
+/// Removes the plain file under `path`, and nothing else that could be under that name: not a
+/// folder, and not a link, whatever it points to. With a `length`, only a file of exactly that
+/// many bytes is removed: one of another length is not the file that was meant.
+///
+/// The name itself is asked and the name itself is removed. Removing a name that is a link
+/// would leave what it points to alone on every system, so nothing could be deleted through
+/// one; it is refused all the same, because a link under the name shows that the file that
+/// was meant is not there any more, and what is there was put there by somebody else.
+///
+/// # Errors
+///
+/// Why nothing was removed. A name that nothing has is not an error: [`Removal::NotThere`].
+pub fn remove_plain_file(path: &Path, length: Option<u64>) -> Result<Removal, RemoveError> {
+    let named = match std::fs::symlink_metadata(path) {
+        Ok(named) => named,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Removal::NotThere),
+        Err(error) => return Err(RemoveError::Refused(error)),
+    };
+    if named.file_type().is_symlink() {
+        return Err(RemoveError::Link);
+    }
+    if !named.is_file() {
+        return Err(RemoveError::NotAFile);
+    }
+    if let Some(expected) = length
+        && named.len() != expected
+    {
+        return Err(RemoveError::AnotherLength {
+            expected,
+            found: named.len(),
+        });
+    }
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(Removal::Removed),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Removal::NotThere),
+        Err(error) => Err(RemoveError::Refused(error)),
+    }
+}
+
 /// How many bytes of each file [`same_content`] holds at a time.
 const COMPARED_AT_ONCE: usize = 64 * 1024;
 
@@ -508,6 +569,76 @@ mod tests {
         let error = PositionalFile::open_existing(&link).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(std::fs::read(&elsewhere).unwrap(), b"must stay as it is");
+    }
+
+    #[test]
+    fn a_plain_file_is_removed_by_its_name_and_nothing_else_is() {
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("report.pdf.dlmpart");
+        std::fs::write(&path, b"twelve bytes").unwrap();
+        let beside = folder.path().join("report.pdf");
+        std::fs::write(&beside, b"another file").unwrap();
+
+        assert_eq!(remove_plain_file(&path, None).unwrap(), Removal::Removed);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(&beside).unwrap(), b"another file");
+        // Gone already: there is nothing left to do, and that is no failure.
+        assert_eq!(remove_plain_file(&path, None).unwrap(), Removal::NotThere);
+        assert_eq!(remove_plain_file(&path, Some(12)).unwrap(), Removal::NotThere);
+
+        // A folder under the name is not a file, with whatever is in it.
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("inside.txt"), b"kept").unwrap();
+        assert!(matches!(
+            remove_plain_file(&path, None),
+            Err(RemoveError::NotAFile)
+        ));
+        assert_eq!(std::fs::read(path.join("inside.txt")).unwrap(), b"kept");
+    }
+
+    #[test]
+    fn a_file_of_another_length_is_not_the_file_that_was_meant() {
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("report.pdf");
+        std::fs::write(&path, b"twelve bytes").unwrap();
+
+        for expected in [0, 11, 13, u64::MAX] {
+            let refused = remove_plain_file(&path, Some(expected)).unwrap_err();
+            assert!(
+                matches!(refused, RemoveError::AnotherLength { expected: wanted, found: 12 } if wanted == expected),
+                "{refused}"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), b"twelve bytes");
+        }
+        assert_eq!(remove_plain_file(&path, Some(12)).unwrap(), Removal::Removed);
+        assert!(!path.exists());
+    }
+
+    /// Nothing is removed through a link, and the link is not removed either. Where this
+    /// account may not make a symbolic link the test says so and shows nothing.
+    #[test]
+    fn a_link_under_the_name_stays_and_so_does_what_it_points_to() {
+        let folder = test_support::scratch_dir();
+        let elsewhere = folder.path().join("elsewhere.txt");
+        std::fs::write(&elsewhere, b"twelve bytes").unwrap();
+        let link = folder.path().join("report.pdf");
+
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&elsewhere, &link);
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&elsewhere, &link);
+        if let Err(error) = made {
+            eprintln!("NOT RUN: this account may not make a symbolic link ({error})");
+            return;
+        }
+
+        // The length of what the link points to is the one that is asked for: it is the link
+        // that is refused, not the length.
+        for length in [None, Some(12)] {
+            assert!(matches!(remove_plain_file(&link, length), Err(RemoveError::Link)));
+            assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+            assert_eq!(std::fs::read(&elsewhere).unwrap(), b"twelve bytes");
+        }
     }
 
     #[test]

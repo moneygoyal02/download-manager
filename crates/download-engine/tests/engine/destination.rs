@@ -13,8 +13,8 @@ use crate::common::{
 };
 use download_engine::testing::SinkWrapper;
 use download_engine::{
-    AttentionKind, ConflictPolicy, DownloadState, Environment, ErrorCode, Event, IntegrityLevel, Outcome,
-    PARTIAL_EXTENSION, Sha256Digest, SystemClock, TransferMode,
+    AttentionKind, ConflictPolicy, DownloadState, Environment, ErrorCode, Event, IntegrityLevel,
+    LARGEST_FILE, Outcome, PARTIAL_EXTENSION, Sha256Digest, SystemClock, TransferMode,
 };
 use segment_manager::testing::Faulty;
 use test_support::{Content, FileResource, Ranges, Reply, TestServer, scratch_dir};
@@ -685,6 +685,88 @@ async fn a_file_within_the_cap_is_downloaded() {
         assert_file_is(&run.completed().path, content);
         assert_private(&run.report, &[&server]);
     }
+}
+
+#[tokio::test]
+async fn a_file_that_a_server_states_to_be_larger_than_the_engine_takes_is_refused() {
+    // One byte more than any number of the protocol can be: 2^53.
+    const TOO_LARGE: &str = "9007199254740992";
+    assert_eq!(TOO_LARGE.parse::<u64>().unwrap(), LARGEST_FILE + 1);
+    let content = Content::new(198, 100_000);
+    // Stated in the answer to a request for a part of the file, and by a server that sends the
+    // whole file whatever it is asked for.
+    for ranges in [Ranges::Honoured, Ranges::Ignored] {
+        let mut file = FileResource::new(content);
+        file.ranges = ranges;
+        let server = TestServer::start(move |request| {
+            let reply = file.respond(request);
+            let part = reply
+                .header("Content-Range")
+                .and_then(|range| range.split('/').next())
+                .map(str::to_owned);
+            match part {
+                Some(part) => reply.replacing_header("Content-Range", &format!("{part}/{TOO_LARGE}")),
+                None => reply.replacing_header("Content-Length", TOO_LARGE),
+            }
+        });
+        let lab = Lab::new();
+        // A download without a cap of its own, and one whose cap is above what the engine takes:
+        // no cap lifts the bound.
+        for (cap, name) in [(None, "uncapped.bin"), (Some(u64::MAX), "capped.bin")] {
+            let mut request = lab.request(&server.url("/too-large.bin"));
+            request.file_name = Some(name.to_owned());
+            request.size_cap = cap;
+
+            let run = lab.run(request).await;
+
+            let failure = run.failure();
+            assert_eq!(failure.code, ErrorCode::SizeLimit, "{ranges:?} {cap:?}");
+            assert!(failure.detail.contains(TOO_LARGE), "{failure}");
+            // The size was in the first answer: nothing was written, and no record says it.
+            assert!(lab.files().is_empty(), "{:?}", lab.files());
+            if let Some(record) = &run.record {
+                assert_eq!((record.total, record.bytes), (None, 0), "{record:?}");
+            }
+            assert!(run.retries().is_empty());
+        }
+        assert_eq!(server.requests().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn a_file_of_the_largest_size_the_engine_takes_is_not_refused_for_its_size() {
+    let content = Content::new(199, 100_000);
+    let file = FileResource::new(content);
+    // The server states one byte less than 2^53, and then sends what it has: a file that ends
+    // before the size it stated, which is a failure of another kind.
+    let server = TestServer::start(move |request| {
+        let reply = file.respond(request);
+        let part = reply
+            .header("Content-Range")
+            .and_then(|range| range.split('/').next())
+            .map(str::to_owned);
+        match part {
+            Some(part) => reply.replacing_header("Content-Range", &format!("{part}/{LARGEST_FILE}")),
+            None => reply,
+        }
+    });
+    let mut lab = Lab::new();
+    lab.config.max_attempts = Some(1);
+    let engine = lab.engine();
+
+    let mut download = engine.start(lab.request(&server.url("/largest.bin")));
+    let mut total = None;
+    while let Some(event) = download.next_event().await {
+        if let Event::Started { total: stated, .. } = event {
+            total = stated;
+            // The size was taken. The rest of this download is not what this test is about.
+            download.stop();
+        }
+    }
+    let finished = download.finished().await;
+    assert_eq!(total, Some(LARGEST_FILE));
+    assert_eq!(finished.outcome, Outcome::Stopped);
+    assert_eq!(finished.report.total, Some(LARGEST_FILE));
 }
 
 #[tokio::test]

@@ -1,10 +1,10 @@
 use serde::{Deserialize, Serialize};
 
-use crate::Capability;
+use crate::{Capability, ResourceMode};
 
 /// What the diagnostics panel shows about the running engine.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
 pub struct EngineInfo {
     pub engine_version: String,
     pub protocol: u32,
@@ -12,6 +12,9 @@ pub struct EngineInfo {
     /// Version of the local database schema.
     pub schema_version: u32,
     pub paths: PathsInfo,
+    /// The resource mode the engine is in. Left out by an engine that runs no downloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<ResourceMode>,
 }
 
 /// Where the application keeps its own files. All of them are on this computer.

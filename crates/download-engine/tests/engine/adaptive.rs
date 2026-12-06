@@ -11,10 +11,10 @@ use download_engine::testing::{held_back_by, standing_still_once};
 use download_engine::{EngineConfig, Event, Mode, Outcome};
 use test_support::{Beyond, Content, FileResource, Limits, Options, TestServer};
 
-use crate::common::{KIB, Lab, SPAN, assert_file_is, assert_private};
+use crate::common::{KIB, Lab, SPAN, assert_file_is, assert_private, eventually};
 
 /// A place for a download whose connections the controller decides, quickly enough for a test.
-fn adaptive(mode: Mode) -> Lab {
+pub fn adaptive(mode: Mode) -> Lab {
     let mut lab = Lab::new();
     lab.config = EngineConfig {
         connect_timeout: lab.config.connect_timeout,
@@ -43,7 +43,7 @@ fn adaptive(mode: Mode) -> Lab {
     lab
 }
 
-fn limited_server(content: Content, limits: Limits) -> TestServer {
+pub fn limited_server(content: Content, limits: Limits) -> TestServer {
     let file = FileResource::new(content);
     TestServer::start_with(Options::new().limits(limits), move |request| {
         file.respond(request)
@@ -288,6 +288,99 @@ async fn a_download_can_be_given_fewer_connections_than_its_mode_allows() {
     assert!(watched.changes.is_empty(), "{:?}", watched.changes);
     assert_eq!(server.connections() - before, 1);
     assert_eq!(watched.finished.report.most_connections, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_limit_of_a_download_can_be_changed_while_it_is_at_work() {
+    let content = Content::new(712, 3 * 1024 * KIB);
+    // 256 KiB/s on each connection: a span takes a quarter of a second.
+    let server = limited_server(content, Limits::none().per_connection(256 * KIB));
+    let mut lab = Lab::new();
+    // Eight connections from the start, and nothing that decides about them but the limit.
+    lab.config.fixed_connections = Some(8);
+    lab.config.smallest_segment = SPAN;
+    lab.config.watch_interval = Duration::from_millis(20);
+    lab.config.pool_blocks = 16;
+    let engine = lab.engine();
+    let open = || engine.connections().open();
+
+    let download = engine.start(lab.request(&server.url("/limited.bin")));
+    assert!(eventually(|| open() == 8).await);
+
+    // Fewer: nothing is closed for it. Each connection ends when it has finished its span.
+    download.set_max_connections(Some(2));
+    assert!(eventually(|| open() == 2).await, "{} are open", open());
+    // More again, and then as many as the mode allows.
+    download.set_max_connections(Some(5));
+    assert!(eventually(|| open() == 5).await, "{} are open", open());
+    download.set_max_connections(None);
+    assert!(eventually(|| open() == 8).await, "{} are open", open());
+    // A limit above what the mode allows gives no more than the mode does.
+    download.set_max_connections(Some(64));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(open(), 8);
+
+    let finished = download.finished().await;
+    let Outcome::Completed(completed) = &finished.outcome else {
+        panic!("{:?}", finished.outcome);
+    };
+    assert_file_is(&completed.path, content);
+    // Nothing was broken off and nothing was fetched twice on the way down or up.
+    let coverage = server.content_coverage(content.len());
+    assert!(coverage.is_exact(), "{coverage:?}");
+    assert_eq!(finished.report.retries, 0);
+    assert_eq!(server.peak_connections(), 8);
+    assert_private(&finished.report, &[&server]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_download_that_is_let_off_its_limit_is_given_connections_by_its_controller() {
+    let content = Content::new(713, 3 * 1024 * KIB);
+    let server = limited_server(content, Limits::none().per_connection(256 * KIB));
+    let lab = adaptive(Mode::Balanced);
+    let mut request = lab.request(&server.url("/let-off.bin"));
+    request.max_connections = Some(1);
+    let started = Instant::now();
+    let mut download = lab.engine().start(request);
+
+    // On one connection the controller has nothing to decide, for as long as that lasts.
+    let mut let_off_at = None;
+    let mut changes = Vec::new();
+    loop {
+        let event = match let_off_at {
+            None => {
+                let after_a_second = tokio::time::Instant::from_std(started + Duration::from_secs(1));
+                match tokio::time::timeout_at(after_a_second, download.next_event()).await {
+                    Ok(event) => event,
+                    Err(_) => {
+                        assert!(changes.is_empty(), "{changes:?}");
+                        download.set_max_connections(None);
+                        let_off_at = Some(started.elapsed());
+                        continue;
+                    }
+                }
+            }
+            Some(_) => download.next_event().await,
+        };
+        let Some(event) = event else {
+            break;
+        };
+        if let Event::Connections { target, .. } = event {
+            changes.push((started.elapsed(), target));
+        }
+    }
+    let finished = download.finished().await;
+    let Outcome::Completed(completed) = &finished.outcome else {
+        panic!("{:?}", finished.outcome);
+    };
+    assert_file_is(&completed.path, content);
+    let let_off_at = let_off_at.expect("the download ended before it was let off its limit");
+    // From its next epoch on the controller tries, and keeps what pays: two, then four.
+    assert!(changes.len() >= 2, "{changes:?}");
+    assert!(changes.iter().all(|(at, _)| *at > let_off_at), "{changes:?}");
+    assert_eq!([changes[0].1, changes[1].1], [2, 4], "{changes:?}");
+    assert!(finished.report.most_connections >= 4);
+    assert_private(&finished.report, &[&server]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

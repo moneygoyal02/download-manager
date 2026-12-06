@@ -6,6 +6,10 @@
 //! disk, its writer says which parts of it that makes safe, and what all of them said is recorded
 //! in one transaction. With no such download there is no timer.
 //!
+//! How often the timer ticks is the mode's, and it can change while the timer runs
+//! ([`Checkpoints::set_interval`]): the tick that is under way then comes when one interval of
+//! the new length has passed since the tick before it.
+//!
 //! The order is the rule of [`crate::records`]: the sync first, then the record. A checkpoint of
 //! one download is one turn, from its sync to the write of its record; turns do not overlap, so
 //! what reaches the record reaches it in the order of the syncs it describes. Whoever closes a
@@ -16,7 +20,7 @@ use std::time::Duration;
 
 use ipc_protocol::ErrorCode;
 use segment_manager::{Writer, stored_parts};
-use tokio::sync::{Notify, OwnedMutexGuard};
+use tokio::sync::{Notify, OwnedMutexGuard, watch};
 use tokio::task::JoinSet;
 
 use crate::coordinator::blocking;
@@ -53,7 +57,8 @@ fn unrecorded(reason: &dyn std::fmt::Display) -> Failure {
 /// The records of an engine, and the timer that brings them up to date.
 pub(crate) struct Checkpoints {
     records: Arc<dyn Records>,
-    interval: Duration,
+    /// How often the timer ticks. The task of the timer hears of a change.
+    interval: watch::Sender<Duration>,
     followed: Mutex<Followed>,
     /// Wakes the task of the timer when the last file has gone, so that the timer goes with it.
     last_one_left: Notify,
@@ -71,7 +76,7 @@ impl std::fmt::Debug for Checkpoints {
         let followed = self.followed();
         formatter
             .debug_struct("Checkpoints")
-            .field("interval", &self.interval)
+            .field("interval", &*self.interval.borrow())
             .field("files", &followed.files.len())
             .field("ticking", &followed.ticking)
             .finish_non_exhaustive()
@@ -82,10 +87,23 @@ impl Checkpoints {
     pub(crate) fn new(records: Arc<dyn Records>, interval: Duration) -> Arc<Self> {
         Arc::new(Self {
             records,
-            interval: interval.max(SHORTEST_INTERVAL),
+            interval: watch::Sender::new(interval.max(SHORTEST_INTERVAL)),
             followed: Mutex::new(Followed::default()),
             last_one_left: Notify::new(),
         })
+    }
+
+    /// Gives the timer another interval, as a change of mode does. A timer that runs goes by
+    /// it at once: its next tick comes when one interval of the new length has passed since
+    /// its last one, and at once if that moment is over. No tick is lost by a change and none
+    /// is added.
+    pub(crate) fn set_interval(&self, interval: Duration) {
+        let interval = interval.max(SHORTEST_INTERVAL);
+        self.interval.send_if_modified(|current| {
+            let changed = *current != interval;
+            *current = interval;
+            changed
+        });
     }
 
     fn followed(&self) -> MutexGuard<'_, Followed> {
@@ -144,13 +162,24 @@ impl Checkpoints {
 
     /// The task of the timer. It lives as long as there is a file to look after.
     async fn run(self: Arc<Self>) {
-        let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + self.interval, self.interval);
-        // A tick that came late is not made up for: the next one is a whole interval away.
-        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut changes = self.interval.subscribe();
+        let mut interval = *changes.borrow_and_update();
+        // The moment the interval that is under way began: the start, and then every tick.
+        let mut began = tokio::time::Instant::now();
+        let mut timer = Self::timer(began + interval, interval);
         loop {
             tokio::select! {
-                _ = timer.tick() => self.tick().await,
+                _ = timer.tick() => {
+                    began = tokio::time::Instant::now();
+                    self.tick().await;
+                }
                 () = self.last_one_left.notified() => {}
+                // The sender is this timer's own, so there is always one to hear from.
+                Ok(()) = changes.changed() => {
+                    interval = *changes.borrow_and_update();
+                    let due = (began + interval).max(tokio::time::Instant::now());
+                    timer = Self::timer(due, interval);
+                }
             }
             let mut followed = self.followed();
             if followed.files.is_empty() {
@@ -159,6 +188,14 @@ impl Checkpoints {
                 return;
             }
         }
+    }
+
+    /// A timer that ticks first at `first` and then every `interval`.
+    fn timer(first: tokio::time::Instant, interval: Duration) -> tokio::time::Interval {
+        let mut timer = tokio::time::interval_at(first, interval);
+        // A tick that came late is not made up for: the next one is a whole interval away.
+        timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        timer
     }
 
     /// One tick: every file that changed is put on the disk, and what that makes safe is recorded
@@ -578,6 +615,59 @@ mod tests {
         // A download that is dropped without closing its file in order leaves the timer too.
         drop(first);
         assert!(eventually(|| !bench.checkpoints.is_ticking()).await);
+    }
+
+    #[tokio::test]
+    async fn a_timer_that_is_given_another_interval_goes_by_it_at_once() {
+        // A timer that would not tick within this test.
+        let bench = Bench::ticking_every(Duration::from_secs(600));
+        let writer = Arc::new(Writer::start(Box::new(MemorySink::new()), 4));
+        let mut recorder = bench.recorder().await;
+        let id = recorder.tracked.id;
+        recorder.follow(Arc::clone(&writer), Some(64));
+        bench.write(&writer, 0, 0, b"12345678").await;
+        tokio::time::sleep(5 * TICK).await;
+        assert!(bench.ticks().is_empty(), "{:?}", bench.ticks());
+
+        // The interval becomes short. More than one of the new length has passed since the
+        // timer began: the tick comes now, and not when the old interval is over.
+        let changed = Instant::now();
+        bench.checkpoints.set_interval(TICK);
+        assert!(eventually(|| bench.records.get(id).bytes == 8).await);
+        assert!(
+            changed.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            changed.elapsed()
+        );
+        // It goes on at the new interval.
+        bench.write(&writer, 0, 8, b"abcdefgh").await;
+        assert!(eventually(|| bench.records.get(id).bytes == 16).await);
+
+        // The interval becomes long again: the next tick is a long interval after the last.
+        bench.checkpoints.set_interval(Duration::from_secs(600));
+        tokio::time::sleep(2 * TICK).await;
+        let ticks = bench.ticks().len();
+        bench.write(&writer, 0, 16, b"ABCDEFGH").await;
+        tokio::time::sleep(5 * TICK).await;
+        assert_eq!(bench.ticks().len(), ticks);
+        assert_eq!(bench.records.get(id).bytes, 16);
+        // The timer is the same one all along, and it ends with its last file as ever.
+        assert!(bench.checkpoints.is_ticking());
+        recorder.let_go().await;
+        assert!(eventually(|| !bench.checkpoints.is_ticking()).await);
+    }
+
+    #[tokio::test]
+    async fn an_interval_that_is_set_while_no_timer_runs_is_the_one_the_next_timer_has() {
+        let bench = Bench::ticking_every(Duration::from_secs(600));
+        bench.checkpoints.set_interval(TICK);
+        let writer = Arc::new(Writer::start(Box::new(MemorySink::new()), 4));
+        let mut recorder = bench.recorder().await;
+        let id = recorder.tracked.id;
+        recorder.follow(Arc::clone(&writer), Some(64));
+        bench.write(&writer, 0, 0, b"12345678").await;
+        assert!(eventually(|| bench.records.get(id).bytes == 8).await);
+        recorder.let_go().await;
     }
 
     #[tokio::test]

@@ -24,10 +24,10 @@ use network_manager::headers::{ContentCoding, ContentRange, EntityTag, LastModif
 use network_manager::{
     Accepted, AddressPolicy, Body, ByteRange, CheckedUrl, Credentials, DownloadSlot, Expectation, Fetched,
     Framing, NetworkError, RangeTrust, Request, RequestOrigin, ResponseHead, Session, SessionConfig,
-    SystemProxy, Violation, check_partial, fetch, parse_url, status_error,
+    SystemProxy, Violation, check_partial, fetch, status_error,
 };
 use platform_services::{OriginMark, SparseFiles, mark_as_downloaded};
-use resource_manager::{Controller, Epoch, Reason, Sampler};
+use resource_manager::{Controller, Epoch, Reason, Sampler, Tuning};
 use segment_manager::{
     Allocation, FileSink, PoolShare, SegmentMap, Sha256Digest, Span, WorkerId, WriteFailure, Writer,
     held_ranges, next_span,
@@ -35,27 +35,28 @@ use segment_manager::{
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
+use crate::asking::{look_at, recorded_path};
 use crate::board::Board;
 use crate::checkpoints::{Checkpoints, Recorder, parts_field};
 use crate::config::{EngineConfig, Environment};
-use crate::files::{
-    Destination, checked_destination, claim_announced, discard, file_halt, move_into_place_announced,
-};
-use crate::naming::{NameSources, choose_file_name, hides_an_executable, sanitise};
+use crate::files::{Destination, claim_announced, discard, file_halt, move_into_place_announced};
+use crate::live::Live;
+use crate::naming::{NameSources, choose_file_name, hides_an_executable};
 use crate::placement::Placement;
 use crate::pump::{BodyEnd, Pump};
 use crate::ranged::{
     FIRST_WORKER, First, Ledger, Overlap, Parts, Restored, Transfer, WorkerEnd, is_a_web_page,
 };
-use crate::records::{
-    Change, DownloadId, Durability, Field, NewRecord, Record, TEXT_LIMITS, fitting, shortened,
-};
+use crate::records::{Change, DownloadId, Durability, Field, Record, TEXT_LIMITS, fitting, shortened};
 use crate::restore::{Found, Whole, compares, holds_the_whole_file, look, number_in, whereabouts};
 use crate::running::{Asked, Ending, Place};
 use crate::types::{
-    Completed, DownloadRequest, Event, Failure, Finished, OneConnection, Outcome, Progress, Report, Resume,
-    TransferMode,
+    Completed, DownloadRequest, Event, Failure, Finished, LARGEST_FILE, OneConnection, Outcome, Progress,
+    Report, Resume, TransferMode,
 };
+
+/// A controller that is always due would leave no turn for anything else.
+const SHORTEST_EPOCH: Duration = Duration::from_millis(10);
 
 /// How a download ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -386,7 +387,7 @@ impl std::fmt::Debug for Secrets {
 }
 
 impl Secrets {
-    fn keep(&self, id: DownloadId, credentials: Credentials) {
+    pub(crate) fn keep(&self, id: DownloadId, credentials: Credentials) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -401,7 +402,7 @@ impl Secrets {
             .cloned()
     }
 
-    fn forget(&self, id: DownloadId) {
+    pub(crate) fn forget(&self, id: DownloadId) {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
@@ -473,20 +474,6 @@ fn ledger_on_record(record: &Record, generation: u64) -> Result<Ledger, String> 
     }
 }
 
-/// A path as the text a record holds.
-///
-/// # Errors
-///
-/// `path_invalid` for a path that is not Unicode text: a record of it would name another path.
-fn recorded_path(path: &Path) -> Result<String, Failure> {
-    path.to_str().map(str::to_owned).ok_or_else(|| {
-        Failure::new(
-            ErrorCode::PathInvalid,
-            "the path is not Unicode text and cannot be put on record",
-        )
-    })
-}
-
 /// A moment as seconds since 1970, as a record holds it.
 fn unix_seconds(moment: SystemTime) -> i64 {
     moment
@@ -520,7 +507,11 @@ fn recorded_validators(validators: &Validators) -> (Field, IdentityStrength) {
 
 /// The coordinator of one download.
 pub(crate) struct Coordinator {
+    /// The settings of the engine as they were when this download started. It goes by them to
+    /// its end, but for what a change of mode changes at once.
     config: EngineConfig,
+    /// The settings of the engine as they are: where this download hears of a change of mode.
+    live: Arc<Live>,
     environment: Environment,
     request: DownloadRequest,
     /// The place of this download among the downloads of the engine.
@@ -651,7 +642,7 @@ fn in_words(reason: &Reason) -> String {
 
 impl Coordinator {
     pub(crate) fn new(
-        config: EngineConfig,
+        live: Arc<Live>,
         environment: Environment,
         request: DownloadRequest,
         membership: Membership,
@@ -659,10 +650,12 @@ impl Coordinator {
         events: mpsc::UnboundedSender<Event>,
         stop: watch::Receiver<bool>,
     ) -> Self {
+        let config = live.config();
         let board = Arc::new(Board::new(
             progress,
             events,
-            config.progress_interval,
+            // Read whenever numbers are to be published: a change of mode is followed at once.
+            live.progress_interval(),
             membership.connections.clone(),
         ));
         // A download that is taken up again goes on in the generation its record is in, and
@@ -680,6 +673,7 @@ impl Coordinator {
         let media_type = on_record.and_then(|record| record.media_type.clone());
         Self {
             config,
+            live,
             environment,
             request,
             slot: membership.connections,
@@ -1066,26 +1060,17 @@ impl Coordinator {
 
     /// Checks what the download was given, before anything is sent anywhere.
     async fn prepare(&mut self) -> Result<Net, Halt> {
-        let parsed = parse_url(&self.request.url)
-            .map_err(|error| Halt::Failed(Failure::new(ErrorCode::UrlInvalid, error.to_string())))?;
-
-        let folder = self.request.destination.clone();
-        let destination = blocking(move || checked_destination(&folder)).await??;
-
-        let referrer = match self.request.referrer.as_deref().map(parse_url) {
-            Some(Ok(referrer)) => Some(referrer.url),
-            Some(Err(_)) => {
-                self.board
-                    .note("the referrer is not an http or https address and will not be sent");
-                None
-            }
-            None => None,
-        };
+        let request = self.request.clone();
+        let asked = blocking(move || look_at(&request)).await??;
+        if asked.referrer_left_out {
+            self.board
+                .note("the referrer is not an http or https address and will not be sent");
+        }
 
         // A download that is taken up again is on record already. The credentials that were
         // written into its address are not: they are in the engine's memory, if this engine is
-        // the one that started it.
-        let mut credentials = parsed.credentials;
+        // the one that started it, or was given them for it.
+        let mut credentials = asked.credentials.clone();
         if let (Some(id), Some(checkpoints)) = (self.id.get().copied(), self.checkpoints.clone()) {
             credentials = credentials.or_else(|| self.secrets.of(id));
             self.recorder = Some(Recorder::new(checkpoints, id));
@@ -1096,21 +1081,8 @@ impl Coordinator {
         if let Some(checkpoints) = self.checkpoints.clone()
             && self.recorder.is_none()
         {
-            let new = NewRecord {
-                // Without the credentials: they were taken out of the address when it was read.
-                url: parsed.url.as_str().to_owned(),
-                destination: recorded_path(&destination)?,
-                wanted_name: self.request.file_name.as_deref().and_then(sanitise),
-                origin: self.request.origin,
-                referrer: referrer.as_ref().map(|referrer| referrer.as_str().to_owned()),
-                conflict: self.request.conflict,
-                expected_sha256: self.request.expected_sha256,
-                size_cap: self.request.size_cap,
-                max_connections: self
-                    .request
-                    .max_connections
-                    .map(|limit| u32::try_from(limit.max(1)).unwrap_or(u32::MAX)),
-            };
+            // Without the credentials: they were taken out of the address when it was read.
+            let new = asked.record(&self.request)?;
             let id = checkpoints.add(new).await?;
             // Set once: a coordinator is one download.
             let _ = self.id.set(id);
@@ -1136,12 +1108,12 @@ impl Coordinator {
             // Fewer connections than the mode allows, for this download.
             self.slot.set_limit(Some(limit.max(1)));
         }
-        tracing::info!(url = %parsed.url, "download prepared");
+        tracing::info!(url = %asked.url, "download prepared");
         Ok(Net {
             session,
-            original: Request::get(parsed.url).with_credentials(credentials),
-            referrer,
-            destination,
+            original: Request::get(asked.url).with_credentials(credentials),
+            referrer: asked.referrer,
+            destination: asked.destination,
             proxy_notes,
         })
     }
@@ -1523,7 +1495,8 @@ impl Coordinator {
         mode: TransferMode,
         total: Option<u64>,
     ) -> Result<(), Stop> {
-        if let (Some(cap), Some(total)) = (self.request.size_cap, total)
+        let cap = self.size_cap();
+        if let Some(total) = total
             && total > cap
         {
             return Err(Stop::Halt(Halt::Failed(Failure::new(
@@ -1686,6 +1659,15 @@ impl Coordinator {
         }
     }
 
+    /// The most bytes the file of this download may have: the cap the download was given, and
+    /// never more than the engine takes of any file. A file whose server states no size is
+    /// held to it as it arrives.
+    fn size_cap(&self) -> u64 {
+        self.request
+            .size_cap
+            .map_or(LARGEST_FILE, |cap| cap.min(LARGEST_FILE))
+    }
+
     /// How many connections this download aims at to begin with: a fixed number where the
     /// controller is switched off, and otherwise what the controller starts with, which is one.
     fn connections_wanted(&self) -> usize {
@@ -1736,7 +1718,7 @@ impl Coordinator {
             pool: self.pool.clone(),
             writer,
             fence: self.fence,
-            size_cap: self.request.size_cap,
+            size_cap: Some(self.size_cap()),
             referrer_wanted: self.referrer_wanted,
             user_stop: self.user_stop.clone(),
             identity: self.identity,
@@ -1807,23 +1789,27 @@ impl Coordinator {
         let mut watch = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
         watch.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         // The controller, unless the number of connections is fixed. It decides once an epoch,
-        // and only for a file that could be fetched over more than one connection at all.
+        // and only for a file that could be fetched over more than one connection at all. Its
+        // numbers and the length of its epoch are the engine's as they are now, and they follow
+        // a change of mode.
+        let mut pace = self.live.pace();
+        let mut pace_can_change = true;
+        let paced = *pace.borrow_and_update();
         let mut epochs = self.config.fixed_connections.is_none().then(|| {
-            let mut tuning = self.config.tuning;
-            tuning.smallest_segment = self.config.smallest_segment;
             let now = Instant::now();
             let mut sampler = Sampler::new();
             sampler.read(now);
             Epochs {
-                controller: Controller::new(tuning),
+                controller: Controller::new(self.tuned(paced.tuning)),
                 sampler,
                 last_at: now,
                 last_bytes: self.board.bytes(),
                 last_wait: self.pool.waited() + transfer.waited_for_writer(),
             }
         });
-        let epoch = self.config.epoch.max(Duration::from_millis(10));
-        let mut clock = tokio::time::interval_at(tokio::time::Instant::now() + epoch, epoch);
+        let mut epoch = paced.epoch.max(SHORTEST_EPOCH);
+        let mut epoch_began = tokio::time::Instant::now();
+        let mut clock = tokio::time::interval_at(epoch_began + epoch, epoch);
         clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let sized = transfer.total().is_some();
         let mut answers = transfer.answers();
@@ -1899,13 +1885,44 @@ impl Coordinator {
                     && !falling_back
                     && self.one_connection.is_none() =>
                 {
+                    epoch_began = tokio::time::Instant::now();
                     if let Some(epochs) = epochs.as_mut() {
                         self.decide(net, transfer, epochs);
+                    }
+                }
+                // The mode has changed. The controller goes by the new numbers from its next
+                // decision on and keeps what it has learned of this download; it is asked as
+                // often as the new mode says.
+                changed = pace.changed(), if pace_can_change => {
+                    if changed.is_err() {
+                        // Nobody is left who could change it.
+                        pace_can_change = false;
+                        continue;
+                    }
+                    let paced = *pace.borrow_and_update();
+                    if let Some(epochs) = epochs.as_mut() {
+                        epochs.controller.retune(self.tuned(paced.tuning));
+                    }
+                    let length = paced.epoch.max(SHORTEST_EPOCH);
+                    if length != epoch {
+                        epoch = length;
+                        // The epoch that is under way ends when one of the new length has passed
+                        // since it began, and at once if that moment is over.
+                        let ends = (epoch_began + epoch).max(tokio::time::Instant::now());
+                        clock = tokio::time::interval_at(ends, epoch);
+                        clock.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
                     }
                 }
             }
         }
         verdict.map_or(Ok(()), Err)
+    }
+
+    /// The numbers of this download's controller: the engine's, with what this download's own
+    /// settings say is worth a connection, so that the controller and the map of the file agree.
+    const fn tuned(&self, mut tuning: Tuning) -> Tuning {
+        tuning.smallest_segment = self.config.smallest_segment;
+        tuning
     }
 
     /// The end of an epoch: the controller is told what the download did in it and says how many
@@ -2263,6 +2280,7 @@ impl Coordinator {
 
     /// Moves a body that is the whole file into the file, from its first byte on.
     async fn stream(&mut self, body: &mut Body) -> Result<BodyEnd, Stop> {
+        let size_cap = Some(self.size_cap());
         let Some(writer) = self.file.as_ref().and_then(|file| file.writer.as_ref()) else {
             return Err(internal("a body arrived before its file was created"));
         };
@@ -2280,7 +2298,7 @@ impl Coordinator {
             meter: None,
             fence: self.fence,
             flush_after: self.config.flush_after,
-            size_cap: self.request.size_cap,
+            size_cap,
             // A stream has one connection and no controller to tell.
             waited_for_writer: None,
         };

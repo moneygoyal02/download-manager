@@ -103,9 +103,19 @@ fn the_handshake_negotiates_a_version_and_lists_what_the_engine_can_do() {
     let result: HelloResult = run(async { result_of(hello_as(&client, "ui").await) });
 
     assert_eq!(result.protocol, 1);
-    assert_eq!(result.capabilities, vec![Capability::Settings]);
+    assert_eq!(result.capabilities, capabilities());
     assert_eq!(result.engine_version, env!("CARGO_PKG_VERSION"));
     host.shutdown();
+}
+
+/// What a build lists among its capabilities: the settings, and the downloads where the
+/// download engine is inside.
+fn capabilities() -> Vec<Capability> {
+    if cfg!(feature = "engine") {
+        vec![Capability::Settings, Capability::Downloads]
+    } else {
+        vec![Capability::Settings]
+    }
 }
 
 #[test]
@@ -183,8 +193,10 @@ fn malformed_requests_get_specific_errors() {
     host.shutdown();
 }
 
-/// The methods this build answers. The others are words of the protocol since step 4 of
-/// Phase 5A, and the service that answers them arrives with step 5.
+/// The methods a build without the download engine answers. The others are words of the
+/// protocol since step 4 of Phase 5A; the service that answers them is in the build with the
+/// engine inside since step 5 (`tests/downloads.rs`).
+#[cfg(not(feature = "engine"))]
 const SERVED: &[&str] = &[
     method::ENGINE_HELLO,
     method::ENGINE_INFO,
@@ -195,6 +207,7 @@ const SERVED: &[&str] = &[
 ];
 
 /// Parameters that each method of the protocol takes.
+#[cfg(not(feature = "engine"))]
 fn parameters_of(method_name: &str) -> Value {
     match method_name {
         method::ENGINE_SET_MODE => json!({ "mode": "economy" }),
@@ -215,6 +228,7 @@ fn parameters_of(method_name: &str) -> Value {
     }
 }
 
+#[cfg(not(feature = "engine"))]
 #[test]
 fn a_method_this_build_does_not_serve_is_refused_as_unsupported_and_changes_nothing() {
     let folder = test_support::scratch_dir();
@@ -281,6 +295,71 @@ fn a_method_this_build_does_not_serve_is_refused_as_unsupported_and_changes_noth
     host.shutdown();
 }
 
+/// With the download engine inside, three methods of the downloads still wait for the steps
+/// that bring them: the answers to a download that waits and a new address for one (step 6 of
+/// Phase 5A), and the digest of a completed file on request (step 9). Each is refused in the
+/// word for that, after its parameters and the role have been judged; every other method is
+/// served.
+#[cfg(feature = "engine")]
+#[test]
+fn the_methods_whose_steps_are_to_come_are_refused_as_unsupported() {
+    let folder = test_support::scratch_dir();
+    let host = start_in(folder.path());
+    let client = host.connect();
+    let browser = host.connect();
+    let to_come = [
+        (
+            method::DOWNLOADS_RESOLVE,
+            json!({ "id": 1, "answer": { "kind": "try_again" } }),
+        ),
+        (
+            method::DOWNLOADS_REFRESH_URL,
+            json!({ "id": 1, "url": "https://example.org/new" }),
+        ),
+        (method::DOWNLOADS_COMPUTE_DIGEST, json!({ "id": 1 })),
+    ];
+
+    run(async {
+        let hello: HelloResult = result_of(hello_as(&client, "ui").await);
+        assert_eq!(hello.capabilities, capabilities());
+        for (id, (method_name, params)) in (10_u64..).zip(&to_come) {
+            let response = call(&client, id, method_name, params.clone()).await;
+            assert_eq!(error_code(&response), ErrorCode::Unsupported, "{method_name}");
+            assert_eq!(response.id, id);
+            let error = response.error.unwrap();
+            assert!(!error.retryable, "{method_name}: asking again would not help");
+            assert_eq!(
+                error.message,
+                format!("this engine build does not serve {method_name}")
+            );
+            let response = call(&client, id, method_name, json!({ "nonsense": true })).await;
+            assert_eq!(error_code(&response), ErrorCode::BadRequest, "{method_name}");
+        }
+        assert!(hello_as(&browser, "browser").await.ok);
+        for (method_name, params) in &to_come {
+            let response = call(&browser, 2, method_name, params.clone()).await;
+            assert_eq!(
+                error_code(&response),
+                ErrorCode::ForbiddenForRole,
+                "{method_name}"
+            );
+        }
+
+        // Every other method of the protocol is answered by this build: none of them says
+        // that it is not served.
+        for spec in METHODS {
+            if to_come.iter().any(|(name, _)| *name == spec.name) || spec.name == method::ENGINE_HELLO {
+                continue;
+            }
+            // Parameters no method takes: the answer is about them, and not about the build.
+            let response = call(&client, 50, spec.name, json!({ "nonsense": true })).await;
+            assert_ne!(error_code(&response), ErrorCode::Unsupported, "{}", spec.name);
+        }
+    });
+    host.shutdown();
+}
+
+#[cfg(not(feature = "engine"))]
 #[test]
 fn a_topic_this_build_sends_nothing_of_cannot_be_subscribed_to() {
     let folder = test_support::scratch_dir();
@@ -510,6 +589,10 @@ fn engine_info_reports_the_schema_and_folders_in_use() {
     let expected = paths_in(folder.path());
     assert_eq!(info.schema_version, storage::LATEST_SCHEMA_VERSION);
     assert_eq!(info.protocol, 1);
+    assert_eq!(info.capabilities, capabilities());
+    // An engine that runs downloads says the mode it is in; one that runs none has none.
+    let mode = cfg!(feature = "engine").then_some(ipc_protocol::ResourceMode::Balanced);
+    assert_eq!(info.mode, mode);
     assert_eq!(Path::new(&info.paths.data_dir), expected.data_dir);
     assert_eq!(Path::new(&info.paths.database_file), expected.database_file());
     assert!(

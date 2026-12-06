@@ -19,6 +19,7 @@
 //! A program that holds the join reaches the database through the names this module passes on.
 
 use std::future::Future;
+use std::sync::Arc;
 
 use download_engine::records::{
     Change, Durability, Field, NewRecord, Record, RecordError, Records, Recovered,
@@ -41,7 +42,9 @@ const SHA_256: &str = "sha-256:";
 
 /// The records of an engine, kept in a database.
 pub struct SqliteRecords {
-    database: Database,
+    /// The database. Whoever serves the downloads of this engine holds it too: the records are
+    /// one thing, read and written from two sides.
+    database: Arc<Database>,
     /// The engine calls from threads that may block. A call to the database is waited for there.
     runtime: Handle,
     /// How much of the history of the downloads a start leaves (docs/database.md, section 8).
@@ -55,6 +58,15 @@ impl SqliteRecords {
     ///
     /// If called outside a tokio runtime.
     pub fn new(database: Database) -> Self {
+        Self::sharing(Arc::new(database))
+    }
+
+    /// The records in a database that somebody else holds as well.
+    ///
+    /// # Panics
+    ///
+    /// If called outside a tokio runtime.
+    pub fn sharing(database: Arc<Database>) -> Self {
         Self {
             database,
             runtime: Handle::current(),
@@ -70,7 +82,7 @@ impl SqliteRecords {
         self
     }
 
-    pub const fn database(&self) -> &Database {
+    pub fn database(&self) -> &Database {
         &self.database
     }
 
@@ -132,7 +144,7 @@ const fn seconds(milliseconds: i64) -> i64 {
     milliseconds.div_euclid(1_000)
 }
 
-fn new_download(new: &NewRecord) -> NewDownload {
+pub(crate) fn new_download(new: &NewRecord) -> NewDownload {
     NewDownload {
         url: new.url.clone(),
         wanted_name: new.wanted_name.clone(),
@@ -148,6 +160,10 @@ fn new_download(new: &NewRecord) -> NewDownload {
         }),
         size_cap: new.size_cap,
         max_connections: new.max_connections,
+        // A download the engine puts on record by itself has no priority of its own and is to
+        // run: who wants either otherwise puts the download on record itself (`asked`).
+        priority: ipc_protocol::Priority::Normal,
+        paused: false,
     }
 }
 

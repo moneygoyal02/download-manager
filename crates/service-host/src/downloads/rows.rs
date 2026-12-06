@@ -1,0 +1,377 @@
+//! A record of the database as the protocol describes it: the row a list shows, and everything
+//! that is on record of one download (docs/api.md, section 1.9).
+//!
+//! Field for field, and nothing is made up on the way. A number is what is on record; a word is
+//! the word on record. What a record does not hold, a credential or a byte of a file, has no
+//! field on either side.
+
+use ipc_protocol::{
+    DownloadDetail, DownloadSummary, FilePart, HistoryEntry, MAX_SAFE_INTEGER, ReferenceDigest,
+};
+use storage::{DownloadRecord, DownloadRow, EventRow};
+
+/// A number of a record as the protocol carries it. Every whole number of the protocol is
+/// exact as a JavaScript number; the engine takes no file whose size is not, so nothing on
+/// record is larger. A number that were would be said as the largest that can be said.
+fn exact(number: u64) -> u64 {
+    number.min(MAX_SAFE_INTEGER)
+}
+
+/// A number the database keeps signed, which is never below nothing: a number of a download,
+/// or a moment in milliseconds since 1970.
+fn unsigned(number: i64) -> u64 {
+    exact(u64::try_from(number).unwrap_or(0))
+}
+
+/// The row of a download as a list shows it.
+pub(crate) fn summary(row: &DownloadRow) -> DownloadSummary {
+    DownloadSummary {
+        id: unsigned(row.id),
+        url: row.url.clone(),
+        // Until a name is known the record holds none, and the row says nothing.
+        file_name: Some(row.file_name.clone()).filter(|name| !name.is_empty()),
+        folder: row.destination.clone(),
+        state: row.status,
+        total_size: row.total_size.map(exact),
+        downloaded_size: exact(row.downloaded_size),
+        content_type: row.content_type.clone(),
+        priority: row.priority,
+        error: row.error_code,
+        attention: row.attention_kind,
+        range_support: row.range_support,
+        integrity: row.integrity,
+        added_at: unsigned(row.created_at),
+        completed_at: row.completed_at.map(unsigned),
+        next_retry_at: row.next_retry_at.map(unsigned),
+    }
+}
+
+/// Everything that is on record of one download, with the newest entries of its history.
+pub(crate) fn detail(record: &DownloadRecord, history: &[EventRow]) -> DownloadDetail {
+    let row = &record.row;
+    DownloadDetail {
+        download: summary(row),
+        // A part is on record with the gap behind it. What a client is told of is the part.
+        parts: record
+            .segments
+            .iter()
+            .filter(|segment| segment.completed > 0)
+            .map(|segment| FilePart {
+                start: exact(segment.start),
+                length: exact(segment.completed),
+            })
+            .collect(),
+        history: history.iter().map(entry).collect(),
+        error_detail: row.error_detail.clone(),
+        final_url: row.final_url.clone(),
+        referrer: row.referrer.clone(),
+        partial_path: row.part_path.clone(),
+        identity: row.identity,
+        generation: exact(row.generation),
+        retry_count: row.retry_count,
+        max_connections: row.max_connections,
+        conflict_policy: row.conflict_policy,
+        size_cap: row.size_cap.map(exact),
+        reference_digest: row
+            .expected_digest
+            .clone()
+            .zip(row.digest_origin)
+            .map(|(digest, origin)| ReferenceDigest { digest, origin }),
+        computed_digest: row.actual_digest.clone(),
+        private_allowed: row.private_allowed,
+    }
+}
+
+/// One entry of the history. A change of state says the state and what was named with it; an
+/// entry whose details this build cannot read says when and what kind, and no more.
+fn entry(event: &EventRow) -> HistoryEntry {
+    let change = event.state_change().ok().flatten();
+    HistoryEntry {
+        at: unsigned(event.at),
+        kind: event.kind,
+        state: change.map(|change| change.state),
+        error: change.and_then(|change| change.error),
+        attention: change.and_then(|change| change.attention),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ipc_protocol::{
+        AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode, HistoryKind, IdentityStrength,
+        IntegrityLevel, Priority, RangeSupport,
+    };
+    use storage::{RequestedBy, SegmentRow};
+
+    use super::*;
+
+    fn row() -> DownloadRow {
+        DownloadRow {
+            id: 17,
+            url: "https://files.example/get?id=7".to_owned(),
+            file_name: String::new(),
+            base_name: None,
+            destination: "D:\\Films".to_owned(),
+            total_size: None,
+            downloaded_size: 0,
+            status: DownloadState::Queued,
+            created_at: 1_796_556_000_123,
+            updated_at: 1_796_556_000_456,
+            etag: None,
+            last_modified: None,
+            content_type: None,
+            error_code: None,
+            error_detail: None,
+            attention_kind: None,
+            final_url: None,
+            referrer: None,
+            part_path: None,
+            completed_at: None,
+            range_support: RangeSupport::Unknown,
+            identity: IdentityStrength::None,
+            generation: 0,
+            max_connections: None,
+            priority: Priority::Normal,
+            conflict_policy: ConflictPolicy::Ask,
+            expected_digest: None,
+            digest_origin: None,
+            actual_digest: None,
+            integrity: IntegrityLevel::Pending,
+            retry_count: 0,
+            next_retry_at: None,
+            clean_stop: true,
+            part_fingerprint: None,
+            requested_by: RequestedBy::Typed,
+            size_cap: None,
+            volume_syncs: true,
+            private_allowed: false,
+        }
+    }
+
+    #[test]
+    fn a_download_that_was_just_added_says_what_is_known_and_leaves_the_rest_out() {
+        let said = summary(&row());
+        assert_eq!(
+            serde_json::to_value(&said).unwrap(),
+            serde_json::json!({
+                "id": 17,
+                "url": "https://files.example/get?id=7",
+                "folder": "D:\\Films",
+                "state": "queued",
+                "downloaded_size": 0,
+                "priority": "normal",
+                "range_support": "unknown",
+                "integrity": "pending",
+                "added_at": 1_796_556_000_123_u64,
+            })
+        );
+    }
+
+    #[test]
+    fn a_row_says_every_field_a_list_shows_as_it_is_on_record() {
+        let waiting = DownloadRow {
+            file_name: "film (1).mkv".to_owned(),
+            base_name: Some("film.mkv".to_owned()),
+            total_size: Some(5_000_000_000),
+            downloaded_size: 1_250_000_000,
+            status: DownloadState::NeedsAttention,
+            content_type: Some("video/x-matroska".to_owned()),
+            error_code: Some(ErrorCode::DiskFull),
+            error_detail: Some("the volume has no room".to_owned()),
+            attention_kind: Some(AttentionKind::DiskFull),
+            range_support: RangeSupport::Yes,
+            priority: Priority::High,
+            next_retry_at: Some(1_796_556_060_000),
+            ..row()
+        };
+        let said = summary(&waiting);
+        assert_eq!(said.file_name.as_deref(), Some("film (1).mkv"));
+        assert_eq!(
+            (said.total_size, said.downloaded_size),
+            (Some(5_000_000_000), 1_250_000_000)
+        );
+        assert_eq!(
+            (said.state, said.error, said.attention),
+            (
+                DownloadState::NeedsAttention,
+                Some(ErrorCode::DiskFull),
+                Some(AttentionKind::DiskFull)
+            )
+        );
+        assert_eq!(
+            (said.priority, said.range_support, said.next_retry_at),
+            (Priority::High, RangeSupport::Yes, Some(1_796_556_060_000))
+        );
+        // What a list does not show is not in the row: why exactly, and the name before a
+        // number was added to it.
+        let written = serde_json::to_string(&said).unwrap();
+        assert!(
+            !written.contains("no room") && !written.contains("film.mkv"),
+            "{written}"
+        );
+
+        let completed = DownloadRow {
+            status: DownloadState::Completed,
+            completed_at: Some(1_796_556_090_000),
+            integrity: IntegrityLevel::HashVerified,
+            ..row()
+        };
+        let said = summary(&completed);
+        assert_eq!(
+            (said.completed_at, said.integrity),
+            (Some(1_796_556_090_000), IntegrityLevel::HashVerified)
+        );
+    }
+
+    #[test]
+    fn no_number_that_is_said_is_beyond_what_the_protocol_can_carry() {
+        let odd = DownloadRow {
+            // What no engine writes: numbers a database could hold all the same.
+            id: -4,
+            total_size: Some(u64::MAX),
+            downloaded_size: MAX_SAFE_INTEGER + 1,
+            created_at: -1,
+            completed_at: Some(i64::MAX),
+            ..row()
+        };
+        let said = summary(&odd);
+        assert_eq!(
+            (
+                said.id,
+                said.total_size,
+                said.downloaded_size,
+                said.added_at,
+                said.completed_at
+            ),
+            (
+                0,
+                Some(MAX_SAFE_INTEGER),
+                MAX_SAFE_INTEGER,
+                0,
+                Some(MAX_SAFE_INTEGER)
+            )
+        );
+    }
+
+    #[test]
+    fn the_detail_holds_the_parts_the_history_and_what_the_download_was_given() {
+        let digest = format!("sha-256:{}", "ab".repeat(32));
+        let record = DownloadRecord {
+            row: DownloadRow {
+                status: DownloadState::Paused,
+                total_size: Some(3_000),
+                downloaded_size: 1_500,
+                error_detail: Some("the connection was reset".to_owned()),
+                final_url: Some("https://cdn.example/film.mkv?…".to_owned()),
+                referrer: Some("https://files.example/page".to_owned()),
+                part_path: Some("D:\\Films\\film.mkv.1a2b.dlmpart".to_owned()),
+                identity: IdentityStrength::Strong,
+                generation: 2,
+                retry_count: 3,
+                max_connections: Some(4),
+                conflict_policy: ConflictPolicy::Rename,
+                size_cap: Some(4_000),
+                expected_digest: Some(digest.clone()),
+                digest_origin: Some(DigestOrigin::User),
+                private_allowed: true,
+                ..row()
+            },
+            segments: vec![
+                SegmentRow {
+                    start: 0,
+                    end: 999,
+                    completed: 1_000,
+                },
+                // A part that is planned and holds nothing yet is no part of the file.
+                SegmentRow {
+                    start: 1_000,
+                    end: 1_999,
+                    completed: 0,
+                },
+                SegmentRow {
+                    start: 2_000,
+                    end: 2_999,
+                    completed: 500,
+                },
+            ],
+        };
+        let event = |id: i64, kind: HistoryKind, details: Option<&str>| EventRow {
+            id,
+            download_id: Some(17),
+            kind,
+            at: 1_796_556_000_000 + id,
+            details: details.map(str::to_owned),
+        };
+        let history = [
+            event(1, HistoryKind::Added, None),
+            event(
+                2,
+                HistoryKind::State,
+                Some(r#"{"state":"needs_attention","error":"disk_full","attention":"disk_full"}"#),
+            ),
+            event(3, HistoryKind::State, Some(r#"{"state":"paused"}"#)),
+            // Written by a build to come, in words this one does not know.
+            event(4, HistoryKind::State, Some(r#"{"state":"levitating"}"#)),
+        ];
+
+        let said = detail(&record, &history);
+        assert_eq!(said.download.id, 17);
+        assert_eq!(
+            said.parts,
+            [
+                FilePart {
+                    start: 0,
+                    length: 1_000
+                },
+                FilePart {
+                    start: 2_000,
+                    length: 500
+                }
+            ]
+        );
+        assert_eq!(
+            said.history
+                .iter()
+                .map(|entry| (entry.kind, entry.state, entry.error, entry.attention))
+                .collect::<Vec<_>>(),
+            [
+                (HistoryKind::Added, None, None, None),
+                (
+                    HistoryKind::State,
+                    Some(DownloadState::NeedsAttention),
+                    Some(ErrorCode::DiskFull),
+                    Some(AttentionKind::DiskFull)
+                ),
+                (HistoryKind::State, Some(DownloadState::Paused), None, None),
+                (HistoryKind::State, None, None, None),
+            ]
+        );
+        assert_eq!(said.history[2].at, 1_796_556_000_003);
+        assert_eq!(said.error_detail.as_deref(), Some("the connection was reset"));
+        assert_eq!(
+            said.partial_path.as_deref(),
+            Some("D:\\Films\\film.mkv.1a2b.dlmpart")
+        );
+        assert_eq!(
+            (
+                said.identity,
+                said.generation,
+                said.retry_count,
+                said.max_connections
+            ),
+            (IdentityStrength::Strong, 2, 3, Some(4))
+        );
+        assert_eq!(
+            (said.conflict_policy, said.size_cap, said.private_allowed),
+            (ConflictPolicy::Rename, Some(4_000), true)
+        );
+        assert_eq!(
+            said.reference_digest,
+            Some(ReferenceDigest {
+                digest,
+                origin: DigestOrigin::User
+            })
+        );
+        assert_eq!(said.computed_digest, None);
+    }
+}

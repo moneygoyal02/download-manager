@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Instant;
 
-use ipc_protocol::{ConflictPolicy, DownloadState, IdentityStrength, IntegrityLevel, RangeSupport};
+use ipc_protocol::{ConflictPolicy, DownloadState, IdentityStrength, IntegrityLevel, Priority, RangeSupport};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use rusqlite::{Connection, StatementStatus, params, params_from_iter};
@@ -560,6 +560,8 @@ fn wanted(url: &str, name: Option<&str>) -> NewDownload {
         expected_digest: None,
         size_cap: None,
         max_connections: None,
+        priority: Priority::Normal,
+        paused: false,
     }
 }
 
@@ -1659,9 +1661,10 @@ fn log_bytes_for_the_life_of_a_download(path: &Path) -> u64 {
         let name = format!("{}-{life}.iso", numbers.one_of(&WORDS));
         let address = format!("https://{}/pub/{life}/{name}?token=abc", numbers.one_of(&HOSTS));
         let bytes = numbers.below(10_000_000_000) + 3;
-        let id = downloads::add(&mut connection, &wanted(&address, None), now).unwrap();
+        let id = downloads::add(&mut connection, &[wanted(&address, None)], 0, now).unwrap()[0].id;
         let write = |connection: &mut Connection, patch: DownloadPatch| {
-            assert!(downloads::update(connection, id, &patch, Durability::Normal, now).unwrap());
+            let written = downloads::update(connection, &[(id, patch)], Durability::Normal, now).unwrap();
+            assert!(written[0].is_some());
         };
 
         write(

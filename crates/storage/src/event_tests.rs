@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ipc_protocol::{AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode};
+use ipc_protocol::{AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode, Priority};
 use rusqlite::Connection;
 
 use crate::{
@@ -37,6 +37,8 @@ fn plain(url: &str) -> NewDownload {
         expected_digest: None,
         size_cap: None,
         max_connections: None,
+        priority: Priority::Normal,
+        paused: false,
     }
 }
 

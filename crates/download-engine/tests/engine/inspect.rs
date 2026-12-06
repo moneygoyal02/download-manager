@@ -1,7 +1,7 @@
 //! The advisory preflight (docs/phase-4a-plan.md, section 7.2: Missing HEAD).
 
 use crate::common::{Lab, assert_headers_are_the_documented_ones, assert_talked_only_to, file_server};
-use download_engine::{ErrorCode, IdentityStrength, RangeSupport, RequestOrigin};
+use download_engine::{ErrorCode, IdentityStrength, LARGEST_FILE, RangeSupport, RequestOrigin};
 use test_support::{Content, FileResource, Ranges, Reply, TestServer};
 
 #[tokio::test]
@@ -263,6 +263,46 @@ async fn failures_are_reported_with_their_codes_and_not_retried() {
     for lab in [&lab, &looking_up] {
         assert!(lab.clock.waits().is_empty());
         assert!(lab.files().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_preflight_is_refused_for_a_size_the_engine_takes_of_no_file() {
+    let content = Content::new(219, 1_000);
+    // Stated by the answer to a HEAD, and by the answer to a request for one byte.
+    for head_refused in [false, true] {
+        for (stated, taken) in [(LARGEST_FILE, true), (LARGEST_FILE + 1, false)] {
+            let file = FileResource::new(content);
+            let server = TestServer::start(move |request| {
+                if request.method == "HEAD" {
+                    if head_refused {
+                        return Reply::empty(405);
+                    }
+                    return file
+                        .respond(request)
+                        .replacing_header("Content-Length", &stated.to_string());
+                }
+                file.respond(request)
+                    .replacing_header("Content-Range", &format!("bytes 0-0/{stated}"))
+            });
+            let lab = Lab::new();
+
+            let answer = lab
+                .engine()
+                .inspect(&server.url("/huge.bin"), RequestOrigin::Typed)
+                .await;
+
+            if taken {
+                // The largest number the protocol can carry is a size like any other.
+                assert_eq!(answer.unwrap().total, Some(stated), "{head_refused}");
+            } else {
+                let failure = answer.unwrap_err();
+                assert_eq!(failure.code, ErrorCode::SizeLimit, "{head_refused}");
+                assert!(failure.detail.contains("9007199254740992"), "{failure}");
+            }
+            assert_eq!(server.requests().len(), if head_refused { 2 } else { 1 });
+            assert!(lab.files().is_empty());
+        }
     }
 }
 

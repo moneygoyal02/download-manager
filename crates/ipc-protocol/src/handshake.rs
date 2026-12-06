@@ -23,6 +23,10 @@ pub enum Role {
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
     Settings,
+    /// The download service: the methods `downloads.*`, `engine.set_mode` and
+    /// `engine.shutdown`, and the topics `downloads` and `progress`. An engine that does not
+    /// list it answers them with `unsupported`.
+    Downloads,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -7,10 +7,10 @@
 
 use ipc_protocol::{
     AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel,
-    RangeSupport,
+    Priority, RangeSupport,
 };
 use rusqlite::types::Value;
-use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
+use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 
 use crate::StorageError;
 use crate::events::{self, EventKind, StateChange};
@@ -103,6 +103,27 @@ impl RequestedBy {
     }
 }
 
+/// A priority as the number the table holds: a download waits behind those of a higher number
+/// (docs/roadmap.md, D51).
+const fn priority_number(priority: Priority) -> i64 {
+    match priority {
+        Priority::Low => -1,
+        Priority::Normal => 0,
+        Priority::High => 1,
+    }
+}
+
+/// The priority a number of the table stands for. The table takes any whole number, and a build
+/// to come may write others than the three of today: one below nothing is low and one above it
+/// is high, so that such a download keeps its side of the ordinary ones.
+const fn priority_of(number: i64) -> Priority {
+    match number {
+        ..0 => Priority::Low,
+        0 => Priority::Normal,
+        1.. => Priority::High,
+    }
+}
+
 /// The digest the finished file must have, with where it came from. The two are on record
 /// together or not at all, and the table holds them to that.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +160,10 @@ pub struct NewDownload {
     pub expected_digest: Option<ReferenceDigest>,
     pub size_cap: Option<u64>,
     pub max_connections: Option<u32>,
+    /// Places are given by priority, and then in the order of asking.
+    pub priority: Priority,
+    /// The download is recorded as `paused` and waits to be resumed. Otherwise it is `queued`.
+    pub paused: bool,
 }
 
 /// A part of a file that is on the disk for sure, with the gap behind it.
@@ -183,6 +208,7 @@ pub struct DownloadRow {
     pub identity: IdentityStrength,
     pub generation: u64,
     pub max_connections: Option<u32>,
+    pub priority: Priority,
     pub conflict_policy: ConflictPolicy,
     pub expected_digest: Option<String>,
     /// Where `expected_digest` came from. There with it, and only with it.
@@ -385,6 +411,41 @@ impl DownloadPatch {
         self.set("conflict_policy", text(policy.as_str()))
     }
 
+    /// Places are given by priority, and then in the order of asking.
+    #[must_use]
+    pub fn priority(self, priority: Priority) -> Self {
+        self.set("priority", Value::Integer(priority_number(priority)))
+    }
+
+    /// The most connections the download may have, where it has a number of its own; `None`
+    /// for as many as the mode allows.
+    #[must_use]
+    pub fn max_connections(self, limit: Option<u32>) -> Self {
+        self.set(
+            "max_connections",
+            limit.map_or(Value::Null, |limit| Value::Integer(i64::from(limit.max(1)))),
+        )
+    }
+
+    /// The folder the file goes into, absolute. For a download of which nothing is on the disk:
+    /// a file that exists is not moved by this.
+    #[must_use]
+    pub fn destination(self, folder: &str) -> Self {
+        self.set("destination", text(folder))
+    }
+
+    /// The name the user wants the file to have, or that the user wants none: the server's
+    /// proposal, or the address, then decides. For a download that has no file yet; the name of
+    /// a file that exists is written with [`DownloadPatch::file_name`]. The second form of the
+    /// name is written with it, as wherever a name is written.
+    #[must_use]
+    pub fn wanted_name(self, name: Option<&str>) -> Self {
+        let name = name.unwrap_or_default();
+        self.set("filename", text(name))
+            .set("name_folded", text(&folded_name(name)))
+            .set("base_name", Value::Null)
+    }
+
     /// The digest the finished file must have and where it came from, or that there is none.
     #[must_use]
     pub fn expected_digest(self, digest: Option<(&str, DigestOrigin)>) -> Self {
@@ -501,8 +562,16 @@ fn with_durability<T>(
     }
 }
 
-/// Records a new download as `queued` and returns its id. Written with full durability.
-pub(crate) fn add(connection: &mut Connection, new: &NewDownload, now: i64) -> Result<i64, StorageError> {
+/// The highest number a download on record has; nothing, if none is on record.
+pub(crate) fn highest_id(connection: &Connection) -> Result<i64, StorageError> {
+    Ok(connection
+        .prepare_cached("SELECT coalesce(max(id), 0) FROM downloads")?
+        .query_row([], |row| row.get(0))?)
+}
+
+/// Writes the record of a new download under the number `id` inside an open transaction, with
+/// the rows of `events` that say what happened.
+fn insert(transaction: &Transaction<'_>, id: i64, new: &NewDownload, now: i64) -> Result<(), StorageError> {
     check_text("url", &new.url)?;
     check_text("destination", &new.destination)?;
     let wanted_name = new.wanted_name.as_deref().unwrap_or_default();
@@ -517,36 +586,88 @@ pub(crate) fn add(connection: &mut Connection, new: &NewDownload, now: i64) -> R
         Some(cap) => whole(cap, "size_cap")?,
         None => Value::Null,
     };
+    let status = if new.paused {
+        DownloadState::Paused
+    } else {
+        DownloadState::Queued
+    };
 
+    transaction
+        .prepare_cached(
+            "INSERT INTO downloads
+               (id, url, filename, name_folded, destination, status, created_at, updated_at, url_hash,
+                referrer, conflict_policy, expected_digest, digest_origin, max_connections, origin,
+                size_cap, priority)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+        )?
+        .execute(params![
+            id,
+            new.url,
+            wanted_name,
+            folded_name(wanted_name),
+            new.destination,
+            status.as_str(),
+            now,
+            url_hash(&new.url),
+            new.referrer,
+            new.conflict_policy.as_str(),
+            new.expected_digest.as_ref().map(|digest| digest.text.as_str()),
+            new.expected_digest.as_ref().map(|digest| digest.origin.as_str()),
+            new.max_connections,
+            new.requested_by.as_str(),
+            size_cap,
+            priority_number(new.priority),
+        ])?;
+    // The record and the row that says it was added are there together, or neither is.
+    events::insert(transaction, Some(id), EventKind::Added, None, now)?;
+    if new.paused {
+        // A download that is added as paused is in a state nobody has brought it to by a
+        // command, and its history says so like any other change of state.
+        let paused = events::state_details(&StateChange {
+            state: DownloadState::Paused,
+            error: None,
+            attention: None,
+        })?;
+        events::insert(transaction, Some(id), EventKind::State, Some(&paused), now)?;
+    }
+    Ok(())
+}
+
+/// The row of a download that this transaction has just written.
+fn written(transaction: &Transaction<'_>, id: i64) -> Result<DownloadRow, StorageError> {
+    row(transaction, id)?.ok_or(StorageError::Unreadable {
+        column: "id",
+        value: id.to_string(),
+    })
+}
+
+/// Records new downloads, each as `queued` or `paused`, in one transaction: all of them, or
+/// none. Returns their rows in the order given. Written with full durability.
+///
+/// The numbers they get follow `after`, the highest number the caller knows to have been given,
+/// and the highest on record, whichever is higher. The table by itself would give the number
+/// after the highest on record, and so give a number again whose download was the newest and
+/// has been removed.
+pub(crate) fn add(
+    connection: &mut Connection,
+    new: &[NewDownload],
+    after: i64,
+    now: i64,
+) -> Result<Vec<DownloadRow>, StorageError> {
     with_durability(connection, Durability::Full, |connection| {
         let transaction = connection.transaction()?;
-        transaction.execute(
-            "INSERT INTO downloads
-               (url, filename, name_folded, destination, status, created_at, updated_at, url_hash,
-                referrer, conflict_policy, expected_digest, digest_origin, max_connections, origin,
-                size_cap)
-             VALUES (?1, ?2, ?3, ?4, 'queued', ?5, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-            params![
-                new.url,
-                wanted_name,
-                folded_name(wanted_name),
-                new.destination,
-                now,
-                url_hash(&new.url),
-                new.referrer,
-                new.conflict_policy.as_str(),
-                new.expected_digest.as_ref().map(|digest| digest.text.as_str()),
-                new.expected_digest.as_ref().map(|digest| digest.origin.as_str()),
-                new.max_connections,
-                new.requested_by.as_str(),
-                size_cap,
-            ],
-        )?;
-        let id = transaction.last_insert_rowid();
-        // The record and the row that says it was added are there together, or neither is.
-        events::insert(&transaction, Some(id), EventKind::Added, None, now)?;
+        let mut id = after.max(highest_id(&transaction)?);
+        let mut rows = Vec::with_capacity(new.len());
+        for one in new {
+            id = id.checked_add(1).ok_or(StorageError::OutOfRange {
+                column: "id",
+                value: u64::MAX,
+            })?;
+            insert(&transaction, id, one, now)?;
+            rows.push(written(&transaction, id)?);
+        }
         transaction.commit()?;
-        Ok(id)
+        Ok(rows)
     })
 }
 
@@ -618,19 +739,52 @@ fn apply(
     Ok(true)
 }
 
-/// Writes `patch` to the record of one download, in one transaction.
+/// Writes patches to the records of downloads, in one transaction: all that can be applied, or
+/// none if one of them cannot be written. Returns, for each, the row as the write left it, read
+/// in the transaction that wrote it; `None` for a download that was not there, or not in the
+/// generation its patch asked for.
 pub(crate) fn update(
     connection: &mut Connection,
-    id: i64,
-    patch: &DownloadPatch,
+    changes: &[(i64, DownloadPatch)],
     durability: Durability,
     now: i64,
-) -> Result<bool, StorageError> {
+) -> Result<Vec<Option<DownloadRow>>, StorageError> {
     with_durability(connection, durability, |connection| {
         let transaction = connection.transaction()?;
-        let applied = apply(&transaction, id, patch, now)?;
+        let mut rows = Vec::with_capacity(changes.len());
+        for (id, patch) in changes {
+            rows.push(if apply(&transaction, *id, patch, now)? {
+                Some(written(&transaction, *id)?)
+            } else {
+                None
+            });
+        }
         transaction.commit()?;
-        Ok(applied)
+        Ok(rows)
+    })
+}
+
+/// Takes downloads off the record, each with the parts of its file, its history and its sealed
+/// secret: the tables that refer to a download let their rows go with it. One transaction, with
+/// full durability. Returns the rows as they were; `None` for a number that was not on record.
+pub(crate) fn remove(
+    connection: &mut Connection,
+    ids: &[i64],
+) -> Result<Vec<Option<DownloadRow>>, StorageError> {
+    with_durability(connection, Durability::Full, |connection| {
+        let transaction = connection.transaction()?;
+        let mut rows = Vec::with_capacity(ids.len());
+        for id in ids {
+            let before = row(&transaction, *id)?;
+            if before.is_some() {
+                transaction
+                    .prepare_cached("DELETE FROM downloads WHERE id = ?1")?
+                    .execute(params![id])?;
+            }
+            rows.push(before);
+        }
+        transaction.commit()?;
+        Ok(rows)
     })
 }
 
@@ -660,7 +814,7 @@ pub(crate) const COLUMNS: &str = "id, url, filename, base_name, destination, tot
      attention_kind, final_url, referrer, part_path, completed_at, range_support, identity, \
      generation, max_connections, conflict_policy, expected_digest, digest_origin, actual_digest, \
      integrity, retry_count, next_retry_at, clean_stop, part_fingerprint, origin, size_cap, \
-     volume_syncs, private_allowed";
+     volume_syncs, private_allowed, priority";
 
 /// The place of a column in a row that was read with [`COLUMNS`]. It is worked out when the
 /// crate is built: a row is read by places, which costs nothing, where reading it by names
@@ -787,6 +941,7 @@ fn read_row(row: &Row<'_>) -> Result<DownloadRow, StorageError> {
                 })
             })
             .transpose()?,
+        priority: priority_of(row.get(const { place("priority") })?),
         conflict_policy: word(
             "conflict_policy",
             &conflict_policy,
@@ -862,6 +1017,45 @@ pub(crate) fn load(connection: &Connection, id: i64) -> Result<Option<DownloadRe
         });
     }
     Ok(Some(DownloadRecord { row, segments }))
+}
+
+/// The rows of the downloads of these numbers, in the order given. `None` for a number that is
+/// not on record.
+pub(crate) fn rows(connection: &Connection, ids: &[i64]) -> Result<Vec<Option<DownloadRow>>, StorageError> {
+    ids.iter().map(|id| row(connection, *id)).collect()
+}
+
+/// For each address, the number of the download that has it on record, the oldest if several
+/// have; `None` if none has. An address is on record as it was given, without credentials, and
+/// is looked for as it is written: every byte of it.
+pub(crate) fn find_by_url(
+    connection: &Connection,
+    urls: &[String],
+) -> Result<Vec<Option<i64>>, StorageError> {
+    // The index holds the hash. Addresses that share one are told apart by the text.
+    let mut statement = connection
+        .prepare_cached("SELECT id FROM downloads WHERE url_hash = ?1 AND url = ?2 ORDER BY id LIMIT 1")?;
+    urls.iter()
+        .map(|url| {
+            statement
+                .query_row(params![url_hash(url), url], |row| row.get::<_, i64>(0))
+                .optional()
+                .map_err(StorageError::from)
+        })
+        .collect()
+}
+
+/// The downloads that wait for a place, in the order of their numbers, each with its priority.
+pub(crate) fn queued(connection: &Connection) -> Result<Vec<(i64, Priority)>, StorageError> {
+    let mut statement = connection
+        .prepare_cached("SELECT id, priority FROM downloads WHERE status = 'queued' ORDER BY id")?;
+    let found = statement.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))?;
+    let mut waiting = Vec::new();
+    for one in found {
+        let (id, priority) = one?;
+        waiting.push((id, priority_of(priority)));
+    }
+    Ok(waiting)
 }
 
 /// Every download on record, in the order in which they were added.

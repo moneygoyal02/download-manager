@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use ipc_protocol::{
     AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel,
-    RangeSupport, Settings, SettingsPatch, Theme,
+    Priority, RangeSupport, Settings, SettingsPatch, Theme,
 };
 use rusqlite::Connection;
 
@@ -36,6 +36,8 @@ fn plain(url: &str) -> NewDownload {
         expected_digest: None,
         size_cap: None,
         max_connections: None,
+        priority: Priority::Normal,
+        paused: false,
     }
 }
 
@@ -61,6 +63,8 @@ async fn a_new_download_is_recorded_as_queued_with_what_was_asked_for() {
         }),
         size_cap: Some(5_000_000_000),
         max_connections: Some(4),
+        priority: Priority::Normal,
+        paused: false,
     };
     let id = database.add_download(asked.clone()).await.unwrap();
     let record = database.download(id).await.unwrap().unwrap();

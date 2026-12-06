@@ -14,10 +14,11 @@ use network_manager::{
     ResponseHead, check_partial, fetch, parse_url, status_error,
 };
 
+use crate::asking::url_refusal;
 use crate::config::{EngineConfig, Environment};
 use crate::coordinator::{Halt, new_session};
 use crate::naming::{NameSources, choose_file_name, hides_an_executable};
-use crate::types::Failure;
+use crate::types::{Failure, LARGEST_FILE};
 
 /// What a server says about a file before any of it is fetched.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,8 +56,9 @@ pub struct Inspection {
 /// # Errors
 ///
 /// `url_invalid` for an address the engine does not accept; `proxy_setting` if the engine follows
-/// the system's setting for proxies and that setting cannot be followed; otherwise the failure of
-/// the request, or what the server's status means.
+/// the system's setting for proxies and that setting cannot be followed; `size_limit` if the
+/// server states a size the engine takes of no file; otherwise the failure of the request, or
+/// what the server's status means.
 pub(crate) async fn inspect(
     config: &EngineConfig,
     environment: &Environment,
@@ -64,7 +66,7 @@ pub(crate) async fn inspect(
     url: &str,
     origin: RequestOrigin,
 ) -> Result<Inspection, Failure> {
-    let parsed = parse_url(url).map_err(|error| Failure::new(ErrorCode::UrlInvalid, error.to_string()))?;
+    let parsed = parse_url(url).map_err(|error| url_refusal(&error))?;
     // A preflight opens a connection like any download, and needs a permit for it like any.
     let (session, proxy_notes) = match new_session(config, environment, origin, connections.register(1)).await
     {
@@ -115,6 +117,16 @@ pub(crate) async fn inspect(
         }
         status => return Err(status_error(status, false).into()),
     };
+
+    // What a download of this file would be refused for, the preflight is refused for.
+    if let Some(total) = answer.total
+        && total > LARGEST_FILE
+    {
+        return Err(Failure::new(
+            ErrorCode::SizeLimit,
+            format!("the file is {total} bytes long; the limit is {LARGEST_FILE}"),
+        ));
+    }
 
     let url_segment = answer.head.url.last_path_segment();
     let file_name = choose_file_name(&NameSources {

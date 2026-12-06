@@ -3496,6 +3496,7 @@ dependencies = [
  "download-engine",
  "ipc-protocol",
  "platform-services",
+ "proptest",
  "serde",
  "serde_json",
  "storage",

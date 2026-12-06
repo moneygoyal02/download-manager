@@ -14,6 +14,7 @@
 #![allow(clippy::unwrap_used)]
 
 mod common;
+mod keeper;
 mod pausing;
 mod privacy;
 mod proxied;

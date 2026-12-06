@@ -26,8 +26,10 @@ pub enum Mode {
 /// What a mode sets.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ModeSettings {
-    /// How many downloads may be active at once. Admitting downloads is the work of the queues,
-    /// which arrive in Phase 6; until then nothing holds a caller to this number.
+    /// How many downloads may be at work at once. The engine itself holds nobody to this number:
+    /// whoever runs it gives the places. The download service does since Phase 5A, by priority
+    /// and then in the order of asking (docs/roadmap.md, D51); the queues of Phase 6 take the
+    /// rule over.
     pub active_downloads: u32,
     /// The most connections one download may have.
     pub connections_per_download: u32,

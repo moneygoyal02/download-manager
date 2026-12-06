@@ -26,7 +26,7 @@ pub use map::{
     MapError, SMALLEST_SEGMENT, Segment, SegmentId, SegmentMap, StoredPart, WorkerId, held_ranges,
     stored_parts,
 };
-pub use pool::{Block, BufferPool, GUARANTEED_BLOCKS, PoolShare, PoolStatistics};
+pub use pool::{Block, BufferPool, GUARANTEED_BLOCKS, PoolBytes, PoolShare, PoolStatistics};
 #[cfg(feature = "testing")]
 pub use sink::testing;
 pub use sink::{FileSink, PartialFile};

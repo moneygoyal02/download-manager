@@ -54,11 +54,22 @@
 
 | Component | Crate | Responsibility |
 |---|---|---|
-| Engine service | `download-engine` | Command handling, admission of downloads, start-up recovery, event fan-out |
+| Engine service | `service-host` (`src/downloads`), since step 5 of Phase 5A | Command handling, admission of downloads, start-up recovery, event fan-out. It is the one place that knows both the engine and the database (`architecture.md` §4, rule 4), and is described below |
 | Download coordinator | `download-engine` | One task per active download: state machine, segment workers, finalisation |
 | Segment map, writer pool, checkpointer | `segment-manager` | Range bookkeeping, buffer pool, positional writes, durability ordering. No network code |
 | HTTP client, URL policy, connection manager, limiter, retry classifier | `network-manager` | Requests, redirects, TLS, per-host state, token buckets, header parsing |
 | Resource controller | `resource-manager` | Modes and budgets, system sampling, the adaptive concurrency state machine |
+
+**The engine service, as built in step 5 of Phase 5A** (`phase-5a-plan.md` §4.1 and §4.2; what each method does is in `api.md` §1.9). It is one task of the host, beside the task that owns the sessions, so that everything that happens to a download happens in one order and no lock is needed.
+
+- **It puts a download on record itself and has the engine run it by taking it up.** The engine checks what was asked, as a download checks it before its first request (`Engine::check`), and the service writes the record, with the priority and the state that are not the engine's to know. A record that holds nothing is a download that has not begun: `Engine::resume` starts it. What is no part of a record, a user and a password, the service hands to the engine (`Engine::keep_credentials`).
+- **It gives the places.** The engine holds nobody to the ceiling on active downloads: it runs what it is told to run. The service keeps the line of those who wait and starts the next when a place is free (section 16).
+- **While a download is at work the engine writes its record, and nobody else writes its state.** The service tells a download at work to pause or to stop, and the engine writes what became of it. For a download that is not at work the service writes the state a command leads to.
+- **What it tells its clients comes from what was written.** The database tells the service of every write to a record, in the order of the writes, and each becomes an event. A state is never told before it is on the disk, and the order of the events is the order of the record.
+- **One follower for each download at work** holds the engine's handle of it, passes on what it is told, and reports its end. A download whose task ends without having put its end on record, which a fault inside the engine can cause, is put on record as failed (`internal`) by the service: its record would say for ever that it is at work.
+- **The numbers** are read from the engine at the rate of the mode, and only while a session asks for them (section 17).
+- **After a start** the records of the run before are sorted as section 9 has it, and everything that is to run asks for a place: first the downloads whose file was being finished, then by priority, and among downloads of one priority those that were at work before those that only waited.
+- **At the end** the engine ends every download in order (`Engine::end_in_order`), the service tells what that wrote, and the database is closed by the service, which is the last to hold it.
 
 ## 3. Download state machine
 
@@ -86,6 +97,8 @@ any non-terminal state --stop---> stopped     (started again only by an explicit
 | `completed` / `failed` | Terminal until the user acts |
 
 Every transition is one SQLite transaction (status change plus an `events` row) followed by one event to subscribers.
+
+As built in step 5 of Phase 5A: `queued` is the state of a download that waits for a place, and of one that is to run after the next start. A download that is paused, stopped or failed goes back to `queued` when it is resumed or started, and to `connecting` when its turn comes; one that waits for the user goes back when it is answered. What each command does in each state is the table of `api.md` §1.9. The engine writes the states of a download at work; the service writes the state of one that is not, and no command leads into a state that only the engine writes.
 
 ## 4. Learning what the server can do
 
@@ -573,7 +586,7 @@ Cases the table does not name, settled for Phase 4A:
 | A redirect to an address or scheme the policy refuses, or one that would carry credentials from `https` to `http` | `url_blocked` | Fail, naming the hop |
 | Brotli, zstd or an unknown content encoding | `encoding_unsupported` | Fail before anything is written |
 | Any other status | `http_error`, with the number | `408` and `425` are retried like a timeout. Other `5xx` are retried like `500`, except `501` and `505`. Everything else fails |
-| More bytes than an optional size cap allows | `size_limit` | Stop; the partial file is kept |
+| More bytes than an optional size cap allows; or, since step 5 of Phase 5A, a file of $2^{53}$ bytes or more, stated by a server or reached without one stating it: every whole number of the protocol is exact as a JavaScript number, and the size of a file is one of them (`api.md` §1.3; `LARGEST_FILE`). The preflight refuses such a file in the same code | `size_limit` | Stop; the partial file is kept |
 | A refused connection | `net_reset` | Backoff retry |
 
 Settled while building Phase 4A:
@@ -619,9 +632,14 @@ Decided with the same plan: a partial file that is gone (`part_missing`) waits f
 | Media jobs / threads per job | 1 / 1 | 1 / half the cores | 2 / cores − 1 |
 
 - Users may lower any ceiling in any mode and raise them in Performance up to 32 per download and 64 global.
-- What Phase 4B enforces of this table (decided with its plan, D29): the three connection ceilings, the starting connections, the required gain, the epoch, the buffer pool as the engine's, the write block and the rate of progress events. The ceiling on active downloads is admission and arrives with the queues of Phase 6. Decided on 2026-12-04 with the plan of Phase 5A (`phase-5a-plan.md`; `roadmap.md`, D50 to D56), not yet built (D51): the ceiling on active downloads is enforced in Phase 5A, by priority and then in the order of asking; a download that waits for its next attempt keeps its place, and one that is paused, stopped, waiting for the user, failed or complete has none. The queues of Phase 6 take the rule over. The engine's process priority arrives in Phase 7, when the engine is a process of its own. Checkpoints are Phase 4C and media jobs Phase 9.
+- What Phase 4B enforces of this table (decided with its plan, D29): the three connection ceilings, the starting connections, the required gain, the epoch, the buffer pool as the engine's, the write block and the rate of progress events. The ceiling on active downloads is admission and arrives with the queues of Phase 6. Decided on 2026-12-04 with the plan of Phase 5A (`phase-5a-plan.md`; `roadmap.md`, D50 to D56), and built in step 5 of that phase (D51): the ceiling on active downloads is enforced by the download service, by priority and then in the order of asking; a download that waits for its next attempt keeps its place, and one that is paused, stopped, waiting for the user, failed or complete has none. The queues of Phase 6 take the rule over. The engine's process priority arrives in Phase 7, when the engine is a process of its own. Checkpoints are Phase 4C and media jobs Phase 9.
 - Thread counts are fixed and small: async workers = min(4, logical cores), parked when idle; blocking pool of at most 8 threads with a 10 s keep-alive. Modes change permits, not threads, so switching mode needs no restart. As built in Phase 4A, the harness runs one download on one asynchronous thread; it had 7 threads at most in every measured run. The reason it had then is gone: the old HTTP client's pool could only be kept in step on one thread, and since Phase 4B the engine owns its connections (section 12). Measured in Phase 4B, as its plan asked (D29), with 2 GiB over TLS on eight connections: four asynchronous threads delivered 57 % more than one, 553 against 352 MiB/s, for 26 % more processor time for the same bytes and 6 MiB more memory. One thread decrypted nearly 3 Gbit/s where the system ran it, so the harness keeps one. The count for an engine that is a process of its own is decided with Phase 7 (`reports/phase-4b.md` §6.5).
 - When the window is hidden or minimised the UI unsubscribes: progress events, statistics sampling and thumbnail work stop. Transfers are unaffected.
+- **A change of mode while downloads are at work**, as built in step 5 of Phase 5A (`phase-5a-plan.md` §2.7, item 10; `Engine::set_mode`). The numbers of the new mode hold from that moment for everything that is given from then on: the three ceilings on connections, the controller's numbers and its epoch, the rate of progress, the interval of the checkpoints, and the places for downloads. Nothing is taken from a download that is at work:
+  - **Connections.** A download that has more connections than the new mode allows gives them up one by one, each when it has finished the span it is fetching. None is closed in the middle of an answer.
+  - **Buffers.** The pool is bounded in bytes, and blocks of two sizes can be out at the same time: a download keeps the size of block it began with, and a download that starts from then on has the new size. Blocks that are out beyond a bound that has fallen stay with their download until they come back, and nobody is given another until enough have. Each download is still kept two blocks of its own size, as far as the bound holds that many.
+  - **Places.** A mode with fewer places takes none away: the downloads at work stay at work, and no further one starts until fewer are at work than the mode allows. Sending a download back to the line would cost a download whose server sends no ranges everything it has fetched. A mode with more places gives them at once.
+  - **The timers** of the controller and of the checkpoints are set anew from where each last fired: the next is due one interval of the new mode after that, or at once if that moment has passed.
 
 ## 17. Timers and wake-ups
 
@@ -630,7 +648,7 @@ Decided with the same plan: a partial file that is gone (`part_missing`) waits f
 | Rate sampler | 1 s | at least one download is active |
 | Controller epoch | 3–5 s | at least one download is active |
 | Checkpoint | 10–30 s | at least one download is active |
-| Progress coalescer | 250–500 ms | a download is active and a visible UI is subscribed |
+| Progress coalescer | 250–500 ms | a download is active and a visible UI is subscribed. As built in step 5 of Phase 5A: the download service reads the numbers on this timer while a session is subscribed to `progress` and a download is at work, and the timer is not polled otherwise |
 | Retry deadline | one-shot | a download is in `waiting_retry` |
 | Scheduler | one-shot, in slices of at most 60 s | at least one schedule is enabled |
 | Limiter | none | — |

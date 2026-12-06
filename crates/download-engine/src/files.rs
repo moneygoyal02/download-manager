@@ -8,6 +8,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 use ipc_protocol::{AttentionKind, ConflictPolicy, ErrorCode};
+use platform_services::files::remove_plain_file;
+pub use platform_services::files::{Removal, RemoveError as NotRemoved};
 use platform_services::{MoveError, Moved, move_replacing, move_without_replacing};
 use segment_manager::PartialFile;
 
@@ -271,6 +273,36 @@ pub(crate) fn move_into_place_announced(
             Err(MoveError::Io { step, source }) => return Err(file_halt(step, &source)),
         }
     }
+}
+
+/// Removes the partial file of a download that is given up, by the path its record names.
+/// Blocks.
+///
+/// The name itself is removed, never what a link under it points to: a partial file was created
+/// by the engine, and anything else under its name is somebody else's. To be called for a
+/// download that is not at work: one that is still writes to the file.
+///
+/// # Errors
+///
+/// If a folder or a link is under the name, or if the system refuses. Nothing was removed then.
+pub fn remove_partial_file(path: &Path) -> Result<Removal, NotRemoved> {
+    remove_plain_file(path, None)
+}
+
+/// Removes the file a download completed, by the path its record names, if it is still the
+/// file the download left: a file of its own, and of the `bytes` the download completed with.
+/// Blocks.
+///
+/// The size is all that is compared. A file that was changed since and kept its length is
+/// removed like the one the download left; one of another length is somebody else's file under
+/// that name by now, and stays.
+///
+/// # Errors
+///
+/// If a folder, a link or a file of another length is under the name, or if the system
+/// refuses. Nothing was removed then.
+pub fn remove_completed_file(path: &Path, bytes: u64) -> Result<Removal, NotRemoved> {
+    remove_plain_file(path, Some(bytes))
 }
 
 /// Removes a partial file that holds nothing worth keeping. Returns whether it is gone.

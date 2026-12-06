@@ -2,8 +2,16 @@
 //!
 //! One task owns every session and handles requests one at a time, so settings changes are applied
 //! in a single order and no lock is needed.
+//!
+//! With the download engine inside (the feature `engine`), the requests about downloads are not
+//! answered here. They are handed to the download service ([`crate::downloads`]), each with the
+//! way back to whoever asked, and this task goes on with the next request: a download can take
+//! as long as it takes, and a request about another one is not held up by it. What the service
+//! has to tell the subscribers comes back as a message and is sent from here, where the sessions
+//! are.
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use ipc_protocol::{
     Capability, Command, EngineInfo, ErrorBody, ErrorCode, Event, EventEnvelope, HelloParams, HelloResult,
@@ -14,6 +22,9 @@ use platform_services::AppPaths;
 use serde_json::Value;
 use storage::{Database, StorageError};
 use tokio::sync::{mpsc, oneshot};
+
+#[cfg(feature = "engine")]
+use crate::downloads::ToService;
 
 pub(crate) type SessionId = u64;
 
@@ -30,26 +41,79 @@ pub(crate) enum RouterMessage {
     Disconnect {
         session: SessionId,
     },
+    /// The download service has something to tell the subscribers.
+    #[cfg(feature = "engine")]
+    Publish(Event),
+    /// The download service has ended because a client asked for the engine to shut down. It
+    /// closes the database next, so the database is let go of here; from now on every request
+    /// is answered as by an engine that is not running.
+    #[cfg(feature = "engine")]
+    EngineEnded,
     Shutdown {
         done: std::sync::mpsc::Sender<()>,
     },
 }
 
 pub(crate) struct RouterContext {
-    pub database: Database,
+    pub database: Arc<Database>,
     pub engine_version: String,
     pub paths: AppPaths,
+    /// The download service.
+    #[cfg(feature = "engine")]
+    pub service: Service,
+}
+
+/// What the router holds of the download service.
+#[cfg(feature = "engine")]
+pub(crate) struct Service {
+    /// Where the service takes its requests.
+    pub requests: mpsc::UnboundedSender<ToService>,
+    /// Turns true when the service has ended and the database is closed.
+    pub ended: tokio::sync::watch::Receiver<bool>,
+}
+
+/// The way back to whoever sent a request: the answer goes where the request came from, with
+/// the number of the request. One that is let go of without an answer tells the client that the
+/// engine is not running.
+pub(crate) struct Responder {
+    id: u64,
+    reply: oneshot::Sender<ResponseEnvelope>,
+}
+
+impl Responder {
+    pub(crate) fn answer(self, result: Result<Value, ErrorBody>) {
+        let response = match result {
+            Ok(result) => ResponseEnvelope::success(self.id, result),
+            Err(error) => ResponseEnvelope::failure(self.id, error),
+        };
+        // A client that has gone waits for no answer.
+        let _ = self.reply.send(response);
+    }
+
+    /// The way back for a request a test makes of the download service itself, and where its
+    /// answer arrives.
+    #[cfg(all(test, feature = "engine"))]
+    pub(crate) fn for_a_test(id: u64) -> (Self, oneshot::Receiver<ResponseEnvelope>) {
+        let (reply, answer) = oneshot::channel();
+        (Self { id, reply }, answer)
+    }
 }
 
 /// What this engine build implements. A capability is listed only once its feature works.
+#[cfg(not(feature = "engine"))]
 const CAPABILITIES: &[Capability] = &[Capability::Settings];
+#[cfg(feature = "engine")]
+const CAPABILITIES: &[Capability] = &[Capability::Settings, Capability::Downloads];
 
 /// The topics this engine build sends events of. A client that asks for another is told that it
 /// is not served, so that it does not wait for events that cannot come.
 ///
-/// The protocol has the words of the downloads since step 4 of Phase 5A, and the service that
-/// answers them arrives with step 5 (docs/phase-5a-plan.md, section 5).
+/// Without the download engine inside, nothing is sent of the downloads
+/// (docs/phase-5a-plan.md, section 5, step 11).
+#[cfg(not(feature = "engine"))]
 const SERVED_TOPICS: &[Topic] = &[Topic::Settings];
+#[cfg(feature = "engine")]
+const SERVED_TOPICS: &[Topic] = Topic::ALL;
 
 struct Session {
     /// Set by a successful `engine.hello`.
@@ -59,17 +123,34 @@ struct Session {
 }
 
 struct Router {
-    context: RouterContext,
+    /// The database. `None` once the download service has ended and closes it.
+    database: Option<Arc<Database>>,
+    engine_version: String,
+    paths: AppPaths,
     sessions: HashMap<SessionId, Session>,
     internal_errors: u64,
+    #[cfg(feature = "engine")]
+    downloads: Downloads,
+    /// How many events were encoded. An event nobody is subscribed to is not one of them.
+    #[cfg(test)]
+    encoded: usize,
+}
+
+/// What the router knows of the download service.
+#[cfg(feature = "engine")]
+struct Downloads {
+    /// Where the service takes its requests. `None` once it has ended.
+    requests: Option<mpsc::UnboundedSender<ToService>>,
+    ended: tokio::sync::watch::Receiver<bool>,
+    /// The mode the engine is in, as the service last said it. A service starts in the mode
+    /// the protocol calls the default, until the settings hold one (step 8 of Phase 5A).
+    mode: ipc_protocol::ResourceMode,
+    /// Whether the service was last told that a session wants the numbers of the downloads.
+    numbers_wanted: bool,
 }
 
 pub(crate) async fn run(mut inbox: mpsc::UnboundedReceiver<RouterMessage>, context: RouterContext) {
-    let mut router = Router {
-        context,
-        sessions: HashMap::new(),
-        internal_errors: 0,
-    };
+    let mut router = Router::new(context);
     let mut shutdown_acknowledgement = None;
 
     while let Some(message) = inbox.recv().await {
@@ -88,13 +169,15 @@ pub(crate) async fn run(mut inbox: mpsc::UnboundedReceiver<RouterMessage>, conte
                 session,
                 request,
                 reply,
-            } => {
-                let response = router.handle(session, request).await;
-                let _ = reply.send(response);
-            }
+            } => router.handle(session, request, reply).await,
             RouterMessage::Disconnect { session } => {
                 router.sessions.remove(&session);
+                router.subscriptions_changed();
             }
+            #[cfg(feature = "engine")]
+            RouterMessage::Publish(event) => router.heard(event),
+            #[cfg(feature = "engine")]
+            RouterMessage::EngineEnded => router.engine_ended(),
             RouterMessage::Shutdown { done } => {
                 shutdown_acknowledgement = Some(done);
                 break;
@@ -102,63 +185,109 @@ pub(crate) async fn run(mut inbox: mpsc::UnboundedReceiver<RouterMessage>, conte
         }
     }
 
-    // Requests still queued get an "engine unavailable" answer when their reply channel is dropped
-    // with the inbox. The database is closed before shutdown is acknowledged.
-    drop(inbox);
+    // Nothing is taken from here on: a client that asks now is told at once that the engine is
+    // not running, and so is every request that was still waiting.
+    inbox.close();
+    while inbox.try_recv().is_ok() {}
     router.sessions.clear();
-    router.context.database.close();
+    router.close_the_database().await;
     if let Some(done) = shutdown_acknowledgement {
         let _ = done.send(());
     }
 }
 
 impl Router {
-    async fn handle(&mut self, session: SessionId, request: RequestEnvelope) -> ResponseEnvelope {
-        let id = request.id;
-        match self.process(session, request).await {
-            Ok(result) => ResponseEnvelope::success(id, result),
-            Err(error) => ResponseEnvelope::failure(id, error),
+    fn new(context: RouterContext) -> Self {
+        Self {
+            database: Some(context.database),
+            engine_version: context.engine_version,
+            paths: context.paths,
+            sessions: HashMap::new(),
+            internal_errors: 0,
+            #[cfg(feature = "engine")]
+            downloads: Downloads {
+                requests: Some(context.service.requests),
+                ended: context.service.ended,
+                mode: ipc_protocol::ResourceMode::default(),
+                numbers_wanted: false,
+            },
+            #[cfg(test)]
+            encoded: 0,
         }
     }
 
-    async fn process(&mut self, session_id: SessionId, request: RequestEnvelope) -> Result<Value, ErrorBody> {
-        if !SUPPORTED_PROTOCOLS.contains(&request.v) {
-            return Err(ErrorBody::protocol_unsupported());
+    /// Something the download service has to tell the subscribers. The mode it says is kept,
+    /// for whoever asks about the engine.
+    #[cfg(feature = "engine")]
+    fn heard(&mut self, event: Event) {
+        if let Event::ModeChanged(changed) = &event {
+            self.downloads.mode = changed.mode;
         }
-        if request.id > MAX_SAFE_INTEGER {
-            return Err(ErrorBody::bad_request("id must not exceed 2^53 - 1"));
+        self.publish(&event);
+    }
+
+    /// The download service has ended because a client asked for it, and closes the database
+    /// next: the database is let go of, and nothing is asked of the service any more.
+    #[cfg(feature = "engine")]
+    fn engine_ended(&mut self) {
+        self.downloads.requests = None;
+        self.database = None;
+    }
+
+    /// The database is closed before the end of the host is acknowledged.
+    #[cfg(not(feature = "engine"))]
+    async fn close_the_database(&mut self) {
+        // Nobody else holds it in a build without the download engine.
+        if let Some(database) = self.database.take().and_then(Arc::into_inner) {
+            database.close();
         }
-        let Some(session) = self.sessions.get(&session_id) else {
-            return Err(ErrorBody::engine_unavailable());
+    }
+
+    /// The database is closed before the end of the host is acknowledged. With the download
+    /// engine inside, the download service closes it: when every download at work has handed
+    /// its bytes to the disk and its record is up to date.
+    #[cfg(feature = "engine")]
+    async fn close_the_database(&mut self) {
+        if let Some(service) = self.downloads.requests.take() {
+            // A service that has ended already is told nothing.
+            let _ = service.send(ToService::End);
+        }
+        self.database = None;
+        // A service that is gone without having said so closes nothing any more.
+        let _ = self.downloads.ended.wait_for(|ended| *ended).await;
+    }
+
+    async fn handle(
+        &mut self,
+        session: SessionId,
+        request: RequestEnvelope,
+        reply: oneshot::Sender<ResponseEnvelope>,
+    ) {
+        let respond = Responder {
+            id: request.id,
+            reply,
         };
-
-        // The handshake comes first, whatever else the request says.
-        let role = session.role;
-        if role.is_none() && request.method != method::ENGINE_HELLO {
-            return Err(ErrorBody::handshake_required());
-        }
-
-        let command = Command::decode(&request.method, request.params)?;
-        if let Some(role) = role
-            && !role_allows(role, command.method())
-        {
-            return Err(ErrorBody::forbidden_for_role(command.method()));
-        }
-
-        match command {
-            Command::EngineHello(hello) => self.hello(session_id, hello),
-            Command::EngineInfo => self.info().await,
-            Command::SettingsGet => {
-                let settings = self.context.database.load_settings().await;
-                encode(settings.map_err(|error| self.internal("settings.get", &error))?)
+        let (command, role) = match self.judge(session, request) {
+            Ok(judged) => judged,
+            Err(error) => {
+                respond.answer(Err(error));
+                return;
             }
-            Command::SettingsSet(patch) => self.set_settings(patch).await,
-            Command::EventsSubscribe(params) => self.change_topics(session_id, &params.topics, true),
-            Command::EventsUnsubscribe(params) => self.change_topics(session_id, &params.topics, false),
-            // Methods of the protocol that this build does not serve: it has no download
-            // service yet (see `SERVED_TOPICS`). Each is named here, so that the step that
-            // brings the service has to say what it does with every one of them.
-            unserved @ (Command::EngineSetMode(_)
+        };
+        match command {
+            Command::EngineHello(hello) => respond.answer(self.hello(session, hello)),
+            Command::EngineInfo => respond.answer(self.info().await),
+            Command::SettingsGet => respond.answer(self.settings().await),
+            Command::SettingsSet(patch) => respond.answer(self.set_settings(patch).await),
+            Command::EventsSubscribe(params) => {
+                respond.answer(self.change_topics(session, &params.topics, true));
+            }
+            Command::EventsUnsubscribe(params) => {
+                respond.answer(self.change_topics(session, &params.topics, false));
+            }
+            // The methods of the download service. Each is named here, so that a method that
+            // is added to the protocol has to be given its place.
+            of_the_service @ (Command::EngineSetMode(_)
             | Command::EngineShutdown(_)
             | Command::DownloadsProbe(_)
             | Command::DownloadsAdd(_)
@@ -173,7 +302,86 @@ impl Router {
             | Command::DownloadsUpdate(_)
             | Command::DownloadsResolve(_)
             | Command::DownloadsRefreshUrl(_)
-            | Command::DownloadsComputeDigest(_)) => Err(ErrorBody::unsupported(unserved.method())),
+            | Command::DownloadsComputeDigest(_)) => self.hand_over(of_the_service, role, respond),
+        }
+    }
+
+    /// Whether a request is one this session may make, and what it asks for. The handshake
+    /// comes first, whatever else the request says; the role of the session is `None` only for
+    /// the handshake itself.
+    fn judge(
+        &self,
+        session_id: SessionId,
+        request: RequestEnvelope,
+    ) -> Result<(Command, Option<Role>), ErrorBody> {
+        if !SUPPORTED_PROTOCOLS.contains(&request.v) {
+            return Err(ErrorBody::protocol_unsupported());
+        }
+        if request.id > MAX_SAFE_INTEGER {
+            return Err(ErrorBody::bad_request("id must not exceed 2^53 - 1"));
+        }
+        let Some(session) = self.sessions.get(&session_id) else {
+            return Err(ErrorBody::engine_unavailable());
+        };
+        // An engine whose database is closed has ended: it answers nothing any more.
+        if self.database.is_none() {
+            return Err(ErrorBody::engine_unavailable());
+        }
+
+        let role = session.role;
+        if role.is_none() && request.method != method::ENGINE_HELLO {
+            return Err(ErrorBody::handshake_required());
+        }
+
+        let command = Command::decode(&request.method, request.params)?;
+        if let Some(role) = role
+            && !role_allows(role, command.method())
+        {
+            return Err(ErrorBody::forbidden_for_role(command.method()));
+        }
+        Ok((command, role))
+    }
+
+    /// A build without the download engine serves none of its methods: each is refused in the
+    /// word for that, after the handshake, the parameters and the role have been judged as for
+    /// every method.
+    #[cfg(not(feature = "engine"))]
+    fn hand_over(&mut self, command: Command, _role: Option<Role>, respond: Responder) {
+        respond.answer(Err(ErrorBody::unsupported(command.method())));
+    }
+
+    /// Hands a request to the download service, which answers it.
+    #[cfg(feature = "engine")]
+    fn hand_over(&mut self, command: Command, role: Option<Role>, respond: Responder) {
+        // Three methods of the downloads wait for the steps that bring them: the answers to a
+        // download that waits and a new address for one (step 6 of Phase 5A), and the digest
+        // of a completed file on request (step 9).
+        if matches!(
+            command,
+            Command::DownloadsResolve(_)
+                | Command::DownloadsRefreshUrl(_)
+                | Command::DownloadsComputeDigest(_)
+        ) {
+            respond.answer(Err(ErrorBody::unsupported(command.method())));
+            return;
+        }
+        let Some(role) = role else {
+            respond.answer(Err(ErrorBody::handshake_required()));
+            return;
+        };
+        let Some(service) = &self.downloads.requests else {
+            respond.answer(Err(ErrorBody::engine_unavailable()));
+            return;
+        };
+        let asked = ToService::Command {
+            command: Box::new(command),
+            role,
+            respond,
+        };
+        // A service that takes nothing any more has begun to end. The request comes back with
+        // the way to its client, and the client is told.
+        if let Err(mpsc::error::SendError(ToService::Command { respond, .. })) = service.send(asked) {
+            respond.answer(Err(ErrorBody::engine_unavailable()));
         }
     }
 
@@ -191,19 +399,24 @@ impl Router {
 
         encode(HelloResult {
             protocol,
-            engine_version: self.context.engine_version.clone(),
+            engine_version: self.engine_version.clone(),
             role,
             capabilities: CAPABILITIES.to_vec(),
         })
     }
 
+    /// The database, while the engine runs.
+    fn database(&self) -> Result<Arc<Database>, ErrorBody> {
+        self.database.clone().ok_or_else(ErrorBody::engine_unavailable)
+    }
+
     async fn info(&mut self) -> Result<Value, ErrorBody> {
-        let schema_version = self.context.database.schema_version().await;
+        let schema_version = self.database()?.schema_version().await;
         let schema_version = schema_version.map_err(|error| self.internal("engine.info", &error))?;
-        let paths = &self.context.paths;
+        let paths = &self.paths;
 
         encode(EngineInfo {
-            engine_version: self.context.engine_version.clone(),
+            engine_version: self.engine_version.clone(),
             protocol: ipc_protocol::PROTOCOL_VERSION,
             capabilities: CAPABILITIES.to_vec(),
             schema_version,
@@ -213,15 +426,34 @@ impl Router {
                 cache_dir: paths.cache_dir.to_string_lossy().into_owned(),
                 database_file: paths.database_file().to_string_lossy().into_owned(),
             },
+            mode: self.mode(),
         })
     }
 
+    /// The resource mode the engine is in. An engine that runs no downloads has none.
+    #[cfg(not(feature = "engine"))]
+    const fn mode(&self) -> Option<ipc_protocol::ResourceMode> {
+        None
+    }
+
+    /// The resource mode the engine is in.
+    #[cfg(feature = "engine")]
+    const fn mode(&self) -> Option<ipc_protocol::ResourceMode> {
+        Some(self.downloads.mode)
+    }
+
+    async fn settings(&mut self) -> Result<Value, ErrorBody> {
+        let settings = self.database()?.load_settings().await;
+        encode(settings.map_err(|error| self.internal("settings.get", &error))?)
+    }
+
     async fn set_settings(&mut self, patch: SettingsPatch) -> Result<Value, ErrorBody> {
+        let database = self.database()?;
         if patch.is_empty() {
-            let settings = self.context.database.load_settings().await;
+            let settings = database.load_settings().await;
             return encode(settings.map_err(|error| self.internal("settings.set", &error))?);
         }
-        let updated = self.context.database.update_settings(patch).await;
+        let updated = database.update_settings(patch).await;
         let settings = updated.map_err(|error| self.internal("settings.set", &error))?;
         self.publish(&Event::SettingsChanged(settings));
         encode(settings)
@@ -253,9 +485,34 @@ impl Router {
                 session.topics.remove(topic);
             }
         }
-        encode(TopicsResult {
+        let subscribed = TopicsResult {
             topics: session.topics.iter().copied().collect(),
-        })
+        };
+        self.subscriptions_changed();
+        encode(subscribed)
+    }
+
+    /// A build without the download engine makes no numbers of downloads, whoever asks.
+    #[cfg(not(feature = "engine"))]
+    const fn subscriptions_changed(&self) {}
+
+    /// Tells the download service whether any session wants the numbers of the downloads at
+    /// work, when that has changed: while none does, the service makes none
+    /// (docs/api.md, section 1.7).
+    #[cfg(feature = "engine")]
+    fn subscriptions_changed(&mut self) {
+        let wanted = self
+            .sessions
+            .values()
+            .any(|session| session.topics.contains(&Topic::Progress));
+        if wanted == self.downloads.numbers_wanted {
+            return;
+        }
+        self.downloads.numbers_wanted = wanted;
+        if let Some(service) = &self.downloads.requests {
+            // A service that has ended makes no numbers.
+            let _ = service.send(ToService::NumbersWanted(wanted));
+        }
     }
 
     /// Sends an event to every session subscribed to its topic. With no subscriber, the event is
@@ -276,6 +533,10 @@ impl Router {
                 );
             }
         }
+        #[cfg(test)]
+        if envelope.is_some() {
+            self.encoded += 1;
+        }
     }
 
     /// Logs the real cause and gives the client only a reference to it.
@@ -290,4 +551,369 @@ impl Router {
 fn encode<T: serde::Serialize>(result: T) -> Result<Value, ErrorBody> {
     serde_json::to_value(result)
         .map_err(|error| ErrorBody::bad_request(format!("the result could not be encoded: {error}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use ipc_protocol::Settings;
+    use test_support::{TempDir, scratch_dir};
+
+    use super::*;
+
+    /// A router by itself, with a database in a folder of its own, and the ends of what it
+    /// holds of the download service.
+    struct Bench {
+        router: Router,
+        #[cfg(feature = "engine")]
+        asked: mpsc::UnboundedReceiver<ToService>,
+        #[cfg(feature = "engine")]
+        _say_ended: tokio::sync::watch::Sender<bool>,
+        _folder: TempDir,
+    }
+
+    fn bench() -> Bench {
+        let folder = scratch_dir();
+        let database = Arc::new(Database::open(&folder.path().join("router.sqlite3")).unwrap());
+        #[cfg(feature = "engine")]
+        let (requests, asked) = mpsc::unbounded_channel();
+        #[cfg(feature = "engine")]
+        let (say_ended, ended) = tokio::sync::watch::channel(false);
+        let context = RouterContext {
+            database,
+            engine_version: "0.0.0".to_owned(),
+            paths: AppPaths {
+                data_dir: folder.path().to_path_buf(),
+                logs_dir: folder.path().join("logs"),
+                cache_dir: folder.path().join("cache"),
+            },
+            #[cfg(feature = "engine")]
+            service: Service { requests, ended },
+        };
+        Bench {
+            router: Router::new(context),
+            #[cfg(feature = "engine")]
+            asked,
+            #[cfg(feature = "engine")]
+            _say_ended: say_ended,
+            _folder: folder,
+        }
+    }
+
+    /// A session that has completed its handshake, and where its events arrive.
+    fn session(router: &mut Router, id: SessionId) -> mpsc::Receiver<EventEnvelope> {
+        let (events, received) = mpsc::channel(8);
+        router.sessions.insert(
+            id,
+            Session {
+                role: Some(Role::Ui),
+                topics: BTreeSet::new(),
+                events,
+            },
+        );
+        received
+    }
+
+    #[tokio::test]
+    async fn an_event_nobody_is_subscribed_to_is_not_encoded() {
+        let mut bench = bench();
+        let router = &mut bench.router;
+        let mut first = session(router, 1);
+        let mut second = session(router, 2);
+        let event = Event::SettingsChanged(Settings::default());
+
+        // Two sessions, and neither has asked for the topic.
+        router.publish(&event);
+        assert_eq!(router.encoded, 0);
+        assert!(first.try_recv().is_err() && second.try_recv().is_err());
+
+        // One has: the event is encoded, and sent to that one.
+        router.change_topics(1, &[Topic::Settings], true).unwrap();
+        router.publish(&event);
+        assert_eq!(router.encoded, 1);
+        assert_eq!(first.try_recv().unwrap().event, "settings.changed");
+        assert!(second.try_recv().is_err());
+
+        // Both have: it is encoded once, however many it goes to.
+        router.change_topics(2, &[Topic::Settings], true).unwrap();
+        router.publish(&event);
+        assert_eq!(router.encoded, 2);
+        assert!(first.try_recv().is_ok() && second.try_recv().is_ok());
+
+        // Nobody is left: nothing is encoded any more.
+        router.change_topics(1, &[Topic::Settings], false).unwrap();
+        router.sessions.remove(&2);
+        router.publish(&event);
+        assert_eq!(router.encoded, 2);
+        assert!(first.try_recv().is_err());
+    }
+
+    #[cfg(feature = "engine")]
+    mod with_the_download_service {
+        use ipc_protocol::{DownloadState, DownloadSummary, ProgressData, ProgressRow, ResourceMode};
+        use serde_json::json;
+
+        use super::*;
+
+        fn row() -> DownloadSummary {
+            serde_json::from_value(json!({
+                "id": 3,
+                "url": "https://files.example/a.bin",
+                "folder": "D:\\Downloads",
+                "state": "downloading",
+                "downloaded_size": 0,
+                "priority": "normal",
+                "range_support": "unknown",
+                "integrity": "pending",
+                "added_at": 1_796_556_000_123_u64,
+            }))
+            .unwrap()
+        }
+
+        /// What the router has told the download service since the test last looked.
+        fn told(bench: &mut Bench) -> Vec<String> {
+            std::iter::from_fn(|| bench.asked.try_recv().ok())
+                .map(|message| match message {
+                    ToService::Command { command, role, .. } => format!("{} as {role:?}", command.method()),
+                    ToService::NumbersWanted(wanted) => format!("numbers wanted: {wanted}"),
+                    ToService::End => "end".to_owned(),
+                })
+                .collect()
+        }
+
+        #[tokio::test]
+        async fn the_service_hears_when_the_first_session_wants_the_numbers_and_when_the_last_has_gone() {
+            let mut bench = bench();
+            let _first = session(&mut bench.router, 1);
+            let _second = session(&mut bench.router, 2);
+
+            // Other topics say nothing about the numbers.
+            bench
+                .router
+                .change_topics(1, &[Topic::Settings, Topic::Downloads], true)
+                .unwrap();
+            assert_eq!(told(&mut bench), Vec::<String>::new());
+
+            bench.router.change_topics(1, &[Topic::Progress], true).unwrap();
+            assert_eq!(told(&mut bench), ["numbers wanted: true"]);
+            // A second session that wants them, and the first asking once more: nothing new.
+            bench.router.change_topics(2, &[Topic::Progress], true).unwrap();
+            bench.router.change_topics(1, &[Topic::Progress], true).unwrap();
+            assert_eq!(told(&mut bench), Vec::<String>::new());
+
+            // One of the two leaves the topic: the other still wants them.
+            bench.router.change_topics(1, &[Topic::Progress], false).unwrap();
+            assert_eq!(told(&mut bench), Vec::<String>::new());
+            // The other goes without a word, as a client does that is closed.
+            bench.router.sessions.remove(&2);
+            bench.router.subscriptions_changed();
+            assert_eq!(told(&mut bench), ["numbers wanted: false"]);
+
+            // And again when one comes back.
+            bench.router.change_topics(1, &[Topic::Progress], true).unwrap();
+            assert_eq!(told(&mut bench), ["numbers wanted: true"]);
+        }
+
+        #[tokio::test]
+        async fn the_numbers_of_the_downloads_are_encoded_for_a_session_that_asked_and_for_no_other() {
+            let mut bench = bench();
+            let mut lists = session(&mut bench.router, 1);
+            let mut numbers = session(&mut bench.router, 2);
+            bench.router.change_topics(1, &[Topic::Downloads], true).unwrap();
+            let progress = Event::DownloadProgress(ProgressData {
+                t: 1_796_556_000_456,
+                rows: vec![ProgressRow(3, 1_024, 512, 1)],
+            });
+
+            // A session that follows the downloads has not asked for their numbers.
+            bench.router.publish(&progress);
+            assert_eq!(bench.router.encoded, 0);
+            assert!(lists.try_recv().is_err());
+
+            bench.router.change_topics(2, &[Topic::Progress], true).unwrap();
+            bench.router.publish(&progress);
+            bench.router.publish(&Event::DownloadUpdated(row()));
+            assert_eq!(bench.router.encoded, 2);
+            let heard = numbers.try_recv().unwrap();
+            assert_eq!(heard.event, "download.progress");
+            assert_eq!(
+                heard.data,
+                json!({ "t": 1_796_556_000_456_u64, "rows": [[3, 1_024, 512, 1]] })
+            );
+            assert!(numbers.try_recv().is_err());
+            let heard = lists.try_recv().unwrap();
+            assert_eq!(heard.event, "download.updated");
+            assert_eq!(
+                serde_json::from_value::<DownloadSummary>(heard.data)
+                    .unwrap()
+                    .state,
+                DownloadState::Downloading
+            );
+            assert!(lists.try_recv().is_err());
+        }
+
+        fn request(id: u64, method_name: &str, params: Value) -> RequestEnvelope {
+            RequestEnvelope::new(id, method_name, params)
+        }
+
+        #[tokio::test]
+        async fn a_request_about_downloads_goes_to_the_service_with_the_way_back() {
+            let mut bench = bench();
+            let _events = session(&mut bench.router, 1);
+
+            let (reply, answer) = oneshot::channel();
+            bench
+                .router
+                .handle(
+                    1,
+                    request(41, method::DOWNLOADS_LIST, json!({ "length": 10 })),
+                    reply,
+                )
+                .await;
+            // The router has not answered: the service will.
+            let Ok(ToService::Command {
+                command,
+                role,
+                respond,
+            }) = bench.asked.try_recv()
+            else {
+                panic!("the request did not reach the service");
+            };
+            assert_eq!(command.method(), method::DOWNLOADS_LIST);
+            assert_eq!(role, Role::Ui);
+            respond.answer(Ok(json!({ "rows": [], "matching": 0 })));
+            let answer = answer.await.unwrap();
+            assert!(answer.ok);
+            assert_eq!(answer.id, 41);
+            assert_eq!(answer.result.unwrap(), json!({ "rows": [], "matching": 0 }));
+
+            // A request the service lets go of without an answer: the client hears that the
+            // engine is not running, and does not wait.
+            let (reply, answer) = oneshot::channel();
+            bench
+                .router
+                .handle(1, request(42, method::DOWNLOADS_GET, json!({ "id": 1 })), reply)
+                .await;
+            drop(bench.asked.try_recv());
+            assert!(answer.await.is_err(), "the way back is closed");
+
+            // What is judged before a request is handed over is judged here: the parameters,
+            // and the three methods whose steps are to come.
+            let (reply, answer) = oneshot::channel();
+            bench
+                .router
+                .handle(
+                    1,
+                    request(43, method::DOWNLOADS_LIST, json!({ "length": 501 })),
+                    reply,
+                )
+                .await;
+            assert_eq!(answer.await.unwrap().error.unwrap().code, ErrorCode::BadRequest);
+            for (method_name, params) in [
+                (
+                    method::DOWNLOADS_RESOLVE,
+                    json!({ "id": 1, "answer": { "kind": "try_again" } }),
+                ),
+                (
+                    method::DOWNLOADS_REFRESH_URL,
+                    json!({ "id": 1, "url": "https://files.example/new" }),
+                ),
+                (method::DOWNLOADS_COMPUTE_DIGEST, json!({ "id": 1 })),
+            ] {
+                let (reply, answer) = oneshot::channel();
+                bench
+                    .router
+                    .handle(1, request(44, method_name, params), reply)
+                    .await;
+                let error = answer.await.unwrap().error.unwrap();
+                assert_eq!(error.code, ErrorCode::Unsupported, "{method_name}");
+                assert_eq!(
+                    error.message,
+                    format!("this engine build does not serve {method_name}")
+                );
+            }
+            assert_eq!(told(&mut bench), Vec::<String>::new());
+        }
+
+        #[tokio::test]
+        async fn a_service_that_has_ended_is_asked_nothing_and_its_clients_are_told() {
+            let mut bench = bench();
+            let _events = session(&mut bench.router, 1);
+
+            // The service has begun to end: it takes nothing any more.
+            bench.asked.close();
+            let (reply, answer) = oneshot::channel();
+            bench
+                .router
+                .handle(
+                    1,
+                    request(7, method::DOWNLOADS_LIST, json!({ "length": 10 })),
+                    reply,
+                )
+                .await;
+            let answer = answer.await.unwrap();
+            assert_eq!(answer.id, 7);
+            let error = answer.error.unwrap();
+            assert_eq!(error.code, ErrorCode::EngineUnavailable);
+            assert!(error.retryable);
+            // What the router answers by itself it still answers: the database is open.
+            let (reply, answer) = oneshot::channel();
+            bench
+                .router
+                .handle(1, request(8, method::SETTINGS_GET, Value::Null), reply)
+                .await;
+            assert!(answer.await.unwrap().ok);
+
+            // The service has ended, and closes the database: from here on every request is
+            // answered as by an engine that is not running, the handshake of a new client too.
+            bench.router.engine_ended();
+            let _late = session(&mut bench.router, 2);
+            bench.router.sessions.get_mut(&2).unwrap().role = None;
+            for (session, method_name, params) in [
+                (1, method::SETTINGS_GET, Value::Null),
+                (1, method::ENGINE_INFO, Value::Null),
+                (1, method::DOWNLOADS_LIST, json!({ "length": 10 })),
+                (1, method::EVENTS_SUBSCRIBE, json!({ "topics": ["downloads"] })),
+                (
+                    2,
+                    method::ENGINE_HELLO,
+                    json!({ "protocols": [1], "client": { "role": "ui", "name": "late", "version": "0" } }),
+                ),
+            ] {
+                let (reply, answer) = oneshot::channel();
+                bench
+                    .router
+                    .handle(session, request(9, method_name, params), reply)
+                    .await;
+                assert_eq!(
+                    answer.await.unwrap().error.unwrap().code,
+                    ErrorCode::EngineUnavailable,
+                    "{method_name}"
+                );
+            }
+        }
+
+        /// What session 1 is told about the engine.
+        async fn info(router: &mut Router) -> EngineInfo {
+            let (reply, answer) = oneshot::channel();
+            router
+                .handle(1, request(5, method::ENGINE_INFO, Value::Null), reply)
+                .await;
+            serde_json::from_value(answer.await.unwrap().result.unwrap()).unwrap()
+        }
+
+        #[tokio::test]
+        async fn the_mode_the_service_says_is_the_mode_engine_info_gives() {
+            let mut bench = bench();
+            let _events = session(&mut bench.router, 1);
+
+            let before = info(&mut bench.router).await;
+            assert_eq!(before.mode, Some(ResourceMode::Balanced));
+            assert_eq!(before.capabilities, [Capability::Settings, Capability::Downloads]);
+
+            bench.router.heard(Event::ModeChanged(ipc_protocol::ModeChanged {
+                mode: ResourceMode::Economy,
+            }));
+            assert_eq!(info(&mut bench.router).await.mode, Some(ResourceMode::Economy));
+        }
+    }
 }

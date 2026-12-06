@@ -1,0 +1,341 @@
+//! What a download is asked to do, looked at before anything is sent anywhere.
+//!
+//! A download checks this before its first request (`Coordinator::prepare`), and whoever wants
+//! to know beforehand whether a download would be taken can have the same check without one
+//! ([`crate::Engine::check`]): the address is one the engine takes, the destination is a folder
+//! that is there, and the record of the download is the one it would have. Both go through
+//! [`look_at`], so that what the check takes is what a download takes.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use ipc_protocol::ErrorCode;
+use network_manager::{CheckedUrl, Credentials, MAX_URL_BYTES, UrlError, parse_url};
+
+use crate::files::checked_destination;
+use crate::naming::sanitise;
+use crate::records::NewRecord;
+use crate::types::{DownloadRequest, Failure};
+
+/// Why an address is not taken, in words that repeat nothing of the address.
+///
+/// An address can be wrong by having a secret in the wrong place, and what is said here goes
+/// to a record, to a log, and to whoever asked: so the scheme that was written, or the text that
+/// could not be read, is not said again.
+pub(crate) fn url_refusal(error: &UrlError) -> Failure {
+    let detail = match error {
+        UrlError::TooLong { length } => {
+            format!("the address is {length} bytes long; the limit is {MAX_URL_BYTES}")
+        }
+        // What the reader of addresses says is a text of its own: it names the kind of the
+        // mistake and nothing of what was written.
+        UrlError::Unparsable(reason) => format!("the address cannot be read: {reason}"),
+        UrlError::Scheme(_) => "only http and https addresses are accepted".to_owned(),
+        UrlError::NoHost => "the address names no host".to_owned(),
+    };
+    Failure::new(ErrorCode::UrlInvalid, detail)
+}
+
+/// A path as the text a record holds.
+///
+/// # Errors
+///
+/// `path_invalid` for a path that is not Unicode text: a record of it would name another path.
+pub(crate) fn recorded_path(path: &Path) -> Result<String, Failure> {
+    path.to_str().map(str::to_owned).ok_or_else(|| {
+        Failure::new(
+            ErrorCode::PathInvalid,
+            "the path is not Unicode text and cannot be put on record",
+        )
+    })
+}
+
+/// What a request comes to when it has been read.
+pub(crate) struct Asked {
+    /// The address, without the credentials that were written into it.
+    pub(crate) url: CheckedUrl,
+    /// The credentials that were written into the address.
+    pub(crate) credentials: Option<Credentials>,
+    /// The destination folder, absolute. It is there, and it is a folder.
+    pub(crate) destination: PathBuf,
+    /// The page the address was found on, if one was supplied and is an address itself.
+    pub(crate) referrer: Option<CheckedUrl>,
+    /// A referrer was supplied that is no http or https address. It is not sent and not put on
+    /// record.
+    pub(crate) referrer_left_out: bool,
+}
+
+/// Reads what a download is asked to do. Blocks: it looks at the destination folder.
+///
+/// # Errors
+///
+/// `url_invalid` for an address the engine does not take, and `path_invalid` for a destination
+/// that is not a folder that is there.
+pub(crate) fn look_at(request: &DownloadRequest) -> Result<Asked, Failure> {
+    look_at_with(request, &mut HashMap::new())
+}
+
+/// As [`look_at`], for one of many requests: a folder that was looked at for an earlier one of
+/// them is not looked at again.
+fn look_at_with(
+    request: &DownloadRequest,
+    folders: &mut HashMap<PathBuf, Result<PathBuf, Failure>>,
+) -> Result<Asked, Failure> {
+    let parsed = parse_url(&request.url).map_err(|error| url_refusal(&error))?;
+    let destination = match folders.get(&request.destination) {
+        Some(seen) => seen.clone(),
+        None => {
+            let looked_at = checked_destination(&request.destination);
+            folders.insert(request.destination.clone(), looked_at.clone());
+            looked_at
+        }
+    }?;
+    let (referrer, referrer_left_out) = match request.referrer.as_deref().map(parse_url) {
+        Some(Ok(referrer)) => (Some(referrer.url), false),
+        Some(Err(_)) => (None, true),
+        None => (None, false),
+    };
+    Ok(Asked {
+        url: parsed.url,
+        credentials: parsed.credentials,
+        destination,
+        referrer,
+        referrer_left_out,
+    })
+}
+
+impl Asked {
+    /// The record the download gets when it is added: what it was asked to do, with the address
+    /// as it was given but for its credentials, and the name as one a file can have.
+    ///
+    /// # Errors
+    ///
+    /// `path_invalid` if the destination cannot be written down.
+    pub(crate) fn record(&self, request: &DownloadRequest) -> Result<NewRecord, Failure> {
+        Ok(NewRecord {
+            url: self.url.as_str().to_owned(),
+            destination: recorded_path(&self.destination)?,
+            wanted_name: request.file_name.as_deref().and_then(sanitise),
+            origin: request.origin,
+            referrer: self
+                .referrer
+                .as_ref()
+                .map(|referrer| referrer.as_str().to_owned()),
+            conflict: request.conflict,
+            expected_sha256: request.expected_sha256,
+            size_cap: request.size_cap,
+            max_connections: request
+                .max_connections
+                .map(|limit| u32::try_from(limit.max(1)).unwrap_or(u32::MAX)),
+        })
+    }
+}
+
+/// A download that was asked for and found well formed, before it is on record: the record it
+/// would get, and the credentials that were written into its address.
+///
+/// `{:?}` of it shows neither the address nor the credentials: an address can hold the secret
+/// of a signed link.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Checked {
+    record: NewRecord,
+    credentials: Option<Credentials>,
+    referrer_left_out: bool,
+}
+
+impl Checked {
+    /// The record the download would get. Its address is the one a download of the same file
+    /// has on record: as it was given, read as a browser reads it, without credentials.
+    pub const fn record(&self) -> &NewRecord {
+        &self.record
+    }
+
+    /// Whether a user and a password were written into the address.
+    pub const fn has_credentials(&self) -> bool {
+        self.credentials.is_some()
+    }
+
+    /// Whether a referrer was supplied that is no http or https address. Such a referrer is
+    /// not on record and is sent to nobody (docs/download-engine.md, section 4.4).
+    pub const fn referrer_left_out(&self) -> bool {
+        self.referrer_left_out
+    }
+
+    /// The record, and the credentials that were written into the address. The credentials
+    /// are not part of the record: whoever puts the download on record gives them to the engine
+    /// that will run it ([`crate::Engine::keep_credentials`]), or lets them go.
+    pub fn into_parts(self) -> (NewRecord, Option<Credentials>) {
+        (self.record, self.credentials)
+    }
+}
+
+impl std::fmt::Debug for Checked {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Checked")
+            .field("destination", &self.record.destination)
+            .field("wanted_name", &self.record.wanted_name)
+            .field("credentials", &self.credentials.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+/// Checks many requests, each by itself. Blocks.
+pub(crate) fn check_all(requests: &[DownloadRequest]) -> Vec<Result<Checked, Failure>> {
+    let mut folders = HashMap::new();
+    requests
+        .iter()
+        .map(|request| {
+            let asked = look_at_with(request, &mut folders)?;
+            Ok(Checked {
+                record: asked.record(request)?,
+                credentials: asked.credentials,
+                referrer_left_out: asked.referrer_left_out,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use ipc_protocol::ConflictPolicy;
+    use network_manager::RequestOrigin;
+    use test_support::scratch_dir;
+
+    use super::*;
+
+    #[test]
+    fn a_refusal_of_an_address_repeats_nothing_of_the_address() {
+        let folder = scratch_dir();
+        for (address, said) in [
+            (
+                "secret-scheme://files.test/a",
+                "only http and https addresses are accepted",
+            ),
+            ("hunter2:hunter2", "only http and https addresses are accepted"),
+            ("http://", "the address cannot be read"),
+            ("//hunter2/path", "the address cannot be read"),
+            ("hunter2", "the address cannot be read"),
+        ] {
+            let request = DownloadRequest::new(address, folder.path());
+            let Err(failure) = look_at(&request) else {
+                panic!("an address was taken that is none");
+            };
+            assert_eq!(failure.code, ErrorCode::UrlInvalid);
+            assert!(failure.detail.starts_with(said), "{}", failure.detail);
+            assert!(!failure.detail.contains("hunter2"), "{}", failure.detail);
+            assert!(!failure.detail.contains("secret"), "{}", failure.detail);
+        }
+        // An address that is too long is refused with its length, which is a number.
+        let long = format!("https://files.test/{}", "a".repeat(MAX_URL_BYTES));
+        let Err(failure) = look_at(&DownloadRequest::new(long.as_str(), folder.path())) else {
+            panic!("an address beyond the limit was taken");
+        };
+        assert_eq!(
+            failure.detail,
+            format!("the address is {} bytes long; the limit is 16384", long.len())
+        );
+    }
+
+    #[test]
+    fn the_record_of_a_request_holds_what_was_asked_and_no_credentials() {
+        let folder = scratch_dir();
+        let mut request = DownloadRequest::new(
+            " https://someone:hunter2@files.test/get/report.pdf?token=1#page=2 ",
+            folder.path(),
+        );
+        request.file_name = Some("../Quarterly: report?.pdf".to_owned());
+        request.referrer = Some("https://files.test/page?session=9".to_owned());
+        request.conflict = ConflictPolicy::Rename;
+        request.origin = RequestOrigin::Captured;
+        request.size_cap = Some(5_000);
+        request.max_connections = Some(0);
+
+        let checked = check_all(&[request]).remove(0).unwrap();
+        assert!(checked.has_credentials());
+        assert!(!checked.referrer_left_out());
+        let shown = format!("{checked:?}");
+        assert!(!shown.contains("hunter2") && !shown.contains("token"), "{shown}");
+
+        let (record, credentials) = checked.into_parts();
+        // The address as a browser reads it: no credentials, no fragment, its query kept.
+        assert_eq!(record.url, "https://files.test/get/report.pdf?token=1");
+        let credentials = credentials.unwrap();
+        assert_eq!(
+            (credentials.username(), credentials.password()),
+            ("someone", "hunter2")
+        );
+        assert_eq!(record.destination, folder.path().to_str().unwrap());
+        // The name is one a file can have, in the folder and nowhere else.
+        let name = record.wanted_name.unwrap();
+        assert!(!name.contains(['/', '\\', ':', '?']), "{name}");
+        assert!(name.ends_with("report_.pdf") || name.ends_with(".pdf"), "{name}");
+        assert_eq!(
+            record.referrer.as_deref(),
+            Some("https://files.test/page?session=9")
+        );
+        assert_eq!(
+            (
+                record.conflict,
+                record.origin,
+                record.size_cap,
+                record.max_connections
+            ),
+            (
+                ConflictPolicy::Rename,
+                RequestOrigin::Captured,
+                Some(5_000),
+                Some(1)
+            )
+        );
+    }
+
+    #[test]
+    fn each_request_of_many_is_taken_or_refused_by_itself() {
+        let folder = scratch_dir();
+        let missing = folder.path().join("not-there");
+        let a_file = folder.path().join("a-file");
+        std::fs::write(&a_file, b"x").unwrap();
+
+        let mut with_an_odd_referrer = DownloadRequest::new("http://files.test/c", folder.path());
+        with_an_odd_referrer.referrer = Some("about:blank".to_owned());
+        let mut with_no_name_left = DownloadRequest::new("http://files.test/d", folder.path());
+        with_no_name_left.file_name = Some("...".to_owned());
+        let requests = [
+            DownloadRequest::new("https://files.test/a", folder.path()),
+            DownloadRequest::new("ftp://files.test/a", folder.path()),
+            DownloadRequest::new("https://files.test/b", &missing),
+            DownloadRequest::new("https://files.test/b", &a_file),
+            DownloadRequest::new("https://files.test/b", ""),
+            with_an_odd_referrer,
+            with_no_name_left,
+            // The address is looked at before the folder.
+            DownloadRequest::new("nothing", &missing),
+        ];
+
+        let answers = check_all(&requests);
+        let codes: Vec<Option<ErrorCode>> = answers
+            .iter()
+            .map(|answer| answer.as_ref().err().map(|failure| failure.code))
+            .collect();
+        assert_eq!(
+            codes,
+            [
+                None,
+                Some(ErrorCode::UrlInvalid),
+                Some(ErrorCode::PathInvalid),
+                Some(ErrorCode::PathInvalid),
+                Some(ErrorCode::PathInvalid),
+                None,
+                None,
+                Some(ErrorCode::UrlInvalid),
+            ]
+        );
+        // A referrer that is no address is left out, and the check says so.
+        let odd = answers[5].as_ref().unwrap();
+        assert!(odd.referrer_left_out());
+        assert_eq!(odd.record().referrer, None);
+        // A name of which nothing can name a file is no name: the server's proposal decides.
+        assert_eq!(answers[6].as_ref().unwrap().record().wanted_name, None);
+    }
+}

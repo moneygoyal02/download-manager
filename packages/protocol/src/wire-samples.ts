@@ -143,8 +143,32 @@ const notFound = {
   retryable: false,
 } satisfies ErrorBody;
 
+const folders = {
+  data_dir: "D",
+  logs_dir: "L",
+  cache_dir: "C",
+  database_file: "F",
+};
+
 /** What the engine answers. */
 export const results = {
+  // An engine that runs no downloads has no mode to tell, and leaves the field out.
+  infoWithoutDownloads: {
+    engine_version: "0.1.0",
+    protocol: 1,
+    capabilities: ["settings"],
+    schema_version: 1,
+    paths: folders,
+  } satisfies Result<"engine.info">,
+  // One that runs them says which mode it is in, and lists the capability.
+  info: {
+    engine_version: "0.1.0",
+    protocol: 1,
+    capabilities: ["settings", "downloads"],
+    schema_version: 1,
+    paths: folders,
+    mode: "economy",
+  } satisfies Result<"engine.info">,
   probe: {
     file_name: "file.iso",
     hides_an_executable: false,
@@ -251,6 +275,7 @@ export const events = [
 ] satisfies EventEnvelope[];
 
 type Get = Params<"downloads.get">;
+type Info = Result<"engine.info">;
 type List = Params<"downloads.list">;
 type Remove = Params<"downloads.remove">;
 type Update = Params<"downloads.update">;
@@ -273,6 +298,7 @@ export type OnTheWire = [
   Taken<Takes<Get, { id: number }>>,
   Taken<Takes<Answer, { kind: "credentials"; user: string; password: string }>>,
   Taken<Takes<SetMode, { mode: "economy" }>>,
+  Taken<Takes<Info, typeof results.info>>,
 ];
 
 /** What the engine refuses or never sends, and the declarations do not let pass. */
@@ -297,4 +323,8 @@ export type NotOnTheWire = [
   Refused<Takes<Answer, { kind: "ignore" }>>,
   // A mode is one of three.
   Refused<Takes<SetMode, { mode: "turbo" }>>,
+  // An engine without a mode says none. It does not say null.
+  Refused<Takes<Info, typeof results.infoWithoutDownloads & { mode: null }>>,
+  // A capability is one the protocol names.
+  Refused<Takes<Info, Omit<typeof results.info, "capabilities"> & { capabilities: ["queues"] }>>,
 ];

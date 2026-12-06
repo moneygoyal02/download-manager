@@ -707,10 +707,16 @@ impl DownloadSlot {
 
     /// Sets a limit of the download's own, below the ceiling of the mode. `None` takes it away.
     pub fn set_limit(&self, limit: Option<usize>) {
-        if let Some(download) = self.inner().state().downloads.get_mut(&self.id()) {
-            download.limit = limit.map(|limit| limit.max(1));
+        self.limit_handle().set(limit);
+    }
+
+    /// A way to set the download's own limit that is no part of the download: it can be held
+    /// by whoever follows the download from outside, and does not keep the download registered.
+    pub fn limit_handle(&self) -> LimitHandle {
+        LimitHandle {
+            inner: Arc::clone(self.inner()),
+            download: self.id(),
         }
-        self.inner().changed.notify_waiters();
     }
 
     /// The connections of this download: open now, the most at once, and opened in all.
@@ -823,6 +829,39 @@ impl DownloadSlot {
                 Err(Blocked { until: None, .. }) => changed.await,
             }
         }
+    }
+}
+
+/// The limit on connections that one download has of its own, as something that can be set
+/// from outside the download ([`DownloadSlot::limit_handle`]).
+///
+/// Holding it holds nothing of the download: a download whose slot and every copy of it are
+/// gone is registered no more, whoever still has this, and setting its limit then does nothing.
+#[derive(Clone)]
+pub struct LimitHandle {
+    inner: Arc<Inner>,
+    download: u64,
+}
+
+impl LimitHandle {
+    /// Sets the limit, below the ceiling of the mode. `None` takes it away. A lower limit takes
+    /// no connection from the download: it gives up what it has too many of as each finishes
+    /// what it is doing ([`DownloadSlot::holds_too_many`]). A higher one is heard by whoever
+    /// waits for a permit.
+    pub fn set(&self, limit: Option<usize>) {
+        if let Some(download) = self.inner.state().downloads.get_mut(&self.download) {
+            download.limit = limit.map(|limit| limit.max(1));
+        }
+        self.inner.changed.notify_waiters();
+    }
+}
+
+impl std::fmt::Debug for LimitHandle {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LimitHandle")
+            .field("download", &self.download)
+            .finish_non_exhaustive()
     }
 }
 
@@ -1026,6 +1065,36 @@ mod tests {
         slot.set_limit(None);
         assert_eq!(slot.entitlement(&files, now), 8);
         assert!(!slot.holds_too_many(&files, now));
+    }
+
+    #[test]
+    fn a_limit_can_be_set_from_outside_a_download_and_keeps_nothing_of_it() {
+        let now = Instant::now();
+        let files = origin("files.test");
+        let manager = ConnectionManager::new(Ceilings::BALANCED);
+        let slot = manager.register(1);
+        let limit = slot.limit_handle();
+
+        limit.set(Some(3));
+        assert_eq!(slot.entitlement(&files, now), 3);
+        let (held, blocked) = take_all(&slot, &files, now);
+        assert_eq!((held.len(), blocked.by), (3, Limit::Download));
+        // A lower limit takes nothing: the download is told that it holds too many.
+        limit.set(Some(1));
+        assert_eq!(slot.connections().open, 3);
+        assert!(slot.holds_too_many(&files, now));
+        limit.set(None);
+        assert_eq!(slot.entitlement(&files, now), 8);
+
+        // The handle is no part of the download: with the slot gone, the download is registered
+        // no more ...
+        drop(held);
+        drop(slot);
+        assert_eq!(manager.downloads(), 0);
+        // ... and a limit that is set then is set for nobody.
+        limit.set(Some(2));
+        let next = manager.register(1);
+        assert_eq!(next.entitlement(&files, now), 8);
     }
 
     #[test]

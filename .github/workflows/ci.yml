@@ -2,11 +2,12 @@
 # failed in all three jobs while their tools were set up, before anything was compiled
 # (docs/roadmap.md, D39): Corepack could not start pnpm 12, and the macOS image the job named had
 # been retired. This is the workflow after that repair. The Windows job passed for the first
-# time in the run of `b429d2e`; the Linux and the macOS job have not passed yet, and D39 says
+# time in the run of `b429d2e`, and all three jobs in one run in that of `f2e90cb`; D39 says
 # what each run found.
 #
 # A system counts as supported only when its job has passed, including the audit of the built
-# program and, where it exists for that system, the page isolation self-test.
+# program and the page isolation self-test. That self-test exists for Windows only: the Linux
+# and the macOS job pass without it, and passing makes neither system supported (README.md).
 #
 # Two tests of the engine are ignored everywhere: they write to a second volume that has to be
 # named for them (DLM_SECOND_VOLUME), and are run by hand where there is one.
@@ -87,6 +88,10 @@ jobs:
           # test that fails on this system, and not only those of the first program that has one.
           cargo test --workspace --no-fail-fast
           cargo test --package dlm-desktop --features tauri/custom-protocol
+          # In the run of the whole workspace the service host is built with the download engine
+          # inside, because the harness asks for it. The desktop program is built without it until
+          # step 11 of Phase 5A: the host as that program has it is tested by itself.
+          cargo test --package service-host
           # The harness has one optional feature, for measurements. Its code is checked too.
           cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
           cargo test --package dlm-engine --features measurement
@@ -187,6 +192,9 @@ jobs:
           # As in the Windows job: every test program runs, also after one of them has failed.
           cargo test --workspace --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/tests-workspace.log"
           cargo test --package dlm-desktop --features tauri/custom-protocol 2>&1 | tee "$RUNNER_TEMP/tests-desktop.log"
+          # The service host as the desktop program has it, without the download engine inside
+          # (see the Windows job).
+          cargo test --package service-host 2>&1 | tee "$RUNNER_TEMP/tests-host-without-the-engine.log"
           # The harness has one optional feature, for measurements. Its code is checked too.
           cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
           cargo test --package dlm-engine --features measurement 2>&1 | tee "$RUNNER_TEMP/tests-measurement.log"
@@ -343,6 +351,9 @@ jobs:
           # As in the Windows job: every test program runs, also after one of them has failed.
           cargo test --workspace --no-fail-fast 2>&1 | tee "$RUNNER_TEMP/tests-workspace.log"
           cargo test --package dlm-desktop --features tauri/custom-protocol 2>&1 | tee "$RUNNER_TEMP/tests-desktop.log"
+          # The service host as the desktop program has it, without the download engine inside
+          # (see the Windows job).
+          cargo test --package service-host 2>&1 | tee "$RUNNER_TEMP/tests-host-without-the-engine.log"
           # The harness has one optional feature, for measurements. Its code is checked too.
           cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
           cargo test --package dlm-engine --features measurement 2>&1 | tee "$RUNNER_TEMP/tests-measurement.log"

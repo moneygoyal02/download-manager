@@ -280,6 +280,25 @@ impl Controller {
         &self.tuning
     }
 
+    /// Gives the controller other numbers while its download is at work, as a change of the
+    /// resource mode does (docs/download-engine.md, section 16).
+    ///
+    /// What the controller has learned of this download stays: its target, an addition that is
+    /// being judged, a cool-down and a hold-down that are in force, and how long the next ones
+    /// will last, as far as the new numbers allow such a length. From the next decision on an
+    /// addition is judged by the new threshold, and forbidden by the new ceilings.
+    pub fn retune(&mut self, tuning: Tuning) {
+        self.tuning = tuning;
+        self.next_cool_down = self
+            .next_cool_down
+            .max(tuning.first_cool_down)
+            .min(tuning.longest_cool_down);
+        self.next_hold_down = self
+            .next_hold_down
+            .max(tuning.first_hold_down)
+            .min(tuning.longest_hold_down);
+    }
+
     /// Decides at the end of an epoch.
     pub fn decide(&mut self, epoch: &Epoch) -> Decision {
         let now = epoch.now;
@@ -1162,6 +1181,111 @@ mod tests {
         }
         assert_eq!(cool_downs, [30, 60, 120, 240, 480, 600, 600, 600]);
         assert_eq!(download.controller.cool_down(), seconds(600));
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Other numbers while a download is at work
+    // -----------------------------------------------------------------------------------------
+
+    #[test]
+    fn an_addition_that_is_under_way_is_judged_by_the_numbers_that_are_in_force_when_it_is_judged() {
+        // A second connection that brings a third more: enough in Performance, not in Economy.
+        let a_third_more = |active: u32| if active == 1 { 6.0 * MIB } else { 8.0 * MIB };
+
+        let mut kept = Download::new(Mode::Performance);
+        assert_eq!(kept.step(steady(16, a_third_more)).reason, Reason::Trying);
+        let decision = kept.step(steady(16, a_third_more));
+        assert!(matches!(decision.reason, Reason::Kept { .. }), "{decision:?}");
+
+        let mut taken_back = Download::new(Mode::Performance);
+        assert_eq!(taken_back.step(steady(16, a_third_more)).reason, Reason::Trying);
+        // The mode changes between the addition and its judgement.
+        taken_back.controller.retune(tuning(Mode::Economy));
+        assert!(taken_back.controller.is_judging());
+        assert_eq!(taken_back.controller.target(), 2);
+        let decision = taken_back.step(steady(2, a_third_more));
+        assert!(
+            matches!(decision.reason, Reason::TakenBack { .. }),
+            "{decision:?}"
+        );
+        assert_eq!(decision.target, 1);
+        assert_eq!(taken_back.controller.tuning().required_gain, 0.60);
+    }
+
+    #[test]
+    fn what_a_controller_has_learned_stays_when_it_is_given_other_numbers() {
+        let per_connection = |active: u32| f64::from(active) * 2.0 * MIB;
+        let mut download = Download::new(Mode::Balanced);
+        assert_eq!(download.run(4, steady(8, per_connection)), [2, 2, 4, 4]);
+
+        // A server turns a connection away: the first cool-down, of thirty seconds.
+        let decision = download.step(|now, active| Epoch {
+            turned_away: 1,
+            ..Epoch::untroubled(now, active, per_connection(active), 8)
+        });
+        assert_eq!((decision.reason, decision.target), (Reason::Errors, 2));
+        assert_eq!(download.controller.cool_down(), seconds(60));
+
+        download.controller.retune(tuning(Mode::Performance));
+        // The target, the cool-down that is in force, and the length of the next one.
+        assert_eq!(download.controller.target(), 2);
+        assert_eq!(download.controller.cool_down(), seconds(60));
+        for _ in 0..9 {
+            let decision = download.step(steady(16, per_connection));
+            assert_eq!(
+                (decision.reason, decision.target),
+                (Reason::Steady(Held::CoolDown), 2)
+            );
+        }
+        // Thirty seconds after the error it grows again, and now up to the new ceiling.
+        assert_eq!(download.step(steady(16, per_connection)).reason, Reason::Trying);
+        let targets = download.run(16, steady(16, per_connection));
+        assert_eq!(targets.last(), Some(&16));
+    }
+
+    #[test]
+    fn the_vetoes_of_the_new_numbers_hold_from_the_next_decision() {
+        let per_connection = |active: u32| f64::from(active) * 2.0 * MIB;
+        // Four tenths of a processor: within what Balanced allows, beyond what Economy does.
+        let busy = |now: Instant, active: u32| Epoch {
+            processor: Some(0.4),
+            ..Epoch::untroubled(now, active, per_connection(active), 8)
+        };
+        let mut download = Download::new(Mode::Balanced);
+        assert_eq!(download.step(busy).reason, Reason::Trying);
+        assert!(matches!(download.step(busy).reason, Reason::Kept { .. }));
+
+        download.controller.retune(tuning(Mode::Economy));
+        assert_eq!(download.step(busy).reason, Reason::Steady(Held::Processor));
+        // A ceiling that has fallen below the target is followed at the same decision.
+        let decision = download.step(|now, active| Epoch {
+            processor: Some(0.4),
+            ..Epoch::untroubled(now, active, per_connection(active), 1)
+        });
+        assert_eq!((decision.reason, decision.target), (Reason::Ceiling, 1));
+    }
+
+    #[test]
+    fn the_lengths_of_the_next_waits_are_brought_within_the_new_numbers() {
+        let mut download = Download::new(Mode::Balanced);
+        // Five errors in a row: 30, 60, 120, 240 and 480 seconds, and the next would be 600.
+        for _ in 0..5 {
+            download.step(|now, active| Epoch {
+                turned_away: 1,
+                ..Epoch::untroubled(now, active, MIB, 8)
+            });
+        }
+        assert_eq!(download.controller.cool_down(), seconds(600));
+
+        let mut shorter = tuning(Mode::Balanced);
+        shorter.longest_cool_down = seconds(100);
+        download.controller.retune(shorter);
+        assert_eq!(download.controller.cool_down(), seconds(100));
+
+        let mut longer = tuning(Mode::Balanced);
+        longer.first_cool_down = seconds(200);
+        download.controller.retune(longer);
+        assert_eq!(download.controller.cool_down(), seconds(200));
     }
 
     // -----------------------------------------------------------------------------------------

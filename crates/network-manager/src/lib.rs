@@ -52,8 +52,8 @@ pub use error::{NetworkError, status_error};
 pub use gate::ResolveFailure;
 pub use log::ConnectionRecord;
 pub use manager::{
-    Blocked, Ceilings, ConnectionCount, ConnectionManager, DownloadSlot, HostFacts, Limit, Permit,
-    RangeTrust, share,
+    Blocked, Ceilings, ConnectionCount, ConnectionManager, DownloadSlot, HostFacts, Limit, LimitHandle,
+    Permit, RangeTrust, share,
 };
 pub use proxy::{MAX_PROXY_BYTES, Proxy, ProxyError, ProxyKind, ProxyRules, ProxySetting};
 pub use redirect::{Fetched, MAX_REDIRECTS, fetch, fetch_on};
