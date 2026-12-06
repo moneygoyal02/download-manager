@@ -94,3 +94,5 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-06T21:07:28,4,samples-without-marks-and-addresses,0,11,4.1,35.2,62
 2026-12-06T21:09:22,4,mistake-d-a-sample-the-types-should-refuse,1,1,0,0.3,7
 2026-12-06T21:09:52,4,closing-rules-and-interface-checks,0,92,20.3,276.1,114
+2026-12-06T21:16:46,4,before-the-push-desktop-build-audit-and-tests,0,252,201.5,3016.4,50
+2026-12-06T21:21:56,ci,before-the-push-resumption-through-each-kind-of-proxy,0,80,902.8,1441.3,17
