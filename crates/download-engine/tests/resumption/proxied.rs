@@ -22,7 +22,8 @@ use test_support::{
 
 use crate::common::{
     KIB, LOOPBACK, Lab, Watched, assert_file_is, assert_private_through, assert_record_agrees,
-    assert_talked_only_to, lab_following, lab_with, paused_at, proxy_knowing_the_sources, resumed,
+    assert_talked_only_to, eventually, lab_following, lab_with, paused_at, proxy_knowing_the_sources,
+    resumed,
 };
 
 /// A place for downloads through `setting` whose engines keep records, take a checkpoint
@@ -84,8 +85,17 @@ async fn a_download_is_paused_and_taken_up_again_through_each_kind_of_proxy() {
             assert_eq!(first.report.state, DownloadState::Paused, "{what}");
             let on_record = lab.records.as_ref().unwrap().get(id);
             assert!(on_record.bytes > 0 && on_record.bytes < content.len(), "{what}");
-            // The pause closed every connection, at the proxy as at the source.
-            assert_eq!(proxy.open_connections(), 0, "{what}");
+            // The pause closed every connection. The engine holds none from the moment the
+            // download says that it is paused. The proxy hears of the end of a connection a
+            // moment after the engine has closed it, and the source a moment after the proxy
+            // has let go of it; then neither counts one.
+            assert_eq!(engine.connections().open(), 0, "{what}");
+            assert!(
+                eventually(|| proxy.open_connections() == 0 && server.open_connections() == 0).await,
+                "{what}: the proxy still counts {} open and the source {}",
+                proxy.open_connections(),
+                server.open_connections()
+            );
 
             let run = resumed(&lab, &engine, id, Resume::default()).await;
             assert_file_is(&run.completed().path, content);

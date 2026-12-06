@@ -58,3 +58,15 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-06T18:43:37,3,lists-100k-final,0,180,830.4,1163.7,10
 2026-12-06T18:47:31,3,lists-100k-final-second-reading,0,134,808.5,843.7,6
 2026-12-06T18:58:14,3,format-check-before-the-commit,0,1,0,2.6,8
+2026-12-06T19:12:15,ci,repeat-the-proxied-pause-test-as-committed,0,114,231.8,442.2,80
+2026-12-06T19:14:38,ci,proxy-slow-to-notice-test-as-committed,0,12,100.8,112.6,9
+2026-12-06T19:14:52,ci,proxy-slow-to-notice-test-repaired,0,9,69.4,51.6,7
+2026-12-06T19:17:20,ci,diagnose-when-the-proxy-hears-of-a-pause,0,10,104.1,78.3,9
+2026-12-06T19:18:16,ci,diagnose-a-pause-with-a-proxy-slow-to-notice,0,8,98.2,50.8,9
+2026-12-06T19:23:43,ci,diagnose-on-one-clock,0,8,103.7,59.7,9
+2026-12-06T19:24:23,ci,diagnose-on-one-clock-slow-proxy,0,7,95.2,61.1,9
+2026-12-06T19:27:52,ci,proxy-hears-late-test-as-committed,101,10,101.6,132.8,9
+2026-12-06T19:28:03,ci,proxy-hears-late-test-repaired,0,8,69.4,296.4,7
+2026-12-06T19:29:10,ci,repeat-the-proxied-pause-test-repaired,0,135,267.9,1198,81
+2026-12-06T19:34:58,ci,format-check-before-the-test-fix-commit,0,2,0,0.7,8
+2026-12-06T19:35:06,ci,resumption-suite-with-the-repaired-test,0,24,242.5,434.8,5
