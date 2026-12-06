@@ -2,13 +2,24 @@
 //!
 //! The interface never writes these by hand, so it cannot drift from the engine. `check` regenerates
 //! them into a scratch folder and compares them with the committed files.
+//!
+//! Three things are held to while they are generated, because a declaration that broke one of
+//! them would be valid TypeScript and wrong about the wire:
+//!
+//! - a number is a `number`. Every whole number of the protocol is exact as one (docs/api.md,
+//!   section 1.3), and a 64-bit number of Rust would otherwise be declared as a `bigint`, which
+//!   JSON does not carry;
+//! - a field that may be absent is declared as one that may be absent, and never as one that
+//!   may be `null`. The engine leaves out what it has nothing to say for, and to the engine a
+//!   field of a request that is `null` says what a field that is left out says: nothing;
+//! - every type the tables of methods and events name is one that was generated.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use ipc_protocol::{EVENTS, METHODS, PROTOCOL_VERSION};
+use ipc_protocol::{EVENTS, METHODS, PROTOCOL_VERSION, limits};
 
 use crate::process;
 
@@ -63,7 +74,8 @@ fn write_into(repository: &Path, destination: &Path) -> Result<BTreeSet<PathBuf>
     std::fs::create_dir_all(&type_folder)
         .map_err(|error| format!("could not create {type_folder:?}: {error}"))?;
 
-    // ts-rs writes one file per type when the crate's tests run with the `ts` feature.
+    // ts-rs writes one file per type when the crate's tests run with the `ts` feature. It is told
+    // to declare the 64-bit numbers of Rust as numbers.
     let export_folder: &OsStr = type_folder.as_os_str();
     let finished = process::run(
         "cargo",
@@ -76,7 +88,10 @@ fn write_into(repository: &Path, destination: &Path) -> Result<BTreeSet<PathBuf>
             "ts",
             "export_bindings",
         ],
-        &[("TS_RS_EXPORT_DIR", export_folder)],
+        &[
+            ("TS_RS_EXPORT_DIR", export_folder),
+            ("TS_RS_LARGE_INT", OsStr::new("number")),
+        ],
         repository,
     )?;
     if !finished.success {
@@ -85,18 +100,27 @@ fn write_into(repository: &Path, destination: &Path) -> Result<BTreeSet<PathBuf>
 
     let mut written = BTreeSet::new();
     let mut type_names = Vec::new();
+    let mut problems = Vec::new();
     for relative in generated_files(destination)? {
         let path = destination.join(&relative);
         if path.parent() == Some(type_folder.as_path()) {
             let text = read_normalised(&path)?;
             write(&path, &text)?;
             if let Some(name) = relative.file_stem().and_then(OsStr::to_str) {
+                problems.extend(problems_of_a_declaration(name, &text));
                 type_names.push(name.to_owned());
             }
             written.insert(relative);
         }
     }
     type_names.sort();
+    problems.extend(names_without_a_declaration(&type_names));
+    if !problems.is_empty() {
+        return Err(format!(
+            "the generated declarations are not what the wire carries:\n{}",
+            problems.join("\n")
+        ));
+    }
 
     write(&destination.join("types.ts"), &render_barrel(&type_names))?;
     written.insert(PathBuf::from("types.ts"));
@@ -125,6 +149,53 @@ fn generated_files(root: &Path) -> Result<BTreeSet<PathBuf>, String> {
     Ok(files)
 }
 
+/// What a generated declaration says that the wire does not carry.
+fn problems_of_a_declaration(name: &str, text: &str) -> Vec<String> {
+    let mut problems = Vec::new();
+    if text.contains("bigint") {
+        problems.push(format!(
+            "{name}: a number is declared as a bigint, which JSON does not carry"
+        ));
+    }
+    // `field: T | null` says that the field is always there, and sometimes null. No message
+    // has such a field: what may be absent is declared as `field?: T`. A field stands on one
+    // line, behind the fields before it or behind its comment.
+    for (before, _) in text.match_indices("| null").map(|(at, _)| text.split_at(at)) {
+        let line = before.rsplit('\n').next().unwrap_or(before);
+        let field = line
+            .rfind([',', '{', ';'])
+            .map_or(line, |start| &line[start + 1..]);
+        problems.push(format!(
+            "{name}: `{} | null` declares a field that may be null; a field that may be absent \
+             has to be declared as optional, with `optional_fields`",
+            field.trim()
+        ));
+    }
+    problems
+}
+
+/// The types the tables of methods and events name without one having been generated.
+fn names_without_a_declaration(type_names: &[String]) -> Vec<String> {
+    referenced_names()
+        .into_iter()
+        .filter(|name| !type_names.iter().any(|generated| generated == name))
+        .map(|name| format!("{name}: named by a method or an event, and not generated"))
+        .collect()
+}
+
+/// Every type the tables of methods and events name.
+fn referenced_names() -> BTreeSet<&'static str> {
+    let mut names = BTreeSet::new();
+    for spec in METHODS {
+        names.extend(spec.params);
+        names.insert(spec.result);
+    }
+    for spec in EVENTS {
+        names.insert(spec.payload);
+    }
+    names
+}
+
 fn render_barrel(type_names: &[String]) -> String {
     let mut text = String::from(HEADER);
     for name in type_names {
@@ -134,22 +205,71 @@ fn render_barrel(type_names: &[String]) -> String {
 }
 
 fn render_methods() -> String {
-    let mut imports = BTreeSet::new();
-    for spec in METHODS {
-        imports.extend(spec.params);
-        imports.insert(spec.result);
-    }
-    for spec in EVENTS {
-        imports.insert(spec.payload);
-    }
-
     let mut text = String::from(HEADER);
-    for name in &imports {
+    for name in referenced_names() {
         let _ = writeln!(text, "import type {{ {name} }} from \"./generated/{name}\";");
     }
     text.push_str("import type { Topic } from \"./generated/Topic\";\n");
 
     let _ = writeln!(text, "\nexport const PROTOCOL_VERSION = {PROTOCOL_VERSION};");
+
+    text.push_str("\n/** What a request is held to. One beyond a limit is refused as a `bad_request`. */\n");
+    text.push_str("export const LIMITS = {\n");
+    for (comment, name, value) in [
+        (
+            "The most rows one window of a list holds.",
+            "listWindow",
+            u64::from(limits::LIST_WINDOW),
+        ),
+        (
+            "The longest text a list is searched for, in bytes of UTF-8.",
+            "listTextBytes",
+            limits::LIST_TEXT_BYTES as u64,
+        ),
+        (
+            "The most downloads one request names, and the most addresses one batch holds.",
+            "many",
+            limits::MANY as u64,
+        ),
+        (
+            "The most entries of its history a download is asked for at once.",
+            "historyEntries",
+            u64::from(limits::HISTORY_ENTRIES),
+        ),
+        (
+            "The longest text of a checksum file, in bytes of UTF-8.",
+            "checksumTextBytes",
+            limits::CHECKSUM_TEXT_BYTES as u64,
+        ),
+        (
+            "The longest file name, in bytes of UTF-8.",
+            "fileNameBytes",
+            limits::FILE_NAME_BYTES as u64,
+        ),
+        (
+            "The longest folder, in bytes of UTF-8.",
+            "folderBytes",
+            limits::FOLDER_BYTES as u64,
+        ),
+        (
+            "The longest referrer, in bytes of UTF-8.",
+            "referrerBytes",
+            limits::REFERRER_BYTES as u64,
+        ),
+        (
+            "The longest digest as it is written, in bytes.",
+            "digestBytes",
+            limits::DIGEST_BYTES as u64,
+        ),
+        (
+            "The longest user name and the longest password, in bytes of UTF-8.",
+            "credentialBytes",
+            limits::CREDENTIAL_BYTES as u64,
+        ),
+    ] {
+        let _ = writeln!(text, "  /** {comment} */\n  {name}: {value},");
+    }
+    text.push_str("} as const;\n");
 
     text.push_str("\n/** Parameters and result of every method the engine understands. */\n");
     text.push_str("export interface MethodMap {\n");
@@ -200,4 +320,81 @@ fn normalise(text: &str) -> String {
 
 fn write(path: &Path, text: &str) -> Result<(), String> {
     std::fs::write(path, text).map_err(|error| format!("could not write {path:?}: {error}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_number_declared_as_a_bigint_is_found() {
+        let problems = problems_of_a_declaration("Sizes", "export type Sizes = { total: bigint, };");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].starts_with("Sizes: a number is declared as a bigint"));
+        assert!(problems_of_a_declaration("Sizes", "export type Sizes = { total: number, };").is_empty());
+    }
+
+    #[test]
+    fn a_field_that_may_be_null_is_found_and_one_that_may_be_absent_is_not() {
+        let may_be_null = "export type Row = { id: number, name: string | null, };";
+        let problems = problems_of_a_declaration("Row", may_be_null);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("`name: string | null`"), "{problems:?}");
+
+        let may_be_absent =
+            "export type Row = { id: number,\n/**\n * A comment, with a comma.\n */\nname?: string, };";
+        assert!(problems_of_a_declaration("Row", may_be_absent).is_empty());
+
+        // Each field is judged by itself, and named by itself.
+        let mixed = "export type Row = { a?: number, b: number | null,\n/**\n * A comment.\n */\nc?: string | null, };";
+        let problems = problems_of_a_declaration("Row", mixed);
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("`b: number | null`"), "{problems:?}");
+        assert!(problems[1].contains("`c?: string | null`"), "{problems:?}");
+    }
+
+    #[test]
+    fn a_type_a_table_names_has_to_be_generated() {
+        let all: Vec<String> = referenced_names().into_iter().map(str::to_owned).collect();
+        assert!(names_without_a_declaration(&all).is_empty());
+
+        let without_one: Vec<String> = all
+            .iter()
+            .filter(|name| name.as_str() != "DownloadSummary")
+            .cloned()
+            .collect();
+        assert_eq!(
+            names_without_a_declaration(&without_one),
+            ["DownloadSummary: named by a method or an event, and not generated"]
+        );
+    }
+
+    #[test]
+    fn the_rendered_file_names_every_method_every_event_and_the_limits() {
+        let rendered = render_methods();
+        for spec in METHODS {
+            assert!(
+                rendered.contains(&format!("\"{}\": {{ params:", spec.name)),
+                "{}",
+                spec.name
+            );
+        }
+        for spec in EVENTS {
+            // The payload of the event, and the topic it is sent under.
+            assert!(
+                rendered.contains(&format!("  \"{}\": {};", spec.name, spec.payload)),
+                "{}",
+                spec.name
+            );
+            assert!(
+                rendered.contains(&format!("  \"{}\": \"{}\",", spec.name, spec.topic.as_str())),
+                "{}",
+                spec.name
+            );
+        }
+        assert!(rendered.contains("  listWindow: 500,"));
+        assert!(rendered.contains("  many: 1000,"));
+        assert!(rendered.contains("  checksumTextBytes: 65536,"));
+        assert!(!rendered.contains("bigint"));
+    }
 }

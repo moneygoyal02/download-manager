@@ -4,14 +4,14 @@
 use std::path::{Path, PathBuf};
 
 use ipc_protocol::{
-    AttentionKind, ConflictPolicy, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, RangeSupport,
-    Settings, SettingsPatch, Theme,
+    AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel,
+    RangeSupport, Settings, SettingsPatch, Theme,
 };
 use rusqlite::Connection;
 
 use crate::{
-    Database, DigestOrigin, DownloadPatch, DownloadRow, Durability, LATEST_SCHEMA_VERSION, NewDownload,
-    Recovered, ReferenceDigest, RequestedBy, SegmentRow, StorageError, TEXT_LIMITS,
+    Database, DownloadPatch, DownloadRow, Durability, LATEST_SCHEMA_VERSION, NewDownload, Recovered,
+    ReferenceDigest, RequestedBy, SegmentRow, StorageError, TEXT_LIMITS,
 };
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {

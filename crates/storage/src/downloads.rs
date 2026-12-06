@@ -6,7 +6,8 @@
 //! module, and the tables could not hold it (section 3.1).
 
 use ipc_protocol::{
-    AttentionKind, ConflictPolicy, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, RangeSupport,
+    AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel,
+    RangeSupport,
 };
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, params, params_from_iter};
@@ -98,30 +99,6 @@ impl RequestedBy {
         match self {
             Self::Typed => "typed",
             Self::Captured => "captured",
-        }
-    }
-}
-
-/// Where the digest came from that the finished file must have (docs/database.md, section 3.4).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum DigestOrigin {
-    /// The user gave it.
-    User,
-    /// A server stated it with the file.
-    Server,
-    /// It was found in the text of a checksum file the user supplied.
-    ChecksumText,
-}
-
-impl DigestOrigin {
-    /// Every origin, in the order of the enumeration.
-    pub const ALL: &'static [Self] = &[Self::User, Self::Server, Self::ChecksumText];
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::Server => "server",
-            Self::ChecksumText => "checksum_text",
         }
     }
 }

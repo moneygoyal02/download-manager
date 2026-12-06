@@ -22,49 +22,10 @@ use crate::StorageError;
 pub const EVENT_DETAILS_LIMIT: usize = 16 * 1024;
 
 /// What a row of `events` says happened. The table lists the same words; a test compares them.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum EventKind {
-    /// The download was put on record.
-    Added,
-    /// Its state changed.
-    State,
-    /// It was taken up again with what it held.
-    TakenUp,
-    /// Its file was begun again from the first byte.
-    StartedOver,
-    /// The user answered what it was waiting for.
-    Answered,
-    /// It was given a new address.
-    NewAddress,
-    /// Its finished file was checked.
-    Verified,
-}
-
-impl EventKind {
-    /// Every kind, in the order of the enumeration.
-    pub const ALL: &'static [Self] = &[
-        Self::Added,
-        Self::State,
-        Self::TakenUp,
-        Self::StartedOver,
-        Self::Answered,
-        Self::NewAddress,
-        Self::Verified,
-    ];
-
-    /// The kind as it is stored.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Added => "added",
-            Self::State => "state",
-            Self::TakenUp => "taken_up",
-            Self::StartedOver => "started_over",
-            Self::Answered => "answered",
-            Self::NewAddress => "new_address",
-            Self::Verified => "verified",
-        }
-    }
-}
+///
+/// The kinds are words of the protocol, where a client reads them as the history of a download,
+/// and are defined there once, like every word that is both stored and sent.
+pub use ipc_protocol::HistoryKind as EventKind;
 
 /// What a change of state says: the state, and with it the reason and the decision that is
 /// waited for, where the same write named them. Words only.

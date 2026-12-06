@@ -6,7 +6,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use ipc_protocol::{
-    Capability, Command, EngineInfo, ErrorBody, Event, EventEnvelope, HelloParams, HelloResult,
+    Capability, Command, EngineInfo, ErrorBody, ErrorCode, Event, EventEnvelope, HelloParams, HelloResult,
     MAX_SAFE_INTEGER, PathsInfo, RequestEnvelope, ResponseEnvelope, Role, SUPPORTED_PROTOCOLS, SettingsPatch,
     Topic, TopicsResult, method, negotiate, role_allows,
 };
@@ -43,6 +43,13 @@ pub(crate) struct RouterContext {
 
 /// What this engine build implements. A capability is listed only once its feature works.
 const CAPABILITIES: &[Capability] = &[Capability::Settings];
+
+/// The topics this engine build sends events of. A client that asks for another is told that it
+/// is not served, so that it does not wait for events that cannot come.
+///
+/// The protocol has the words of the downloads since step 4 of Phase 5A, and the service that
+/// answers them arrives with step 5 (docs/phase-5a-plan.md, section 5).
+const SERVED_TOPICS: &[Topic] = &[Topic::Settings];
 
 struct Session {
     /// Set by a successful `engine.hello`.
@@ -148,6 +155,25 @@ impl Router {
             Command::SettingsSet(patch) => self.set_settings(patch).await,
             Command::EventsSubscribe(params) => self.change_topics(session_id, &params.topics, true),
             Command::EventsUnsubscribe(params) => self.change_topics(session_id, &params.topics, false),
+            // Methods of the protocol that this build does not serve: it has no download
+            // service yet (see `SERVED_TOPICS`). Each is named here, so that the step that
+            // brings the service has to say what it does with every one of them.
+            unserved @ (Command::EngineSetMode(_)
+            | Command::EngineShutdown(_)
+            | Command::DownloadsProbe(_)
+            | Command::DownloadsAdd(_)
+            | Command::DownloadsAddBatch(_)
+            | Command::DownloadsList(_)
+            | Command::DownloadsGet(_)
+            | Command::DownloadsStart(_)
+            | Command::DownloadsPause(_)
+            | Command::DownloadsResume(_)
+            | Command::DownloadsStop(_)
+            | Command::DownloadsRemove(_)
+            | Command::DownloadsUpdate(_)
+            | Command::DownloadsResolve(_)
+            | Command::DownloadsRefreshUrl(_)
+            | Command::DownloadsComputeDigest(_)) => Err(ErrorBody::unsupported(unserved.method())),
         }
     }
 
@@ -210,6 +236,16 @@ impl Router {
         let Some(session) = self.sessions.get_mut(&session_id) else {
             return Err(ErrorBody::engine_unavailable());
         };
+        // A request that names a topic this build sends nothing of changes nothing.
+        if subscribe && let Some(unserved) = topics.iter().find(|topic| !SERVED_TOPICS.contains(topic)) {
+            return Err(ErrorBody::new(
+                ErrorCode::Unsupported,
+                format!(
+                    "this engine build sends no events of the topic {}",
+                    unserved.as_str()
+                ),
+            ));
+        }
         for topic in topics {
             if subscribe {
                 session.topics.insert(*topic);

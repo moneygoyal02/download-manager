@@ -1,0 +1,300 @@
+// Messages as the wire tests of the Rust crate pin them, given the types that were generated for
+// them (crates/ipc-protocol/tests/download_messages.rs and wire_format.rs).
+//
+// Nothing imports this file and no program contains it. The type checker reads it, and fails if a
+// generated declaration and the wire disagree: a sample that the engine sends or takes has to be
+// of its type, and what the engine refuses or never sends has to be refused by the type too (the
+// last part of the file).
+
+import type { EventEnvelope, MethodMap } from "./index";
+import type { Answer, DownloadSummary, ErrorBody, ProgressRow } from "./types";
+
+type Params<M extends keyof MethodMap> = MethodMap[M]["params"];
+type Result<M extends keyof MethodMap> = MethodMap[M]["result"];
+
+// An address is any text to a type. The interface names no remote address, here as anywhere
+// (`cargo xtask check-architecture`), so the samples stand for theirs with these.
+declare const address: string;
+declare const otherAddress: string;
+declare const addressOfThePage: string;
+
+const digest = "sha-256:abababababababababababababababababababababababababababababababab";
+
+const plainRow = {
+  id: 18,
+  url: address,
+  folder: "D:/Downloads",
+  state: "queued",
+  downloaded_size: 0,
+  priority: "normal",
+  range_support: "unknown",
+  integrity: "pending",
+  added_at: 1796124537000,
+} satisfies DownloadSummary;
+
+const fullRow = {
+  id: 17,
+  url: otherAddress,
+  file_name: "ubuntu.iso",
+  folder: "D:/Downloads",
+  state: "needs_attention",
+  total_size: 104857600,
+  downloaded_size: 52428800,
+  content_type: "application/x-iso9660-image",
+  priority: "high",
+  error: "url_expired",
+  attention: "url_expired",
+  range_support: "yes",
+  integrity: "pending",
+  added_at: 1796124537000,
+  completed_at: 1796124999000,
+  next_retry_at: 1796124600000,
+} satisfies DownloadSummary;
+
+const answers = [
+  { kind: "try_again" },
+  { kind: "credentials", user: "me", password: "secret" },
+  { kind: "rename" },
+  { kind: "overwrite" },
+  { kind: "skip" },
+  { kind: "start_over" },
+  { kind: "allow_private" },
+  { kind: "keep_anyway" },
+] satisfies Answer[];
+
+/** What a client asks. */
+export const requests = {
+  probe: { url: address } satisfies Params<"downloads.probe">,
+  addAlone: { url: address } satisfies Params<"downloads.add">,
+  addWithEverything: {
+    url: address,
+    options: {
+      folder: "D:/Downloads",
+      file_name: "my.iso",
+      digest,
+      conflict_policy: "rename",
+      referrer: addressOfThePage,
+      size_cap: 209715200,
+      max_connections: 4,
+      priority: "high",
+      credentials: { user: "me", password: "secret" },
+      start_paused: true,
+      again: true,
+    },
+  } satisfies Params<"downloads.add">,
+  batch: {
+    urls: [address, otherAddress],
+    options: { folder: "D:/Downloads", start_paused: true },
+    check_only: true,
+  } satisfies Params<"downloads.add_batch">,
+  listWindowAlone: { length: 50 } satisfies Params<"downloads.list">,
+  listWithEverything: {
+    states: ["downloading", "paused"],
+    text: "ubuntu",
+    sort: "size",
+    order: "descending",
+    offset: 1500,
+    length: 500,
+  } satisfies Params<"downloads.list">,
+  get: { id: 17 } satisfies Params<"downloads.get">,
+  getWithHistory: { id: 17, history: 200 } satisfies Params<"downloads.get">,
+  start: { ids: [17, 18, 9007199254740991] } satisfies Params<"downloads.start">,
+  pause: { ids: [17] } satisfies Params<"downloads.pause">,
+  resume: { ids: [17] } satisfies Params<"downloads.resume">,
+  stop: { ids: [17] } satisfies Params<"downloads.stop">,
+  remove: { ids: [17, 18], delete_file: false } satisfies Params<"downloads.remove">,
+  update: {
+    id: 17,
+    priority: "low",
+    max_connections: 2,
+    conflict_policy: "overwrite",
+    digest: "sha-256:00",
+    file_name: "b.iso",
+    folder: "E:/Other",
+  } satisfies Params<"downloads.update">,
+  updateThatTakesAway: {
+    id: 17,
+    priority: "high",
+    clear: ["max_connections", "digest", "file_name"],
+  } satisfies Params<"downloads.update">,
+  resolve: answers.map((answer) => ({ id: 17, answer })) satisfies Params<"downloads.resolve">[],
+  refreshUrl: {
+    id: 17,
+    url: otherAddress,
+  } satisfies Params<"downloads.refresh_url">,
+  computeDigest: { id: 17 } satisfies Params<"downloads.compute_digest">,
+  setMode: { mode: "economy" } satisfies Params<"engine.set_mode">,
+  shutdown: { mode: "pause_all" } satisfies Params<"engine.shutdown">,
+  subscribe: {
+    topics: ["settings", "downloads", "progress"],
+  } satisfies Params<"events.subscribe">,
+};
+
+const alreadyOnRecord = {
+  code: "conflict",
+  message: "the address is on record already, as download 17",
+  retryable: false,
+  download: 17,
+} satisfies ErrorBody;
+
+const notFound = {
+  code: "not_found",
+  message: "there is no download 18",
+  retryable: false,
+} satisfies ErrorBody;
+
+/** What the engine answers. */
+export const results = {
+  probe: {
+    file_name: "file.iso",
+    hides_an_executable: false,
+    total_size: 104857600,
+    content_type: "application/x-iso9660-image",
+    claims_ranges: true,
+    range_support: "yes",
+    final_url: otherAddress,
+    redirects: 1,
+  } satisfies Result<"downloads.probe">,
+  probeOfASilentServer: {
+    file_name: "download",
+    hides_an_executable: false,
+    claims_ranges: false,
+    range_support: "unknown",
+    final_url: address,
+    redirects: 0,
+  } satisfies Result<"downloads.probe">,
+  add: plainRow satisfies Result<"downloads.add">,
+  batch: {
+    items: [
+      { outcome: "added", download: plainRow },
+      { outcome: "accepted" },
+      { outcome: "refused", error: alreadyOnRecord },
+    ],
+  } satisfies Result<"downloads.add_batch">,
+  list: { rows: [fullRow, plainRow], matching: 100000 } satisfies Result<"downloads.list">,
+  getOfAPlainDownload: {
+    download: plainRow,
+    parts: [],
+    history: [{ at: 1796124537000, kind: "added" }],
+    identity: "none",
+    generation: 0,
+    retry_count: 0,
+    conflict_policy: "ask",
+    private_allowed: false,
+  } satisfies Result<"downloads.get">,
+  get: {
+    download: fullRow,
+    parts: [
+      { start: 0, length: 41943040 },
+      { start: 83886080, length: 10485760 },
+    ],
+    history: [
+      { at: 1796124537000, kind: "added" },
+      { at: 1796124538000, kind: "state", state: "downloading" },
+      {
+        at: 1796124590000,
+        kind: "state",
+        state: "needs_attention",
+        error: "url_expired",
+        attention: "url_expired",
+      },
+    ],
+    error_detail: "the address answered 403 after data had arrived",
+    final_url: otherAddress,
+    referrer: addressOfThePage,
+    partial_path: "D:/Downloads/ubuntu.iso.dlmpart",
+    identity: "strong",
+    generation: 1,
+    retry_count: 2,
+    max_connections: 4,
+    conflict_policy: "rename",
+    size_cap: 209715200,
+    reference_digest: { digest, origin: "checksum_text" },
+    computed_digest: digest,
+    private_allowed: true,
+  } satisfies Result<"downloads.get">,
+  pause: {
+    accepted: [17, 19],
+    refused: [{ id: 18, error: notFound }],
+  } satisfies Result<"downloads.pause">,
+  remove: { accepted: [17], refused: [] } satisfies Result<"downloads.remove">,
+  update: fullRow satisfies Result<"downloads.update">,
+  resolve: fullRow satisfies Result<"downloads.resolve">,
+  refreshUrl: fullRow satisfies Result<"downloads.refresh_url">,
+  computeDigest: { id: 17, digest } satisfies Result<"downloads.compute_digest">,
+  setMode: { mode: "economy" } satisfies Result<"engine.set_mode">,
+  shutdown: { mode: "when_idle" } satisfies Result<"engine.shutdown">,
+};
+
+/** What the engine sends without being asked. */
+export const events = [
+  { v: 1, event: "download.added", data: plainRow },
+  { v: 1, event: "download.updated", data: fullRow },
+  { v: 1, event: "download.removed", data: fullRow },
+  {
+    v: 1,
+    event: "download.progress",
+    data: {
+      t: 1796124537000,
+      rows: [
+        [17, 104857600, 5242880, 4],
+        [18, 2097152, 0, 1],
+      ],
+    },
+  },
+  {
+    v: 1,
+    event: "attention.required",
+    data: { id: 17, kind: "file_exists", answers: ["rename", "overwrite", "skip"] },
+  },
+  { v: 1, event: "engine.mode_changed", data: { mode: "economy" } },
+] satisfies EventEnvelope[];
+
+type Get = Params<"downloads.get">;
+type List = Params<"downloads.list">;
+type Remove = Params<"downloads.remove">;
+type Update = Params<"downloads.update">;
+type SetMode = Params<"engine.set_mode">;
+
+/** Whether a value of the type `Sample` is one the type `Type` takes. */
+type Takes<Type, Sample> = [Sample] extends [Type] ? true : false;
+/** Compiles only where the verdict is that the type takes the sample. */
+type Taken<Verdict extends true> = Verdict;
+/** Compiles only where the verdict is that the type refuses the sample. */
+type Refused<Verdict extends false> = Verdict;
+
+/** The verdicts are verdicts: a sample of each type is taken, so a refusal below means something. */
+export type OnTheWire = [
+  Taken<Takes<DownloadSummary, typeof plainRow>>,
+  Taken<Takes<Remove, { ids: number[]; delete_file: boolean }>>,
+  Taken<Takes<List, { length: number; text: string }>>,
+  Taken<Takes<Update, { id: number; digest: string; clear: ["file_name"] }>>,
+  Taken<Takes<ProgressRow, [number, number, number, number]>>,
+  Taken<Takes<Get, { id: number }>>,
+  Taken<Takes<Answer, { kind: "credentials"; user: string; password: string }>>,
+  Taken<Takes<SetMode, { mode: "economy" }>>,
+];
+
+/** What the engine refuses or never sends, and the declarations do not let pass. */
+export type NotOnTheWire = [
+  // A field the engine has nothing to say for is left out. It is never null.
+  Refused<Takes<DownloadSummary, typeof plainRow & { total_size: null }>>,
+  // Whether a completed file goes too has to be said.
+  Refused<Takes<Remove, { ids: number[] }>>,
+  // A window has a length.
+  Refused<Takes<List, { text: string }>>,
+  // `null` takes nothing away: what a download is to be without is named.
+  Refused<Takes<Update, { id: number; digest: null }>>,
+  // A priority cannot be taken away.
+  Refused<Takes<Update, { id: number; clear: ["priority"] }>>,
+  // A row of progress is four numbers.
+  Refused<Takes<ProgressRow, [number, number, number]>>,
+  // A number of the protocol is a number, exact up to 2^53 - 1, and no bigint.
+  Refused<Takes<Get, { id: bigint }>>,
+  // Credentials are a user and a password.
+  Refused<Takes<Answer, { kind: "credentials"; user: string }>>,
+  // The answers are those of the vocabulary.
+  Refused<Takes<Answer, { kind: "ignore" }>>,
+  // A mode is one of three.
+  Refused<Takes<SetMode, { mode: "turbo" }>>,
+];

@@ -2,9 +2,10 @@ use serde::{Deserialize, Serialize};
 
 /// Stable error codes. Clients map these to their own wording; `message` is for logs.
 ///
-/// The first group belongs to the protocol itself. The others are the input and transfer codes of
-/// `docs/download-engine.md` section 15: they describe why a download stopped. Phase 4A defines
-/// them; no method carries them on the wire before Phase 5A.
+/// The first group belongs to the protocol itself. The second is what a request can be refused
+/// for because of what it names. The others are the transfer codes of `docs/download-engine.md`
+/// section 15: they describe why a download stopped, and they are what a download's record and
+/// its events carry. Phase 4A defined those; the methods of Phase 5A carry them on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(rename_all = "snake_case")]
@@ -21,6 +22,9 @@ pub enum ErrorCode {
     HandshakeRequired,
     /// The engine is not running or is shutting down.
     EngineUnavailable,
+    /// The method is one of the protocol, and this engine build does not serve it: what it
+    /// belongs to is not among the capabilities the handshake listed.
+    Unsupported,
     /// Something failed inside the engine. The message carries a reference that appears in the log.
     Internal,
 
@@ -30,6 +34,11 @@ pub enum ErrorCode {
     UrlBlocked,
     /// The destination folder or file name cannot be used.
     PathInvalid,
+    /// No download of that number is on record.
+    NotFound,
+    /// What was asked for does not go with what is on record: the address is one a download
+    /// already has, or the download is not in a state in which that can be done to it.
+    Conflict,
 
     /// The connection was lost, reset or refused, or the body ended early.
     NetReset,
@@ -106,10 +115,13 @@ impl ErrorCode {
         Self::ForbiddenForRole,
         Self::HandshakeRequired,
         Self::EngineUnavailable,
+        Self::Unsupported,
         Self::Internal,
         Self::UrlInvalid,
         Self::UrlBlocked,
         Self::PathInvalid,
+        Self::NotFound,
+        Self::Conflict,
         Self::NetReset,
         Self::NetOffline,
         Self::NetDns,
@@ -149,10 +161,13 @@ impl ErrorCode {
             Self::ForbiddenForRole => "forbidden_for_role",
             Self::HandshakeRequired => "handshake_required",
             Self::EngineUnavailable => "engine_unavailable",
+            Self::Unsupported => "unsupported",
             Self::Internal => "internal",
             Self::UrlInvalid => "url_invalid",
             Self::UrlBlocked => "url_blocked",
             Self::PathInvalid => "path_invalid",
+            Self::NotFound => "not_found",
+            Self::Conflict => "conflict",
             Self::NetReset => "net_reset",
             Self::NetOffline => "net_offline",
             Self::NetDns => "net_dns",
@@ -191,12 +206,18 @@ impl std::fmt::Display for ErrorCode {
     }
 }
 
+/// Why a request was refused, or why one item of a request for many was.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
 pub struct ErrorBody {
     pub code: ErrorCode,
+    /// English text for logs. It holds no query string, no credentials and no content of a file.
     pub message: String,
     pub retryable: bool,
+    /// The download the refusal points to, where it points to one: the download that already
+    /// has the address a request wanted to add.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub download: Option<u64>,
 }
 
 impl ErrorBody {
@@ -205,6 +226,7 @@ impl ErrorBody {
             code,
             message: message.into(),
             retryable: false,
+            download: None,
         }
     }
 
@@ -244,6 +266,35 @@ impl ErrorBody {
             code: ErrorCode::EngineUnavailable,
             message: "the engine is not running".to_owned(),
             retryable: true,
+            download: None,
+        }
+    }
+
+    /// For a method of the protocol that this engine build does not serve.
+    pub fn unsupported(method: &str) -> Self {
+        Self::new(
+            ErrorCode::Unsupported,
+            format!("this engine build does not serve {method}"),
+        )
+    }
+
+    /// For a number no download on record has.
+    pub fn not_found(download: u64) -> Self {
+        Self::new(ErrorCode::NotFound, format!("there is no download {download}"))
+    }
+
+    /// For something that does not go with the state a download is in.
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::Conflict, message)
+    }
+
+    /// For an address that a download on record already has. The refusal names that download.
+    pub fn already_on_record(download: u64) -> Self {
+        Self {
+            code: ErrorCode::Conflict,
+            message: format!("the address is on record already, as download {download}"),
+            retryable: false,
+            download: Some(download),
         }
     }
 

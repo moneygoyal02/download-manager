@@ -29,8 +29,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ipc_protocol::{Settings, SettingsPatch};
 
 pub use downloads::{
-    DigestOrigin, DownloadPatch, DownloadRecord, DownloadRow, Durability, NewDownload, Recovered,
-    ReferenceDigest, RequestedBy, SegmentRow, TEXT_LIMITS, text_limit,
+    DownloadPatch, DownloadRecord, DownloadRow, Durability, NewDownload, Recovered, ReferenceDigest,
+    RequestedBy, SegmentRow, TEXT_LIMITS, text_limit,
 };
 pub use error::StorageError;
 pub use events::{EVENT_DETAILS_LIMIT, EventKind, EventRetention, EventRow, StateChange};

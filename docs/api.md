@@ -132,7 +132,7 @@ Parameters and results are specified as Rust types when each method is implement
 
 Decided on 2026-12-03 (`roadmap.md`, D31): the methods marked 4 above, `engine.set_mode`, `downloads.probe`, `downloads.add` and `.add_batch`, `downloads.get`, `downloads.start`, `.pause`, `.resume` and `.stop`, and the events that go with them, arrive in 5A, when the engine moves into `service-host`. Until then the harness `dlm-engine` calls the engine directly; from Phase 4C on with stored records.
 
-Decided on 2026-12-04 with the plan of Phase 5A (`phase-5a-plan.md`; `roadmap.md`, D50 to D56), not yet built: Phase 5A builds every method marked 4 or 5 above but `downloads.open`, which arrives in 5B with the list that has something to open, as does the event `notify`. `downloads.add_batch` can check a batch without adding it. A download can wait under two more kinds, `cannot_continue` (what is on the disk cannot be continued; the answer is to start over) and `digest_mismatch` (download again, or keep anyway). The envelopes get a third carrier beside the two of section 1.1: `dlm-engine serve` reads requests from its standard input and writes answers and events to its standard output, one envelope a line, for the program that started it and for nobody else (D52). The `dlm` command-line client is built in Phase 7, with the endpoint it needs.
+Decided on 2026-12-04 with the plan of Phase 5A (`phase-5a-plan.md`; `roadmap.md`, D50 to D56), and built as types in step 4 of that phase (section 1.9); the service that answers them is step 5: Phase 5A builds every method marked 4 or 5 above but `downloads.open`, which arrives in 5B with the list that has something to open, as does the event `notify`. `downloads.add_batch` can check a batch without adding it. A download can wait under two more kinds, `cannot_continue` (what is on the disk cannot be continued; the answer is to start over) and `digest_mismatch` (download again, or keep anyway). The envelopes get a third carrier beside the two of section 1.1: `dlm-engine serve` reads requests from its standard input and writes answers and events to its standard output, one envelope a line, for the program that started it and for nobody else (D52). The `dlm` command-line client is built in Phase 7, with the endpoint it needs.
 
 ### 1.7 Events
 
@@ -157,6 +157,8 @@ Progress is sent as compact rows of `[id, bytes_done, bytes_per_second, connecti
 - The values are the engine's own counters. The UI displays them as received and does not interpolate.
 - With no `progress` subscriber the engine does no progress serialisation at all. The UI unsubscribes when its window is hidden or minimised.
 
+As built in step 4 of Phase 5A, the topics are three: `settings` (since Phase 3), `downloads` and `progress`. `download.added`, `.updated` and `.removed` and `attention.required` are sent under `downloads`, `download.progress` under `progress`, and `engine.mode_changed` under `settings`, beside `settings.changed`: the mode is a setting of the engine. What each event carries is in section 1.9.
+
 ### 1.8 Errors
 
 `error.code` is a stable string; `message` is English text for logs, and the UI maps codes to its own wording.
@@ -171,6 +173,105 @@ Progress is sent as compact rows of `[id, bytes_done, bytes_per_second, connecti
 | Internal | `internal` (with a correlation id that appears in the log) |
 
 Phase 3 implements `protocol_unsupported`, `handshake_required`, `bad_request`, `unknown_method`, `forbidden_for_role`, `engine_unavailable` and `internal`. The others arrive with the features that need them. Phase 4A adds the transfer codes and `url_invalid`, `url_blocked` and `path_invalid` as types; no method uses them on the wire before Phase 5A (this read "Phase 4C" until decision D31 of 2026-12-03). As built, Phase 4A also defines the vocabulary those methods will carry, in `crates/ipc-protocol/src/downloads.rs` and generated into `packages/protocol`: the download states of `download-engine.md` §3, what a download in `needs_attention` is waiting for (`url_expired`, `credentials`, `file_exists`, `disk_full`, `source_changed`, `private_target`), range support, identity strength, the conflict policies and the integrity levels. The harness prints these same names. Phase 4D adds a seventh thing a download can wait for, `proxy_setting`: the engine follows the system's proxy setting, and that setting cannot be followed (`roadmap.md`, D42, D47 and D48). It adds a transfer code of the same name, which the owner confirmed with the report of the phase.
+
+Step 4 of Phase 5A adds three codes of the table above, with the methods that need them: `not_found` (no download of that number is on record), `conflict` (what was asked for does not go with what is on record: the address is one a download already has, or the download is not in a state in which that can be done to it) and `unsupported` (the method is one of the protocol, and this engine build does not serve it). An error body can now point to a download, in a field `download` that is left out everywhere else: an address that is on record already is refused as a `conflict` that names the download which has it. `rate_limited`, `too_large`, `unsupported_on_platform` and `tool_missing` still wait for what needs them.
+
+### 1.9 The messages of Phase 5A, as built
+
+Built in step 4 of Phase 5A as types of `crates/ipc-protocol` (`downloads.rs`, `records.rs`, `adding.rs`, `commands.rs`, `events.rs`, `limits.rs`), with their TypeScript generated into `packages/protocol`. What each message is on the wire is pinned to the character by the tests of that crate (`tests/download_messages.rs`, `tests/wire_format.rs`), and `packages/protocol/src/wire-samples.ts` holds the same messages against the generated types, so that the type checker fails if the two disagree.
+
+**Words first, service second.** Step 4 defines what is said; the service that does it is step 5. Until then an engine answers each of the sixteen methods of this section with `unsupported`, after it has judged the handshake, the parameters and the role as for every method; it refuses a subscription to `downloads` and to `progress` in the same word; and it lists none of this among its capabilities. A test of `service-host` holds it to that.
+
+**What holds for every message**
+
+- Unknown fields in a request are rejected, at every depth: in the options of a download, in credentials, in an answer.
+- What may be absent is left out. Neither side sends `null`, and to the engine a field of a request that is `null` says what a field that is left out says: nothing. What a request takes away from a download it names (`clear`, below).
+- Every whole number is at most $2^{53}-1$, and a request with a larger one is refused. The generated declarations say `number` throughout; generating them fails if one would say `bigint`, or would declare a field as `null`.
+- A request is held to the limits of the table below before anything is done with it. One beyond a limit is a `bad_request` whose text names the field and the limit.
+- **A refusal repeats nothing of the request it refuses.** A request can be wrong by having a secret in the wrong place, and a refusal goes back to a client that may write it to a log. Of what the decoder says about parameters it does not take, the kind of the mistake and what was expected are passed on, which are names of the protocol; the value, the word or the field that was sent is not. This holds for the methods of Phase 3 too, from this step on.
+- A decoded request does not print what it carries of addresses and secrets: its debug form shows no address, no referrer, no text of a checksum file, no user and no password. An address can hold a user, a password and the secret of a signed link.
+
+| Limit | Value |
+|---|---|
+| Rows in one window of a list | 500 |
+| Text a list is searched for | 1 KiB |
+| Downloads named by one request; addresses in one batch | 1,000 |
+| Entries of its history a download is asked for | 200; 20 where the request does not say |
+| Text of a checksum file | 64 KiB |
+| File name; folder; referrer; digest as written | 255 bytes; 32 KiB; 16 KiB; 1 KiB: what the record of a download takes (`database.md` §3.1) |
+| User name; password | 4 KiB each |
+| Address | Not held to a length here: the engine reads it by its own rules and refuses it as `url_invalid`, one address at a time, so that one bad address does not refuse the batch it came in |
+
+The limits are constants of `ipc_protocol::limits`, and the generated `LIMITS` of `packages/protocol` for the interface.
+
+**Methods**
+
+| Method | Parameters | Result |
+|---|---|---|
+| `downloads.probe` | `url` | `file_name`, `hides_an_executable`, `total_size`, `content_type`, `claims_ranges`, `range_support`, `final_url` (without its query), `redirects` |
+| `downloads.add` | `url`, `options` | The row of the download |
+| `downloads.add_batch` | `urls`, `options`, `check_only` | `items`, one for each address in the order given: `{ "outcome": "added", "download": row }`, `{ "outcome": "accepted" }` for a batch that was only checked, or `{ "outcome": "refused", "error": … }` |
+| `downloads.list` | `states`, `text`, `sort` (`added`, `name`, `size`, `state`, `completed`), `order` (`ascending`, `descending`), `offset`, `length` | `rows`, and `matching`: how many match in all |
+| `downloads.get` | `id`, `history` | The detail of the download |
+| `downloads.start`, `.pause`, `.resume`, `.stop` | `ids` | `accepted`: the downloads the command was taken for; `refused`: the others, each as `{ "id", "error" }` |
+| `downloads.remove` | `ids`, `delete_file` | As above |
+| `downloads.update` | `id`, `priority`, `max_connections`, `conflict_policy`, `digest`, `file_name`, `folder`, `clear` | The row |
+| `downloads.resolve` | `id`, `answer` | The row |
+| `downloads.refresh_url` | `id`, `url` | The row |
+| `downloads.compute_digest` | `id` | `id`, `digest` |
+| `engine.set_mode` | `mode` (`economy`, `balanced`, `performance`) | `mode` |
+| `engine.shutdown` | `mode` (`pause_all`, `when_idle`) | `mode`: the engine has taken the request and ends as it says |
+
+- Of the parameters only these have to be given: `url`, `urls`, `ids`, `id`, `answer`, the `mode` of the two engine methods, the `length` of a list, and `delete_file`. A list that is asked for without `sort` is sorted by when the downloads were added, and without `order` ascending.
+- **`delete_file` has to be said either way.** No file a download completed is deleted because a field was left out, and nothing stands in for the word: a request without it is refused.
+- **A command for many** does what it can: a download that is not on record, or not in a state for the command, is in `refused` with its reason, and the others are in `accepted`. What becomes of each accepted download follows as an event.
+- **`clear`** names what a download is to have none of its own of any more: `max_connections` (as many as the mode allows), `digest`, `file_name` (the server's proposal, or the address, decides). A request that gives one of them a value and clears it is refused.
+- **`check_only`** asks no server anything: a batch is checked against the rules for addresses and against what is on record.
+
+**The options of a download** (`options` of `downloads.add` and `.add_batch`; every one may be left out)
+
+| Option | Meaning |
+|---|---|
+| `folder` | Where the file goes, as an absolute path. Left out: the folder of the settings (step 8) |
+| `file_name` | The name the file is to have. For one file: refused for a batch of several addresses |
+| `digest` | The digest the finished file must have, as `sha-256:` and the digest in hexadecimal. For one file, like the name |
+| `checksum_text` | The text of a checksum file, in which the engine finds the line for the file. In place of a digest, never beside one; for a batch as for one address |
+| `conflict_policy` | `ask`, `rename`, `overwrite`, `skip`. Left out: `ask` |
+| `referrer` | The page the address was found on (`download-engine.md` §4.4) |
+| `size_cap` | The download stops when it grows beyond this many bytes |
+| `max_connections` | At least 1. It lowers what the mode allows and never raises it |
+| `priority` | `low`, `normal`, `high`. Left out: `normal`. Places are given by priority, then in the order of asking (D51) |
+| `credentials` | `user` and `password` for the server. One of the two may be empty |
+| `start_paused` | The download is put on record as paused and waits to be resumed |
+| `again` | The address is added although a download on record already has it. Without it such an address is refused as a `conflict` that names that download |
+
+**The row** is what `downloads.list` gives for each download, what four methods answer with, and what `download.added`, `.updated` and `.removed` carry: `id`, `url` (as given, without a user and a password), `file_name` (left out until it is known), `folder`, `state`, `total_size`, `downloaded_size` (what is on the disk for sure), `content_type`, `priority`, `error`, `attention`, `range_support`, `integrity`, `added_at`, `completed_at`, `next_retry_at`. Times are milliseconds since 1970. The example of section 1.3 is older than the types: the field is `state`, as the vocabulary calls it, and not `status`.
+
+**The detail** (`downloads.get`) is the row as `download`, and with it: `parts` (what of the file is on the disk for sure, each as `start` and `length`), `history` (the newest entries, the oldest of them first: `at`, `kind`, and for a change of state `state`, `error`, `attention`), `error_detail`, `final_url`, `referrer`, `partial_path`, `identity`, `generation`, `retry_count`, `max_connections`, `conflict_policy`, `size_cap`, `reference_digest` (`digest` and `origin`: `user`, `server` or `checksum_text`), `computed_digest`, `private_allowed`. It has no field for a credential. That one is stored, and never what it is, is said from step 7 on.
+
+**Answers** (`answer` of `downloads.resolve`; `phase-5a-plan.md` §4.5)
+
+| The download waits under | It can be answered with |
+|---|---|
+| `url_expired`, `disk_full`, `proxy_setting` | `{ "kind": "try_again" }` |
+| `credentials` | `{ "kind": "credentials", "user": …, "password": … }` |
+| `file_exists` | `{ "kind": "rename" }`, `{ "kind": "overwrite" }`, `{ "kind": "skip" }` |
+| `source_changed`, `cannot_continue` | `{ "kind": "start_over" }` |
+| `private_target` | `{ "kind": "allow_private" }` |
+| `digest_mismatch` | `{ "kind": "start_over" }` (download again), `{ "kind": "keep_anyway" }` |
+
+The table is a function of the vocabulary (`AttentionKind::answers`), which the service checks an answer against in step 6 and which fills the event. An answer says its kind and nothing beside it; only `credentials` carries more. A new address is not an answer: it is given with `downloads.refresh_url`, to a download that waits under `url_expired` as to any other that is not complete.
+
+**Events**
+
+| Event | Topic | Carries |
+|---|---|---|
+| `download.added`, `download.updated`, `download.removed` | `downloads` | The row; of a removed download, the row as it was |
+| `download.progress` | `progress` | `t`, and `rows` of `[id, bytes_done, bytes_per_second, connections]`, as in section 1.7. `bytes_done` is what has arrived and been handed to the writer, which is ahead of the `downloaded_size` of the row |
+| `attention.required` | `downloads` | `id`, `kind`, and `answers`: the kinds of answer the download takes |
+| `engine.mode_changed` | `settings` | `mode` |
+
+**What step 4 leaves to the steps that make it true.** A field is added when the engine has something to put in it. `engine.info` says the mode from step 5, whether credentials are kept on this system from step 7, and that a damaged database was moved aside from step 10; the capability for downloads is listed from step 5; the settings of the engine arrive with step 8 (`phase-5a-plan.md` §4.8). `downloads.open` and the event `notify` are Phase 5B.
 
 ## 2. Native-messaging protocol
 

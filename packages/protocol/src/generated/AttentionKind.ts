@@ -3,4 +3,4 @@
 /**
  * The decision a download in `needs_attention` is waiting for.
  */
-export type AttentionKind = "url_expired" | "credentials" | "file_exists" | "disk_full" | "source_changed" | "private_target" | "proxy_setting";
+export type AttentionKind = "url_expired" | "credentials" | "file_exists" | "disk_full" | "source_changed" | "private_target" | "proxy_setting" | "cannot_continue" | "digest_mismatch";

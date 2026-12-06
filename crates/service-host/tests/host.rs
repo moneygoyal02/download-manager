@@ -8,8 +8,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use ipc_protocol::{
-    Capability, EngineInfo, ErrorCode, EventEnvelope, HelloResult, MAX_SAFE_INTEGER, RequestEnvelope,
-    ResponseEnvelope, Settings, Theme, method,
+    Capability, EngineInfo, ErrorCode, EventEnvelope, HelloResult, MAX_SAFE_INTEGER, METHODS,
+    RequestEnvelope, ResponseEnvelope, Settings, Theme, method,
 };
 use platform_services::{AppIdentity, AppPaths, paths};
 use serde_json::{Value, json};
@@ -149,9 +149,15 @@ fn malformed_requests_get_specific_errors() {
             ErrorCode::BadRequest,
             "second handshake"
         );
+        // Until step 4 of Phase 5A this asked for `downloads.add`, which was no method then.
         assert_eq!(
-            error_code(&call(&client, 2, "downloads.add", Value::Null).await),
+            error_code(&call(&client, 2, "no.such.method", Value::Null).await),
             ErrorCode::UnknownMethod
+        );
+        // A method of the protocol is held to its parameters before anything else is said.
+        assert_eq!(
+            error_code(&call(&client, 2, method::DOWNLOADS_ADD, Value::Null).await),
+            ErrorCode::BadRequest
         );
         assert_eq!(
             error_code(
@@ -173,6 +179,165 @@ fn malformed_requests_get_specific_errors() {
             error_code(&call(&client, MAX_SAFE_INTEGER + 1, method::SETTINGS_GET, Value::Null).await),
             ErrorCode::BadRequest
         );
+    });
+    host.shutdown();
+}
+
+/// The methods this build answers. The others are words of the protocol since step 4 of
+/// Phase 5A, and the service that answers them arrives with step 5.
+const SERVED: &[&str] = &[
+    method::ENGINE_HELLO,
+    method::ENGINE_INFO,
+    method::SETTINGS_GET,
+    method::SETTINGS_SET,
+    method::EVENTS_SUBSCRIBE,
+    method::EVENTS_UNSUBSCRIBE,
+];
+
+/// Parameters that each method of the protocol takes.
+fn parameters_of(method_name: &str) -> Value {
+    match method_name {
+        method::ENGINE_SET_MODE => json!({ "mode": "economy" }),
+        method::ENGINE_SHUTDOWN => json!({ "mode": "pause_all" }),
+        method::DOWNLOADS_PROBE | method::DOWNLOADS_ADD => json!({ "url": "https://example.org/file.iso" }),
+        method::DOWNLOADS_ADD_BATCH => json!({ "urls": ["https://example.org/a"] }),
+        method::DOWNLOADS_LIST => json!({ "length": 50 }),
+        method::DOWNLOADS_GET | method::DOWNLOADS_COMPUTE_DIGEST => json!({ "id": 1 }),
+        method::DOWNLOADS_START
+        | method::DOWNLOADS_PAUSE
+        | method::DOWNLOADS_RESUME
+        | method::DOWNLOADS_STOP => json!({ "ids": [1] }),
+        method::DOWNLOADS_REMOVE => json!({ "ids": [1], "delete_file": false }),
+        method::DOWNLOADS_UPDATE => json!({ "id": 1, "priority": "high" }),
+        method::DOWNLOADS_RESOLVE => json!({ "id": 1, "answer": { "kind": "try_again" } }),
+        method::DOWNLOADS_REFRESH_URL => json!({ "id": 1, "url": "https://example.org/new" }),
+        other => panic!("{other} is not a method this test knows parameters for"),
+    }
+}
+
+#[test]
+fn a_method_this_build_does_not_serve_is_refused_as_unsupported_and_changes_nothing() {
+    let folder = test_support::scratch_dir();
+    let host = start_in(folder.path());
+    let client = host.connect();
+    let browser = host.connect();
+
+    let unserved: Vec<&str> = METHODS
+        .iter()
+        .map(|spec| spec.name)
+        .filter(|name| !SERVED.contains(name))
+        .collect();
+    // Sixteen methods: fourteen of the downloads and two of the engine.
+    assert_eq!(unserved.len(), 16, "{unserved:?}");
+
+    run(async {
+        // Before the handshake the answer is the one every request gets.
+        for method_name in &unserved {
+            let response = call(&client, 1, method_name, parameters_of(method_name)).await;
+            assert_eq!(
+                error_code(&response),
+                ErrorCode::HandshakeRequired,
+                "{method_name}"
+            );
+        }
+
+        let hello: HelloResult = result_of(hello_as(&client, "ui").await);
+        assert_eq!(
+            hello.capabilities,
+            vec![Capability::Settings],
+            "what is not served is not among the capabilities"
+        );
+        for (id, method_name) in (10_u64..).zip(&unserved) {
+            let response = call(&client, id, method_name, parameters_of(method_name)).await;
+            assert_eq!(error_code(&response), ErrorCode::Unsupported, "{method_name}");
+            assert_eq!(response.id, id);
+            let error = response.error.unwrap();
+            assert!(!error.retryable, "{method_name}: asking again would not help");
+            assert_eq!(
+                error.message,
+                format!("this engine build does not serve {method_name}")
+            );
+            // Parameters are judged first, so that a client learns of its own mistake too.
+            let response = call(&client, id, method_name, json!({ "nonsense": true })).await;
+            assert_eq!(error_code(&response), ErrorCode::BadRequest, "{method_name}");
+        }
+
+        // A role that may not call a method is told that, and not what the build serves.
+        assert!(hello_as(&browser, "browser").await.ok);
+        for method_name in &unserved {
+            let response = call(&browser, 2, method_name, parameters_of(method_name)).await;
+            assert_eq!(
+                error_code(&response),
+                ErrorCode::ForbiddenForRole,
+                "{method_name}"
+            );
+        }
+
+        // The engine still answers what it serves: asking for the end of the engine did not
+        // end it.
+        let settings: Settings = result_of(call(&client, 90, method::SETTINGS_GET, Value::Null).await);
+        assert_eq!(settings, Settings::default());
+    });
+    host.shutdown();
+}
+
+#[test]
+fn a_topic_this_build_sends_nothing_of_cannot_be_subscribed_to() {
+    let folder = test_support::scratch_dir();
+    let host = start_in(folder.path());
+    let client = host.connect();
+    let mut events = client.take_events().unwrap();
+
+    run(async {
+        assert!(hello_as(&client, "ui").await.ok);
+
+        for topic in ["downloads", "progress"] {
+            let response = call(&client, 2, method::EVENTS_SUBSCRIBE, json!({ "topics": [topic] })).await;
+            assert_eq!(error_code(&response), ErrorCode::Unsupported, "{topic}");
+            assert_eq!(
+                response.error.unwrap().message,
+                format!("this engine build sends no events of the topic {topic}")
+            );
+        }
+        // A request that names such a topic beside one that is served changes nothing.
+        let mixed = json!({ "topics": ["settings", "downloads"] });
+        let response = call(&client, 3, method::EVENTS_SUBSCRIBE, mixed).await;
+        assert_eq!(error_code(&response), ErrorCode::Unsupported);
+        let subscribed = call(&client, 4, method::EVENTS_UNSUBSCRIBE, json!({ "topics": [] })).await;
+        assert_eq!(subscribed.result.unwrap(), json!({ "topics": [] }));
+        assert!(
+            call(
+                &client,
+                5,
+                method::SETTINGS_SET,
+                json!({ "general": { "theme": "dark" } })
+            )
+            .await
+            .ok
+        );
+        assert!(
+            next_event(&mut events).await.is_none(),
+            "the refused request subscribed to nothing"
+        );
+
+        // Leaving a topic that was never joined is no mistake, whatever the topic.
+        let left = call(
+            &client,
+            6,
+            method::EVENTS_UNSUBSCRIBE,
+            json!({ "topics": ["downloads", "progress", "settings"] }),
+        )
+        .await;
+        assert_eq!(left.result.unwrap(), json!({ "topics": [] }));
+        // A word that is no topic is a malformed request, as before.
+        let response = call(
+            &client,
+            7,
+            method::EVENTS_SUBSCRIBE,
+            json!({ "topics": ["queues"] }),
+        )
+        .await;
+        assert_eq!(error_code(&response), ErrorCode::BadRequest);
     });
     host.shutdown();
 }

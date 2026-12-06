@@ -4,24 +4,41 @@
 //! other crate in the workspace, so the desktop shell, the command-line client and the browser bridge
 //! can all share it. The same types are the source of the generated TypeScript declarations.
 
+mod adding;
+mod commands;
 mod downloads;
 mod envelope;
 mod error;
 mod events;
 mod handshake;
 mod info;
+pub mod limits;
 mod methods;
+mod records;
 mod settings;
 
+pub use adding::{
+    AddBatchParams, AddBatchResult, AddOptions, AddParams, BatchItem, Credentials, ProbeParams, ProbeResult,
+};
+pub use commands::{
+    Answer, ComputeDigestParams, ComputedDigest, GetParams, IdsParams, IdsResult, ListParams, ListResult,
+    ModeChanged, RefreshUrlParams, RefusedId, RemoveParams, ResolveParams, SetModeParams, ShutdownParams,
+    ShutdownResult, UpdateParams,
+};
 pub use downloads::{
-    AttentionKind, ConflictPolicy, DownloadState, IdentityStrength, IntegrityLevel, RangeSupport,
+    AnswerKind, AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, HistoryKind, IdentityStrength,
+    IntegrityLevel, ListOrder, ListSort, Priority, RangeSupport, ResourceMode, ShutdownMode, UpdateClear,
 };
 pub use envelope::{EventEnvelope, RequestEnvelope, ResponseEnvelope};
 pub use error::{ErrorBody, ErrorCode};
-pub use events::{EVENTS, Event, EventSpec, Topic, TopicsParams, TopicsResult, event};
+pub use events::{
+    AttentionRequired, EVENTS, Event, EventSpec, ProgressData, ProgressRow, Topic, TopicsParams,
+    TopicsResult, event,
+};
 pub use handshake::{Capability, ClientInfo, HelloParams, HelloResult, Role, negotiate};
 pub use info::{EngineInfo, PathsInfo};
 pub use methods::{Command, METHODS, MethodSpec, method, role_allows};
+pub use records::{DownloadDetail, DownloadSummary, FilePart, HistoryEntry, ReferenceDigest};
 pub use settings::{CloseButton, GeneralSettings, GeneralSettingsPatch, Settings, SettingsPatch, Theme};
 
 /// The protocol version this build speaks.

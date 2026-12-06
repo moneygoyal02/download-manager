@@ -24,6 +24,7 @@ use download_engine::records::{
     Change, Durability, Field, NewRecord, Record, RecordError, Records, Recovered,
 };
 use download_engine::{DownloadId, RequestOrigin, Sha256Digest, StoredPart};
+use ipc_protocol::DigestOrigin;
 /// What a program that holds the join needs of the database it hands to it: it opens the
 /// database of its data folder, hears how it was found, lists its rows, and in a test changes
 /// one. It names them through here, so that this crate stays the only one that names both the
@@ -32,7 +33,7 @@ pub use storage::{
     Database, DownloadPatch, DownloadRow, Durability as DatabaseDurability, EventKind, EventRetention,
     EventRow, Opened, StateChange, StorageError,
 };
-use storage::{DigestOrigin, DownloadRecord, NewDownload, ReferenceDigest, RequestedBy, SegmentRow};
+use storage::{DownloadRecord, NewDownload, ReferenceDigest, RequestedBy, SegmentRow};
 use tokio::runtime::Handle;
 
 /// How a SHA-256 digest begins in the database.
@@ -772,7 +773,7 @@ mod tests {
             let row = rows.iter().find(|row| row.id == id.get()).unwrap();
             (row.expected_digest.is_some(), row.digest_origin)
         };
-        assert_eq!(origin_of(id), (true, Some(storage::DigestOrigin::User)));
+        assert_eq!(origin_of(id), (true, Some(DigestOrigin::User)));
         assert_eq!(origin_of(other), (false, None));
     }
 

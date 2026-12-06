@@ -4,11 +4,12 @@
 #![allow(clippy::unwrap_used)]
 
 use ipc_protocol::{
-    AttentionKind, Capability, ClientInfo, CloseButton, Command, ConflictPolicy, DownloadState, EngineInfo,
-    ErrorBody, ErrorCode, Event, EventEnvelope, GeneralSettingsPatch, HelloParams, HelloResult,
-    IdentityStrength, IntegrityLevel, MAX_SAFE_INTEGER, METHODS, PROTOCOL_VERSION, PathsInfo, RangeSupport,
-    RequestEnvelope, ResponseEnvelope, Role, Settings, SettingsPatch, Theme, Topic, TopicsParams, method,
-    negotiate, role_allows,
+    AnswerKind, AttentionKind, Capability, ClientInfo, CloseButton, Command, ConflictPolicy, DigestOrigin,
+    DownloadState, EVENTS, EngineInfo, ErrorBody, ErrorCode, Event, EventEnvelope, GeneralSettingsPatch,
+    HelloParams, HelloResult, HistoryKind, IdentityStrength, IntegrityLevel, ListOrder, ListSort,
+    MAX_SAFE_INTEGER, METHODS, PROTOCOL_VERSION, PathsInfo, Priority, RangeSupport, RequestEnvelope,
+    ResourceMode, ResponseEnvelope, Role, Settings, SettingsPatch, ShutdownMode, Theme, Topic, TopicsParams,
+    UpdateClear, method, negotiate, role_allows,
 };
 use serde_json::{Value, json};
 
@@ -78,10 +79,13 @@ fn error_codes_are_stable_strings() {
         (ErrorCode::ForbiddenForRole, "forbidden_for_role"),
         (ErrorCode::HandshakeRequired, "handshake_required"),
         (ErrorCode::EngineUnavailable, "engine_unavailable"),
+        (ErrorCode::Unsupported, "unsupported"),
         (ErrorCode::Internal, "internal"),
         (ErrorCode::UrlInvalid, "url_invalid"),
         (ErrorCode::UrlBlocked, "url_blocked"),
         (ErrorCode::PathInvalid, "path_invalid"),
+        (ErrorCode::NotFound, "not_found"),
+        (ErrorCode::Conflict, "conflict"),
         (ErrorCode::NetReset, "net_reset"),
         (ErrorCode::NetOffline, "net_offline"),
         (ErrorCode::NetDns, "net_dns"),
@@ -158,7 +162,8 @@ fn download_vocabulary_matches_the_names_in_the_design_documents() {
             "failed"
         ]
     );
-    // The values of `attention_kind`.
+    // The values of `attention_kind`: the seven of the phases before, and the two of Phase 5A
+    // (docs/phase-5a-plan.md, section 2.7, items 3 and 4).
     assert_eq!(
         names(AttentionKind::ALL, AttentionKind::as_str),
         [
@@ -168,7 +173,23 @@ fn download_vocabulary_matches_the_names_in_the_design_documents() {
             "disk_full",
             "source_changed",
             "private_target",
-            "proxy_setting"
+            "proxy_setting",
+            "cannot_continue",
+            "digest_mismatch"
+        ]
+    );
+    // What a download that waits can be answered with (docs/phase-5a-plan.md, section 4.5).
+    assert_eq!(
+        names(AnswerKind::ALL, AnswerKind::as_str),
+        [
+            "try_again",
+            "credentials",
+            "rename",
+            "overwrite",
+            "skip",
+            "start_over",
+            "allow_private",
+            "keep_anyway"
         ]
     );
     assert_eq!(
@@ -193,11 +214,101 @@ fn download_vocabulary_matches_the_names_in_the_design_documents() {
             "mismatch"
         ]
     );
+    // docs/database.md, section 3.4: the values of `digest_origin`, and of `event_type`.
+    assert_eq!(
+        names(DigestOrigin::ALL, DigestOrigin::as_str),
+        ["user", "server", "checksum_text"]
+    );
+    assert_eq!(
+        names(HistoryKind::ALL, HistoryKind::as_str),
+        [
+            "added",
+            "state",
+            "taken_up",
+            "started_over",
+            "answered",
+            "new_address",
+            "verified"
+        ]
+    );
+    // The words of the requests of Phase 5A (docs/phase-5a-plan.md, sections 4.2 and 4.4).
+    assert_eq!(names(Priority::ALL, Priority::as_str), ["low", "normal", "high"]);
+    assert_eq!(
+        names(ListSort::ALL, ListSort::as_str),
+        ["added", "name", "size", "state", "completed"]
+    );
+    assert_eq!(
+        names(ListOrder::ALL, ListOrder::as_str),
+        ["ascending", "descending"]
+    );
+    assert_eq!(
+        names(UpdateClear::ALL, UpdateClear::as_str),
+        ["max_connections", "digest", "file_name"]
+    );
+    // docs/download-engine.md, section 16, and docs/api.md, section 1.6.
+    assert_eq!(
+        names(ResourceMode::ALL, ResourceMode::as_str),
+        ["economy", "balanced", "performance"]
+    );
+    assert_eq!(
+        names(ShutdownMode::ALL, ShutdownMode::as_str),
+        ["pause_all", "when_idle"]
+    );
     assert_eq!(
         serde_json::from_str::<DownloadState>("\"waiting_retry\"").unwrap(),
         DownloadState::WaitingRetry
     );
     assert!(serde_json::from_str::<DownloadState>("\"unknown_state\"").is_err());
+}
+
+#[test]
+fn the_topics_are_stable_strings() {
+    let expected = [
+        (Topic::Settings, "settings"),
+        (Topic::Downloads, "downloads"),
+        (Topic::Progress, "progress"),
+    ];
+    assert_eq!(
+        expected.iter().map(|(topic, _)| *topic).collect::<Vec<_>>(),
+        Topic::ALL
+    );
+    for (topic, text) in expected {
+        assert_eq!(to_json(&topic), format!("\"{text}\""));
+        assert_eq!(topic.as_str(), text);
+        assert_eq!(
+            serde_json::from_str::<Topic>(&format!("\"{text}\"")).unwrap(),
+            topic
+        );
+    }
+    assert!(serde_json::from_str::<Topic>("\"queues\"").is_err());
+}
+
+#[test]
+fn a_refusal_that_points_to_a_download_names_it_and_the_others_carry_no_such_field() {
+    assert_eq!(
+        to_json(&ErrorBody::already_on_record(17)),
+        concat!(
+            r#"{"code":"conflict","message":"the address is on record already, as download 17","#,
+            r#""retryable":false,"download":17}"#
+        )
+    );
+    assert_eq!(
+        to_json(&ErrorBody::not_found(17)),
+        r#"{"code":"not_found","message":"there is no download 17","retryable":false}"#
+    );
+    assert_eq!(
+        to_json(&ErrorBody::conflict("download 17 is complete")),
+        r#"{"code":"conflict","message":"download 17 is complete","retryable":false}"#
+    );
+    assert_eq!(
+        to_json(&ErrorBody::unsupported(method::DOWNLOADS_ADD)),
+        r#"{"code":"unsupported","message":"this engine build does not serve downloads.add","retryable":false}"#
+    );
+    // An error body of the phases before is read as it was written.
+    let before: ErrorBody =
+        serde_json::from_str(r#"{"code":"bad_request","message":"nope","retryable":false}"#).unwrap();
+    assert_eq!(before, ErrorBody::bad_request("nope"));
+    assert_eq!(before.download, None);
 }
 
 #[test]
@@ -323,24 +434,113 @@ fn negotiation_picks_the_highest_shared_version() {
     assert_eq!(PROTOCOL_VERSION, 1);
 }
 
-#[test]
-fn every_method_in_the_table_decodes_and_nothing_else_does() {
-    let valid_parameters = |name: &str| match name {
+/// Parameters that each method of the table takes.
+fn valid_parameters(name: &str) -> Value {
+    match name {
         method::ENGINE_HELLO => {
             json!({ "protocols": [1], "client": { "role": "cli", "name": "test", "version": "1" } })
         }
+        method::ENGINE_SET_MODE => json!({ "mode": "economy" }),
+        method::ENGINE_SHUTDOWN => json!({ "mode": "pause_all" }),
         method::SETTINGS_SET => json!({ "general": { "close_button": "quit" } }),
+        method::DOWNLOADS_PROBE | method::DOWNLOADS_ADD => json!({ "url": "https://example.org/file.iso" }),
+        method::DOWNLOADS_ADD_BATCH => json!({ "urls": ["https://example.org/a", "https://example.org/b"] }),
+        method::DOWNLOADS_LIST => json!({ "length": 50 }),
+        method::DOWNLOADS_GET | method::DOWNLOADS_COMPUTE_DIGEST => json!({ "id": 17 }),
+        method::DOWNLOADS_START
+        | method::DOWNLOADS_PAUSE
+        | method::DOWNLOADS_RESUME
+        | method::DOWNLOADS_STOP => json!({ "ids": [17] }),
+        method::DOWNLOADS_REMOVE => json!({ "ids": [17], "delete_file": false }),
+        method::DOWNLOADS_UPDATE => json!({ "id": 17, "priority": "high" }),
+        method::DOWNLOADS_RESOLVE => json!({ "id": 17, "answer": { "kind": "try_again" } }),
+        method::DOWNLOADS_REFRESH_URL => json!({ "id": 17, "url": "https://example.org/new" }),
         method::EVENTS_SUBSCRIBE | method::EVENTS_UNSUBSCRIBE => json!({ "topics": ["settings"] }),
         _ => Value::Null,
-    };
+    }
+}
 
+#[test]
+fn every_method_in_the_table_decodes_and_nothing_else_does() {
     for spec in METHODS {
         let command = Command::decode(spec.name, valid_parameters(spec.name)).unwrap();
         assert_eq!(command.method(), spec.name);
+
+        // A method that takes parameters does not take their absence, and one that takes none
+        // does not take any.
+        match spec.params {
+            Some(_) => {
+                let error = Command::decode(spec.name, Value::Null).unwrap_err();
+                assert_eq!(error.code, ErrorCode::BadRequest, "{}", spec.name);
+            }
+            None => {
+                let error = Command::decode(spec.name, json!({ "x": 1 })).unwrap_err();
+                assert_eq!(error.code, ErrorCode::BadRequest, "{}", spec.name);
+            }
+        }
     }
 
-    let error = Command::decode("downloads.add", Value::Null).unwrap_err();
-    assert_eq!(error.code, ErrorCode::UnknownMethod);
+    for unknown in [
+        "downloads.open",
+        "queues.list",
+        "downloads",
+        "downloads.add ",
+        "Downloads.Add",
+        "",
+    ] {
+        let error = Command::decode(unknown, Value::Null).unwrap_err();
+        assert_eq!(error.code, ErrorCode::UnknownMethod, "{unknown:?}");
+    }
+}
+
+#[test]
+fn the_tables_name_every_method_and_every_event_once() {
+    // The surface of docs/api.md, section 1.6, as far as Phase 5A builds it, in its order.
+    let methods: Vec<&str> = METHODS.iter().map(|spec| spec.name).collect();
+    assert_eq!(
+        methods,
+        [
+            "engine.hello",
+            "engine.info",
+            "engine.set_mode",
+            "engine.shutdown",
+            "settings.get",
+            "settings.set",
+            "downloads.probe",
+            "downloads.add",
+            "downloads.add_batch",
+            "downloads.list",
+            "downloads.get",
+            "downloads.start",
+            "downloads.pause",
+            "downloads.resume",
+            "downloads.stop",
+            "downloads.remove",
+            "downloads.update",
+            "downloads.resolve",
+            "downloads.refresh_url",
+            "downloads.compute_digest",
+            "events.subscribe",
+            "events.unsubscribe"
+        ]
+    );
+    // Section 1.7, with the topic each event is sent under.
+    let events: Vec<(&str, &str, Topic)> = EVENTS
+        .iter()
+        .map(|spec| (spec.name, spec.payload, spec.topic))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            ("settings.changed", "Settings", Topic::Settings),
+            ("download.added", "DownloadSummary", Topic::Downloads),
+            ("download.updated", "DownloadSummary", Topic::Downloads),
+            ("download.removed", "DownloadSummary", Topic::Downloads),
+            ("download.progress", "ProgressData", Topic::Progress),
+            ("attention.required", "AttentionRequired", Topic::Downloads),
+            ("engine.mode_changed", "ModeChanged", Topic::Settings)
+        ]
+    );
 }
 
 #[test]

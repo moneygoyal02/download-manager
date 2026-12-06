@@ -1,13 +1,14 @@
 // The engine protocol as seen from TypeScript.
 //
 // Everything about individual messages is generated from the Rust crate `ipc-protocol`
-// (`cargo xtask gen-types`). Only the generic envelope shapes below are written by hand.
+// (`cargo xtask gen-types`). Only the generic envelope shapes below are written by hand, and the
+// samples of `wire-samples.ts`, which hold the generated types to what the wire carries.
 
 import type { EventMap, MethodMap } from "./methods";
 import type { ErrorBody } from "./types";
 
 export type * from "./types";
-export { EVENT_TOPICS, PROTOCOL_VERSION } from "./methods";
+export { EVENT_TOPICS, LIMITS, PROTOCOL_VERSION } from "./methods";
 export type { EventMap, MethodMap } from "./methods";
 
 export type MethodName = keyof MethodMap;

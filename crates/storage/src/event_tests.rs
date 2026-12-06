@@ -4,12 +4,12 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ipc_protocol::{AttentionKind, ConflictPolicy, DownloadState, ErrorCode};
+use ipc_protocol::{AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode};
 use rusqlite::Connection;
 
 use crate::{
-    Database, DigestOrigin, DownloadPatch, Durability, EVENT_DETAILS_LIMIT, EventKind, EventRetention,
-    EventRow, NewDownload, RequestedBy, SegmentRow, StateChange,
+    Database, DownloadPatch, Durability, EVENT_DETAILS_LIMIT, EventKind, EventRetention, EventRow,
+    NewDownload, RequestedBy, SegmentRow, StateChange,
 };
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {
@@ -582,8 +582,8 @@ async fn the_words_a_download_can_wait_under_are_a_table_that_holds_every_word_o
         .map(Result::unwrap)
         .collect();
     words.sort();
-    // The seven of the protocol as it stands, and the two of Phase 5A, which the protocol
-    // learns with the step that gives them a meaning (docs/phase-5a-plan.md, section 2.7).
+    // The seven of the phases before, and the two of Phase 5A (docs/phase-5a-plan.md,
+    // section 2.7).
     assert_eq!(
         words,
         [
@@ -598,9 +598,11 @@ async fn the_words_a_download_can_wait_under_are_a_table_that_holds_every_word_o
             "url_expired"
         ]
     );
-    for kind in AttentionKind::ALL {
-        assert!(words.iter().any(|word| word == kind.as_str()), "{kind}");
-    }
+    // They are the words of the protocol, all of them and no other: a word a download could
+    // wait under and no build could name would be a download nobody can answer.
+    let mut of_the_protocol: Vec<&str> = AttentionKind::ALL.iter().map(|kind| kind.as_str()).collect();
+    of_the_protocol.sort_unstable();
+    assert_eq!(words, of_the_protocol);
     // With references enforced, as on the connection that writes, no other word is taken.
     assert!(
         connection

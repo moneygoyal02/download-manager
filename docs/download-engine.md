@@ -585,7 +585,7 @@ Settled while building Phase 4A:
 | A file that changes again after three automatic restarts | `source_changed` | `needs_attention` |
 | A response that keeps failing the checks of section 7 while part of the file is on disk | `range_invalid` | `needs_attention`; it is reported as the kind `source_changed`, because the vocabulary has no kind of its own for it |
 
-Decided on 2026-12-04 with the plan of Phase 5A (`phase-5a-plan.md`; `roadmap.md`, D50 to D56), not yet built (D56): that kind is `cannot_continue`. A download waits under it when its partial file is gone (`part_missing`) or the server's answers cannot be taken while part of the file is on the disk (`range_invalid`), and the answer is to start over. Until Phase 5A is built both wait under `source_changed`. What each kind of wait can be answered with is in `phase-5a-plan.md`, section 4.5.
+Decided on 2026-12-04 with the plan of Phase 5A (`phase-5a-plan.md`; `roadmap.md`, D50 to D56), not yet built (D56): that kind is `cannot_continue`. A download waits under it when its partial file is gone (`part_missing`) or the server's answers cannot be taken while part of the file is on the disk (`range_invalid`), and the answer is to start over. Until Phase 5A is built both wait under `source_changed`. What each kind of wait can be answered with is in `phase-5a-plan.md`, section 4.5. The vocabulary has the kind, and `digest_mismatch`, since step 4 of that phase, with the answers each takes (`api.md` §1.9); the engine waits under them from step 6, and until then no download does.
 
 Settled while building Phase 4B:
 
