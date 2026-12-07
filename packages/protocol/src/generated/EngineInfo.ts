@@ -22,4 +22,12 @@ mode?: ResourceMode,
  * ends, and a download that needs them asks again after that. Left out by an engine that
  * runs no downloads.
  */
-credentials_kept?: boolean, };
+credentials_kept?: boolean,
+/**
+ * Where the database of the run before was moved to, if this engine found at its start
+ * that it was damaged and began with a new, empty one (docs/database.md, section 8). The
+ * records of the downloads and the settings that were in it are not in use any more; the
+ * files it knew of are where they were. Said for as long as this engine runs, and left
+ * out by an engine whose database was in order.
+ */
+database_moved_aside?: string, };

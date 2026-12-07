@@ -40,4 +40,9 @@ max_connections_per_download?: number,
 /**
  * How much of the history of the downloads is kept.
  */
-history: HistoryRetention, };
+history: HistoryRetention,
+/**
+ * Whether a start of the engine makes a snapshot of its database, at most once a day
+ * (docs/database.md, section 8). The three newest are kept, beside the database.
+ */
+snapshots: boolean, };

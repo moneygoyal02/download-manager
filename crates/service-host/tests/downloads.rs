@@ -21,12 +21,12 @@ use std::time::{Duration, Instant};
 use download_engine::{Hasher, ProxySetting, SpanLimits};
 use ipc_protocol::{
     AddBatchResult, AnswerKind, AttentionKind, AttentionRequired, BatchItem, Capability, ChangedSource,
-    CloseButton, ComputedDigest, ConflictPolicy, Digest, DigestAlgorithm, DigestOrigin, DownloadDetail,
-    DownloadState, DownloadSummary, EngineInfo, EngineSettings, EngineSettingsPatch, ErrorBody, ErrorCode,
-    EventEnvelope, FilePart, GeneralSettings, HelloResult, HistoryEntry, HistoryKind, HistoryRetention,
-    IdsResult, IntegrityLevel, ListResult, ModeChanged, Priority, ProbeResult, ProgressData, ProxyChoice,
-    RangeSupport, RequestEnvelope, ResourceMode, ResponseEnvelope, Settings, SettingsPatch, ShutdownMode,
-    ShutdownResult, Theme, TopicsResult, method,
+    CloseButton, ComputedDigest, ConflictPolicy, DatabaseMovedAside, Digest, DigestAlgorithm, DigestOrigin,
+    DownloadDetail, DownloadState, DownloadSummary, EngineInfo, EngineSettings, EngineSettingsPatch,
+    ErrorBody, ErrorCode, EventEnvelope, FilePart, GeneralSettings, HelloResult, HistoryEntry, HistoryKind,
+    HistoryRetention, IdsResult, IntegrityLevel, ListResult, ModeChanged, Priority, ProbeResult,
+    ProgressData, ProxyChoice, RangeSupport, RequestEnvelope, ResourceMode, ResponseEnvelope, Settings,
+    SettingsPatch, ShutdownMode, ShutdownResult, Theme, TopicsResult, method,
 };
 use platform_services::keys::{KeptKey, KeyFile};
 use platform_services::{AppIdentity, AppPaths, LockError, paths};
@@ -199,6 +199,8 @@ enum Heard {
     Attention(AttentionRequired),
     Mode(ResourceMode),
     Settings(Settings),
+    /// The database of the run before was moved aside: where it is now.
+    MovedAside(String),
 }
 
 impl Heard {
@@ -212,6 +214,9 @@ impl Heard {
             "attention.required" => Self::Attention(serde_json::from_value(data).unwrap()),
             "engine.mode_changed" => Self::Mode(serde_json::from_value::<ModeChanged>(data).unwrap().mode),
             "settings.changed" => Self::Settings(serde_json::from_value(data).unwrap()),
+            "engine.database_moved_aside" => {
+                Self::MovedAside(serde_json::from_value::<DatabaseMovedAside>(data).unwrap().path)
+            }
             other => panic!("an event this test does not know: {other}"),
         }
     }
@@ -220,7 +225,11 @@ impl Heard {
     fn row(&self) -> Option<&DownloadSummary> {
         match self {
             Self::Added(row) | Self::Updated(row) | Self::Removed(row) => Some(row),
-            Self::Numbers(_) | Self::Attention(_) | Self::Mode(_) | Self::Settings(_) => None,
+            Self::Numbers(_)
+            | Self::Attention(_)
+            | Self::Mode(_)
+            | Self::Settings(_)
+            | Self::MovedAside(_) => None,
         }
     }
 
@@ -285,7 +294,11 @@ fn places_given(heard: &[Heard]) -> (usize, Vec<u64>) {
             Heard::Removed(row) => {
                 at_work.remove(&row.id);
             }
-            Heard::Numbers(_) | Heard::Attention(_) | Heard::Mode(_) | Heard::Settings(_) => {}
+            Heard::Numbers(_)
+            | Heard::Attention(_)
+            | Heard::Mode(_)
+            | Heard::Settings(_)
+            | Heard::MovedAside(_) => {}
         }
         most = most.max(at_work.len());
     }
@@ -539,6 +552,16 @@ fn requests_for(server: &TestServer, path: &str) -> Vec<Request> {
         .into_iter()
         .filter(|request| request.path() == path)
         .collect()
+}
+
+/// Whether a piece of the file at `path` has arrived whole at whoever asks for it: a connection
+/// that asked for a piece of it has asked for another, which it does when the first is there.
+/// The bytes a server has sent do not say that of one file among several.
+fn a_piece_has_arrived(server: &TestServer, path: &str) -> bool {
+    let mut asked_on = BTreeSet::new();
+    requests_for(server, path)
+        .iter()
+        .any(|request| !asked_on.insert(request.connection))
 }
 
 fn assert_file_is(path: &Path, content: Content) {
@@ -2852,19 +2875,24 @@ fn after_a_start_the_downloads_of_the_run_before_are_taken_up_in_their_order() {
                 content.len()
             )
         );
-        // 3 is paused with part of its file.
+        // 3 is paused with part of its file: at least the first piece of it, whole.
         let interrupted = session.add(&lab, &slow.url("/interrupted.bin"), json!({})).await;
         session
             .until_state(interrupted.id, DownloadState::Downloading)
             .await;
         eventually("pieces of both files to arrive", || {
-            slow.bytes_served() >= 4 * SPAN
+            slow.bytes_served() >= 4 * SPAN && a_piece_has_arrived(&slow, "/interrupted.bin")
         })
         .await;
         let _: IdsResult = session
             .ok(method::DOWNLOADS_PAUSE, json!({ "ids": [interrupted.id] }))
             .await;
-        session.until_state(interrupted.id, DownloadState::Paused).await;
+        let paused = session.until_state(interrupted.id, DownloadState::Paused).await;
+        assert!(
+            last_row(&paused).downloaded_size >= SPAN,
+            "the download was paused before a piece of its file had arrived: {:?}",
+            last_row(&paused)
+        );
         // 4 and 5 wait for a place that is not free: one place, and the first download has it.
         let _: ModeChanged = session
             .ok(method::ENGINE_SET_MODE, json!({ "mode": "economy" }))
@@ -4925,12 +4953,18 @@ impl tracing::Subscriber for Forwarded {
 }
 
 /// Checks 2 and 4 of the plan's privacy checks: none of `secrets` and none of `keys` is in a
-/// file of the application's folders, in a line of the program's log, or in anything a session
-/// was answered or told (`said`).
+/// file of the application's folders, the snapshots of its database among them, in a line of
+/// the program's log, or in anything a session was answered or told (`said`). The host of the
+/// lab has ended.
 fn assert_they_are_nowhere(lab: &Lab, said: &[String], secrets: &[String], keys: &[[u8; SecretKey::LENGTH]]) {
     let log = Log::of_this_program();
-    // What is searched is there to be searched: a database, lines of a log, answers.
+    // What is searched is there to be searched: a database, lines of a log, answers. And a
+    // snapshot of the database as the run left it, with whatever is stored at this moment: it is
+    // made here, as the next start of the engine would make it a day later, and lies with the
+    // snapshots the starts of the test made, which are searched with every other file.
     assert!(lab.paths().database_file().is_file());
+    let snapshot = snapshot_as_the_next_day_would(lab);
+    assert!(snapshot.starts_with(&lab.paths().data_dir) && snapshot.is_file());
     assert!(log.length() > 0, "nothing was logged");
     assert!(
         said.iter().all(|said| !said.is_empty()),
@@ -5704,6 +5738,7 @@ fn settings_at_first() -> Settings {
                 days: 30,
                 entries: 10_000,
             },
+            snapshots: true,
         }),
     }
 }
@@ -5754,7 +5789,8 @@ fn the_settings_of_the_engine_are_said_changed_and_kept_for_the_next_run() {
                 "changed_source": "ask",
                 "max_active_downloads": 2,
                 "max_connections_per_download": 4,
-                "history": { "days": 7, "entries": 500 }
+                "history": { "days": 7, "entries": 500 },
+                "snapshots": false
             }
         });
         let changed: Settings = session.ok(method::SETTINGS_SET, patch).await;
@@ -5780,6 +5816,7 @@ fn the_settings_of_the_engine_are_said_changed_and_kept_for_the_next_run() {
                     days: 7,
                     entries: 500,
                 },
+                snapshots: false,
             }),
         };
         assert_eq!(changed, expected);
@@ -8097,4 +8134,860 @@ fn downloads_that_wait_because_their_way_could_not_be_gone_try_again_when_the_se
     host.shutdown();
     proxy.assert_downloads_only();
     server.assert_downloads_only();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Snapshots of the database, and a database that is moved aside (docs/phase-5a-plan.md,
+// sections 4.2, 4.3 and 4.8, and section 8, checks 2 and 7; step 10 of the phase)
+// ---------------------------------------------------------------------------------------------
+
+const DAY_IN_SECONDS: u64 = 24 * 60 * 60;
+
+fn now_in_seconds() -> u64 {
+    now_in_milliseconds() / 1000
+}
+
+/// The folder the snapshots of the lab's database are kept in: beside the database, in the
+/// data folder.
+fn snapshots_folder(lab: &Lab) -> PathBuf {
+    lab.paths().data_dir.join("snapshots")
+}
+
+/// The names of what is in `folder`, in the order of the alphabet. A folder that is not there
+/// holds nothing.
+fn names_in(folder: &Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .map(|entry| entry.unwrap().file_name().to_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// The name of the snapshot that was made at `moment`, in seconds since 1970.
+fn snapshot_named(moment: u64) -> String {
+    format!("snapshot-{moment}.sqlite3")
+}
+
+/// The moments the snapshots in `folder` were made at, by their names, the oldest first. What
+/// has not the name of a snapshot is none: one that is still being written has another name.
+fn snapshots_in(folder: &Path) -> Vec<u64> {
+    let mut moments: Vec<u64> = names_in(folder)
+        .iter()
+        .filter_map(|name| {
+            name.strip_prefix("snapshot-")?
+                .strip_suffix(".sqlite3")?
+                .parse()
+                .ok()
+        })
+        .collect();
+    moments.sort_unstable();
+    moments
+}
+
+/// As if a day and a little had passed since the last start: every snapshot of the lab is that
+/// much older. A snapshot is as old as its name says, and no test waits a day.
+fn a_day_passes(lab: &Lab) {
+    let folder = snapshots_folder(lab);
+    for moment in snapshots_in(&folder) {
+        std::fs::rename(
+            folder.join(snapshot_named(moment)),
+            folder.join(snapshot_named(moment - DAY_IN_SECONDS - 5)),
+        )
+        .unwrap();
+    }
+}
+
+/// Waits until a snapshot is in `folder` that was made at `since` or later, and gives the
+/// moment it was made at. A start has it made beside what the engine is asked for.
+async fn snapshot_made(folder: &Path, since: u64) -> u64 {
+    let mut newest = None;
+    eventually("a snapshot of the database to be made", || {
+        newest = snapshots_in(folder).pop().filter(|moment| *moment >= since);
+        newest.is_some()
+    })
+    .await;
+    newest.unwrap()
+}
+
+/// What a database file holds, read as the application reads its database: the version of its
+/// schema, the settings, and of every download its record, the parts of its file and its
+/// history.
+#[derive(Debug, PartialEq)]
+struct Held {
+    schema: u32,
+    settings: Settings,
+    downloads: Vec<(storage::DownloadRecord, Vec<storage::EventRow>)>,
+}
+
+/// A copy of the database in `file`, opened in a folder of its own as the application opens
+/// its database: nothing is opened, changed or made where the file lies.
+fn a_copy_of(file: &Path) -> (TempDir, storage::Database) {
+    let folder = scratch_dir();
+    let copy = folder.path().join("copy.sqlite3");
+    std::fs::copy(file, &copy).unwrap();
+    let database = storage::Database::open(&copy).unwrap();
+    // It is a database that was closed in order: nothing had to be checked, and nothing moved.
+    assert_eq!(*database.opened(), storage::Opened::default());
+    (folder, database)
+}
+
+/// What the database in `file` holds.
+fn held_by(file: &Path) -> Held {
+    let (_folder, database) = a_copy_of(file);
+    let held = run(async {
+        let mut downloads = Vec::new();
+        for row in database.downloads().await.unwrap() {
+            let record = database.download(row.id).await.unwrap().unwrap();
+            let history = database.download_events(row.id, 1_000).await.unwrap();
+            downloads.push((record, history));
+        }
+        Held {
+            schema: database.schema_version().await.unwrap(),
+            settings: database.load_settings().await.unwrap(),
+            downloads,
+        }
+    });
+    database.close();
+    held
+}
+
+/// Has a snapshot made of the database of the lab as it is at this moment, as the next start of
+/// its engine would a day after its last one, and gives the file. The host of the lab has ended.
+fn snapshot_as_the_next_day_would(lab: &Lab) -> PathBuf {
+    let folder = snapshots_folder(lab);
+    let a_day_after_the_last = snapshots_in(&folder)
+        .pop()
+        .map_or(0, |newest| newest + DAY_IN_SECONDS + 5);
+    let moment = now_in_seconds().max(a_day_after_the_last);
+    let database = storage::Database::open(&lab.paths().database_file()).unwrap();
+    let made = run(database.snapshot_if_due(std::time::UNIX_EPOCH + Duration::from_secs(moment))).unwrap();
+    database.close();
+    match made {
+        storage::Snapshot::Made { path, .. } => {
+            assert_eq!(path, folder.join(snapshot_named(moment)));
+            path
+        }
+        storage::Snapshot::NotDue { newest } => panic!("no snapshot was made: {}", newest.display()),
+    }
+}
+
+#[test]
+fn a_start_makes_a_snapshot_of_the_database_at_most_once_a_day_and_keeps_the_three_newest() {
+    let log = Log::of_this_program();
+    let server = server(Content::new(9400, 64 * KIB));
+    let lab = Lab::new();
+    let snapshots = snapshots_folder(&lab);
+    let database = lab.paths().database_file();
+    assert_eq!(snapshots.parent(), database.parent());
+    // What the log says of the snapshots that are made in this folder.
+    let said_of_them = || -> Vec<String> {
+        log.lines_with("a snapshot of the database was made")
+            .into_iter()
+            .filter(|line| line.contains(snapshots.to_str().unwrap()))
+            .collect()
+    };
+
+    // The first start, of a database that has just been made. The snapshot is made beside what
+    // the engine is asked for, and is there a moment later.
+    let before = now_in_seconds();
+    let host = lab.start();
+    let first = run(async {
+        let session = Session::connect(&host, &[]).await;
+        let first = snapshot_made(&snapshots, before).await;
+        eventually("the log to say that the snapshot was made", || {
+            said_of_them().len() == 1
+        })
+        .await;
+        // Something for the database to hold: downloads that wait, and settings.
+        let urls: Vec<String> = (0..3)
+            .map(|number| server.url(&format!("/file-{number}.bin")))
+            .collect();
+        let batch: AddBatchResult = session
+            .ok(
+                method::DOWNLOADS_ADD_BATCH,
+                json!({ "urls": urls, "options": lab.options(json!({ "start_paused": true })) }),
+            )
+            .await;
+        assert_eq!(all_added(&batch).len(), 3);
+        let _: Settings = session
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "general": { "theme": "dark" }, "engine": { "max_active_downloads": 2 } }),
+            )
+            .await;
+        first
+    });
+    host.shutdown();
+    assert!(first <= now_in_seconds());
+    // One file, under the name of its moment. What it was written as has that name now.
+    assert_eq!(names_in(&snapshots), [snapshot_named(first)]);
+    let as_it_was_made = std::fs::read(snapshots.join(snapshot_named(first))).unwrap();
+
+    // A second start on the same day makes none, whatever is written in that run: the one that
+    // is there is as it was.
+    let host = lab.start();
+    run(async {
+        let session = Session::connect(&host, &[]).await;
+        let later = session
+            .add(&lab, &server.url("/later.bin"), json!({ "start_paused": true }))
+            .await;
+        assert_eq!(later.id, 4);
+    });
+    host.shutdown();
+    assert_eq!(names_in(&snapshots), [snapshot_named(first)]);
+    assert_eq!(
+        std::fs::read(snapshots.join(snapshot_named(first))).unwrap(),
+        as_it_was_made
+    );
+
+    // A day later. Two older ones are there by then, and something that is no snapshot.
+    a_day_passes(&lab);
+    let yesterday = first - DAY_IN_SECONDS - 5;
+    for days in [1, 2] {
+        std::fs::write(
+            snapshots.join(snapshot_named(yesterday - days * DAY_IN_SECONDS)),
+            b"an older one",
+        )
+        .unwrap();
+    }
+    std::fs::write(snapshots.join("notes.txt"), b"mine").unwrap();
+    // The database as the third start finds it: closed in order, all of it in its file.
+    assert_eq!(lab.write_ahead_log(), 0);
+    let as_the_start_found_it = lab.folder.path().join("as-the-third-start-found-it.sqlite3");
+    std::fs::copy(&database, &as_the_start_found_it).unwrap();
+
+    let before = now_in_seconds();
+    let host = lab.start();
+    let newest = run(async {
+        // Nothing is asked of the engine but who it is.
+        let _session = Session::connect(&host, &[]).await;
+        let newest = snapshot_made(&snapshots, before).await;
+        eventually("the log to say that the snapshot was made", || {
+            said_of_them().len() == 2
+        })
+        .await;
+        newest
+    });
+    host.shutdown();
+    assert!(newest <= now_in_seconds());
+    // Three are kept: the oldest of the four is gone. What is no snapshot is as it was.
+    assert_eq!(
+        names_in(&snapshots),
+        [
+            "notes.txt".to_owned(),
+            snapshot_named(yesterday - DAY_IN_SECONDS),
+            snapshot_named(yesterday),
+            snapshot_named(newest),
+        ]
+    );
+    assert_eq!(std::fs::read(snapshots.join("notes.txt")).unwrap(), b"mine");
+    assert_eq!(
+        std::fs::read(snapshots.join(snapshot_named(yesterday))).unwrap(),
+        as_it_was_made
+    );
+
+    // The new one opens as a database of the application, and holds what the database held
+    // when that start found it: the four downloads, their history, and the settings.
+    let held = held_by(&snapshots.join(snapshot_named(newest)));
+    assert_eq!(held, held_by(&as_the_start_found_it));
+    assert_eq!(held.downloads.len(), 4);
+    assert!(
+        held.downloads
+            .iter()
+            .all(|(record, history)| record.row.status == DownloadState::Paused && !history.is_empty())
+    );
+    assert_eq!(held.settings.general.theme, Theme::Dark);
+    // And the one of the first start what the database held then: nothing yet.
+    let at_first = held_by(&snapshots.join(snapshot_named(yesterday)));
+    assert_eq!(at_first.schema, held.schema);
+    assert!(at_first.downloads.is_empty());
+    assert_eq!(at_first.settings.general.theme, Theme::default());
+
+    // The log says of each that it was made, where it is, and how many went for it; of the
+    // start that made none it says nothing.
+    let said = said_of_them();
+    assert_eq!(said.len(), 2, "{said:#?}");
+    assert!(
+        said[0].starts_with("INFO ") && said[0].contains("removed=0"),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[1].contains(&snapshot_named(newest)) && said[1].contains("removed=1"),
+        "{}",
+        said[1]
+    );
+}
+
+#[test]
+fn where_the_settings_say_none_no_snapshot_is_made_and_those_that_are_there_stay() {
+    let lab = Lab::new();
+    let snapshots = snapshots_folder(&lab);
+
+    // An engine that is told nothing makes one at its start. Told to make none, it says so to
+    // whoever asks and to whoever follows the settings, and takes nothing away.
+    let before = now_in_seconds();
+    let host = lab.start();
+    let first = run(async {
+        let mut session = Session::connect(&host, &["settings"]).await;
+        assert!(settings_of(&session).await.engine.unwrap().snapshots);
+        let first = snapshot_made(&snapshots, before).await;
+
+        let changed = set(&session, json!({ "snapshots": false })).await;
+        assert!(!changed.snapshots);
+        let mut expected = settings_at_first();
+        expected.engine.as_mut().unwrap().snapshots = false;
+        assert_eq!(
+            session.hear_for(Duration::from_millis(300)).await,
+            [Heard::Settings(expected.clone())]
+        );
+        assert_eq!(settings_of(&session).await, expected);
+        // It is said in the one word there is for it.
+        for not_a_word in [json!("no"), json!(0), json!({ "made": false })] {
+            let refused = not_set(&session, json!({ "snapshots": not_a_word })).await;
+            assert_eq!(refused.code, ErrorCode::BadRequest, "{not_a_word}");
+        }
+        assert_eq!(settings_of(&session).await, expected);
+        first
+    });
+    host.shutdown();
+    assert_eq!(names_in(&snapshots), [snapshot_named(first)]);
+
+    // Days later, by their names, and with more of them than are kept: no start makes one while
+    // the settings say none, and none is removed.
+    a_day_passes(&lab);
+    let yesterday = first - DAY_IN_SECONDS - 5;
+    for days in [1, 2, 3] {
+        std::fs::write(
+            snapshots.join(snapshot_named(yesterday - days * DAY_IN_SECONDS)),
+            b"an older one",
+        )
+        .unwrap();
+    }
+    let there = names_in(&snapshots);
+    assert_eq!(there.len(), 4);
+    let host = lab.start();
+    run(async {
+        let session = Session::connect(&host, &[]).await;
+        assert!(!settings_of(&session).await.engine.unwrap().snapshots);
+        // Something is written, behind everything the start had to write.
+        let _: Settings = session
+            .ok(method::SETTINGS_SET, json!({ "general": { "theme": "dark" } }))
+            .await;
+        assert_eq!(names_in(&snapshots), there);
+
+        // Told to make them again, the engine makes none while it runs: a start makes them.
+        let changed = set(&session, json!({ "snapshots": true })).await;
+        assert!(changed.snapshots);
+        let _: Settings = session
+            .ok(method::SETTINGS_SET, json!({ "general": { "theme": "light" } }))
+            .await;
+    });
+    host.shutdown();
+    assert_eq!(names_in(&snapshots), there);
+
+    // The next start makes one, and keeps three.
+    let before = now_in_seconds();
+    let host = lab.start();
+    let newest = run(async {
+        let session = Session::connect(&host, &[]).await;
+        assert!(settings_of(&session).await.engine.unwrap().snapshots);
+        snapshot_made(&snapshots, before).await
+    });
+    host.shutdown();
+    assert_eq!(
+        names_in(&snapshots),
+        [
+            snapshot_named(yesterday - DAY_IN_SECONDS),
+            snapshot_named(yesterday),
+            snapshot_named(newest),
+        ]
+    );
+
+    // An engine whose settings said "none" before it ever started has no folder for them.
+    let lab = Lab::new();
+    lab.paths().create_all().unwrap();
+    let database = storage::Database::open(&lab.paths().database_file()).unwrap();
+    run(async {
+        let none = SettingsPatch {
+            general: None,
+            engine: Some(EngineSettingsPatch {
+                snapshots: Some(false),
+                ..EngineSettingsPatch::default()
+            }),
+        };
+        database.update_settings(none).await.unwrap();
+    });
+    database.close();
+    let host = lab.start();
+    run(async {
+        let session = Session::connect(&host, &[]).await;
+        assert!(!settings_of(&session).await.engine.unwrap().snapshots);
+        let _: Settings = session
+            .ok(method::SETTINGS_SET, json!({ "general": { "theme": "dark" } }))
+            .await;
+    });
+    host.shutdown();
+    assert!(!snapshots_folder(&lab).exists());
+}
+
+/// Everything under `root`, each by its path from there with `/` between the names, a folder
+/// with one behind it, in the order of the alphabet.
+fn everything_under(root: &Path) -> Vec<String> {
+    fn walk(folder: &Path, from_the_root: &str, found: &mut Vec<String>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let entry = entry.unwrap();
+            let name = format!("{from_the_root}{}", entry.file_name().to_str().unwrap());
+            if entry.file_type().unwrap().is_dir() {
+                found.push(format!("{name}/"));
+                walk(&entry.path(), &format!("{name}/"), found);
+            } else {
+                found.push(name);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    walk(root, "", &mut found);
+    found.sort();
+    found
+}
+
+#[test]
+fn everything_a_run_of_the_service_writes_is_in_its_own_folders_or_where_a_download_goes() {
+    // Check 7 of the plan's privacy checks: a snapshot stays in the data folder, and so does
+    // everything else the service writes that is not a download.
+    let content = Content::new(9420, 4 * SPAN);
+    let wanted = sign_in(SECRET_USER, SECRET_PASSWORD);
+    let locked = locked_server(content, wanted, false);
+    let slow = slow_server(content);
+    let lab = Lab::new();
+    let root = lab.folder.path().to_path_buf();
+    assert_eq!(everything_under(&root), ["downloads/"]);
+    // Where a program writes that names no folder: the folder it was started in.
+    let started_in = std::env::current_dir().unwrap();
+    let there_before = names_in(&started_in);
+    let before = now_in_seconds();
+
+    let host = lab.start();
+    let while_it_ran = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        // A file that is fetched to its end, with a user and a password that are stored for
+        // it meanwhile; one that is paused with part of it; and settings. The start has a
+        // snapshot made beside all that.
+        let done = session
+            .add(
+                &lab,
+                &locked.url("/done.bin"),
+                json!({ "credentials": { "user": SECRET_USER, "password": SECRET_PASSWORD } }),
+            )
+            .await;
+        session.until_state(done.id, DownloadState::Completed).await;
+        let part = session
+            .add(
+                &lab,
+                &slow.url("/part.bin"),
+                json!({ "credentials": { "user": OTHER_USER, "password": OTHER_PASSWORD } }),
+            )
+            .await;
+        session.until_state(part.id, DownloadState::Downloading).await;
+        eventually("a piece of the file", || a_piece_has_arrived(&slow, "/part.bin")).await;
+        let _: IdsResult = session
+            .ok(method::DOWNLOADS_PAUSE, json!({ "ids": [part.id] }))
+            .await;
+        session.until_state(part.id, DownloadState::Paused).await;
+        let _: Settings = session
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "general": { "theme": "dark" }, "engine": { "mode": "economy" } }),
+            )
+            .await;
+        everything_under(&root)
+    });
+    host.shutdown();
+    let after_it = everything_under(&root);
+    // Whatever was there while it ran or is there now lies in one of the three folders of the
+    // application, or is a file in the folder the downloads go to.
+    let paths = lab.paths();
+    let own: Vec<String> = [&paths.data_dir, &paths.logs_dir, &paths.cache_dir]
+        .into_iter()
+        .map(|folder| {
+            let from_the_root = folder.strip_prefix(&root).unwrap();
+            format!("{}/", from_the_root.to_str().unwrap().replace('\\', "/"))
+        })
+        .collect();
+    assert_eq!(own, ["data/test.app/", "state/test.app/logs/", "cache/test.app/"]);
+    for created in while_it_ran.iter().chain(&after_it) {
+        // In one of them, or one of the folders that lead to it.
+        let is_its_own = own.iter().any(|folder| {
+            created.starts_with(folder.as_str())
+                || (created.ends_with('/') && folder.starts_with(created.as_str()))
+        });
+        let is_of_a_download = created.starts_with("downloads/");
+        assert!(
+            is_its_own || is_of_a_download,
+            "{created} is outside the folders of the application: {while_it_ran:#?} {after_it:#?}"
+        );
+    }
+
+    // What is there when the run has ended, name by name. In the data folder: the database, the
+    // lock of the folder, the snapshot of this start, and the key where the system seals one.
+    let snapshot = snapshots_in(&snapshots_folder(&lab));
+    assert_eq!(snapshot.len(), 1, "{after_it:#?}");
+    let snapshot = snapshot[0];
+    assert!(before <= snapshot && snapshot <= now_in_seconds());
+    let in_the_data_folder = |file: &Path| {
+        let name = file.strip_prefix(&paths.data_dir).unwrap();
+        format!("data/test.app/{}", name.to_str().unwrap())
+    };
+    let database = in_the_data_folder(&paths.database_file());
+    let mut expected = vec![
+        "cache/".to_owned(),
+        "cache/test.app/".to_owned(),
+        "data/".to_owned(),
+        "data/test.app/".to_owned(),
+        database.clone(),
+        "data/test.app/engine.lock".to_owned(),
+        "data/test.app/snapshots/".to_owned(),
+        format!("data/test.app/snapshots/{}", snapshot_named(snapshot)),
+        "downloads/".to_owned(),
+        "downloads/done.bin".to_owned(),
+        "state/".to_owned(),
+        "state/test.app/".to_owned(),
+        "state/test.app/logs/".to_owned(),
+    ];
+    if KeyFile::HAS_A_STORE {
+        expected.push(in_the_data_folder(&paths.key_file()));
+    }
+    expected.sort();
+    // The partial file of the download that is paused lies beside the place of its file, under
+    // a name with a mark of its own.
+    let (of_the_partial_file, the_rest): (Vec<String>, Vec<String>) = after_it
+        .iter()
+        .cloned()
+        .partition(|path| path.starts_with("downloads/part.bin."));
+    assert_eq!(the_rest, expected, "{after_it:#?}");
+    assert_eq!(of_the_partial_file.len(), 1, "{after_it:#?}");
+    assert!(
+        of_the_partial_file[0].ends_with(&format!(".{}", download_engine::PARTIAL_EXTENSION)),
+        "{of_the_partial_file:?}"
+    );
+    // While the engine ran, the database had its log and its index beside it, and nothing else
+    // was there that is not there now.
+    let only_while_it_ran: Vec<String> = while_it_ran
+        .iter()
+        .filter(|path| !after_it.contains(path))
+        .cloned()
+        .collect();
+    assert_eq!(
+        only_while_it_ran,
+        [format!("{database}-shm"), format!("{database}-wal")],
+        "{while_it_ran:#?}"
+    );
+    // Nothing was written into the folder the program was started in.
+    assert_eq!(names_in(&started_in), there_before);
+}
+
+#[test]
+fn a_snapshot_a_start_makes_holds_what_is_stored_of_a_user_and_a_password_only_sealed() {
+    // Values that only this test uses.
+    const USER: &str = "canary-user-6a1e";
+    const PASSWORD: &str = "canary-password-d93f";
+    const PROXY_USER: &str = "canary-user-42b7";
+    const PROXY_PASSWORD: &str = "canary-password-e05c";
+    Log::of_this_program();
+    let server = server(Content::new(9430, 64 * KIB));
+    let lab = Lab::new();
+    let keeper = Arc::new(MemoryKeeper::default());
+    let snapshots = snapshots_folder(&lab);
+    let mut secrets = written_forms(USER, PASSWORD);
+    secrets.extend(written_forms(PROXY_USER, PROXY_PASSWORD));
+
+    // The first run stores a user and a password for a download, and the sign-in of a proxy.
+    let host = lab.start_with(keeper.clone());
+    let (id, said_in_the_first_run) = run(async {
+        let session = Session::connect(&host, &[]).await;
+        let id = session
+            .add(
+                &lab,
+                &server.url("/private.bin"),
+                json!({
+                    "credentials": { "user": USER, "password": PASSWORD },
+                    "start_paused": true
+                }),
+            )
+            .await
+            .id;
+        assert!(session.get(id).await.credentials_stored);
+        let changed = set(
+            &session,
+            json!({ "proxy": {
+                "kind": "named",
+                "address": "http://proxy.example:3128",
+                "credentials": { "user": PROXY_USER, "password": PROXY_PASSWORD }
+            } }),
+        )
+        .await;
+        assert!(says_a_sign_in_is_stored(&changed));
+        (id, session.given())
+    });
+    host.shutdown();
+    let key = keeper.key().expect("a key is kept");
+
+    // The start of the next day makes a snapshot of the database as that run left it.
+    a_day_passes(&lab);
+    let before = now_in_seconds();
+    let host = lab.start_with(keeper.clone());
+    let (newest, said_in_the_second_run) = run(async {
+        let session = Session::connect(&host, &[]).await;
+        (snapshot_made(&snapshots, before).await, session.given())
+    });
+    host.shutdown();
+    let snapshot = snapshots.join(snapshot_named(newest));
+
+    // What is stored is in the snapshot: under the key that is kept it opens as what was given.
+    let (_folder, copy) = a_copy_of(&snapshot);
+    copy.use_key(&SecretKey::from_bytes(&key).unwrap()).unwrap();
+    run(async {
+        let found = copy.open_download_secrets().await.unwrap();
+        assert!(found.removed.is_empty());
+        let opened: Vec<(i64, &str, &str)> = found
+            .opened
+            .iter()
+            .map(|(id, credentials)| (*id, credentials.user.as_str(), credentials.password.as_str()))
+            .collect();
+        assert_eq!(opened, [(i64::try_from(id).unwrap(), USER, PASSWORD)]);
+        let of_the_proxy = copy
+            .engine_secret(storage::EngineSecret::Proxy)
+            .await
+            .unwrap()
+            .expect("the sign-in of the proxy is in the snapshot");
+        assert_eq!(
+            (of_the_proxy.user.as_str(), of_the_proxy.password.as_str()),
+            (PROXY_USER, PROXY_PASSWORD)
+        );
+    });
+    copy.close();
+    // And it is in no file of the snapshots as it was given, nor is the key: what the snapshot
+    // holds of them is what the database holds, sealed.
+    let bytes = std::fs::read(&snapshot).unwrap();
+    let holds = |wanted: &[u8]| bytes.windows(wanted.len()).any(|window| window == wanted);
+    assert!(holds(b"/private.bin"), "the snapshot holds the download");
+    assert!(holds(b"proxy.example"), "the snapshot holds the settings");
+    for secret in &secrets {
+        assert!(!holds(secret.as_bytes()), "{secret} is in the snapshot");
+    }
+    assert!(!holds(&key), "the key is in the snapshot");
+    assert_they_are_nowhere(
+        &lab,
+        &[said_in_the_first_run, said_in_the_second_run],
+        &secrets,
+        &[key],
+    );
+}
+
+#[test]
+fn a_damaged_database_is_moved_aside_with_its_snapshots_and_the_engine_says_so() {
+    let log = Log::of_this_program();
+    let content = Content::new(9410, 4 * SPAN);
+    let quick = server(content);
+    let slow = slow_server(content);
+    let lab = Lab::new();
+    let database = lab.paths().database_file();
+    let log_of_the_database = PathBuf::from(format!("{}-wal", database.display()));
+    let snapshots = snapshots_folder(&lab);
+
+    // The first run leaves a database of many pages: a file that is complete, one that is
+    // paused with part of it, two hundred that wait, and settings. It ends in order.
+    let host = lab.start();
+    let part = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let done = session.add(&lab, &quick.url("/done.bin"), json!({})).await;
+        session.until_state(done.id, DownloadState::Completed).await;
+        let part = session.add(&lab, &slow.url("/part.bin"), json!({})).await;
+        session.until_state(part.id, DownloadState::Downloading).await;
+        eventually("a piece of the file", || a_piece_has_arrived(&slow, "/part.bin")).await;
+        let _: IdsResult = session
+            .ok(method::DOWNLOADS_PAUSE, json!({ "ids": [part.id] }))
+            .await;
+        session.until_state(part.id, DownloadState::Paused).await;
+        let urls: Vec<String> = (0..200)
+            .map(|number| quick.url(&format!("/waiting/{number}/{}", "p".repeat(400))))
+            .collect();
+        let batch: AddBatchResult = session
+            .ok(
+                method::DOWNLOADS_ADD_BATCH,
+                json!({ "urls": urls, "options": lab.options(json!({ "start_paused": true })) }),
+            )
+            .await;
+        assert_eq!(all_added(&batch).len(), 200);
+        let _: Settings = session
+            .ok(method::SETTINGS_SET, json!({ "general": { "theme": "dark" } }))
+            .await;
+        part.id
+    });
+    host.shutdown();
+    assert_eq!(lab.write_ahead_log(), 0);
+    let files = lab.files();
+    assert_eq!(
+        files.len(),
+        2,
+        "the file that is complete, and the part of the other: {files:?}"
+    );
+
+    // The second run begins a day later, so that its start makes a snapshot of all that. It
+    // writes a little more and ends without warning: what it leaves is the database with its
+    // log beside it, as the two are while it runs.
+    a_day_passes(&lab);
+    let before = now_in_seconds();
+    let left_behind = lab.folder.path().join("left-behind");
+    std::fs::create_dir(&left_behind).unwrap();
+    let host = lab.start();
+    let of_that_day = run(async {
+        let session = Session::connect(&host, &[]).await;
+        let of_that_day = snapshot_made(&snapshots, before).await;
+        let last = session
+            .add(
+                &lab,
+                &quick.url("/the-last-one.bin"),
+                json!({ "start_paused": true }),
+            )
+            .await;
+        assert_eq!(last.id, 203);
+        assert!(lab.write_ahead_log() > 0);
+        std::fs::copy(&database, left_behind.join("database")).unwrap();
+        std::fs::copy(&log_of_the_database, left_behind.join("log")).unwrap();
+        of_that_day
+    });
+    host.shutdown();
+    let snapshots_of_the_old: Vec<String> = names_in(&snapshots);
+    assert_eq!(snapshots_of_the_old.len(), 2);
+
+    // And the file is damaged: everything behind its first page is overwritten.
+    let mut bytes = std::fs::read(left_behind.join("database")).unwrap();
+    assert!(
+        bytes.len() > 32 * 4096,
+        "the database has many pages: {}",
+        bytes.len()
+    );
+    for byte in &mut bytes[4096..] {
+        *byte = 0x5A;
+    }
+    std::fs::write(&database, &bytes).unwrap();
+    std::fs::copy(left_behind.join("log"), &log_of_the_database).unwrap();
+
+    // The third start finds it, moves it aside, and runs on a new one.
+    let before = now_in_seconds();
+    let host = lab.start();
+    let aside = run(async {
+        let mut session = Session::connect(&host, &["settings"]).await;
+        // Whoever asks about the engine is told where the database is now.
+        let info: EngineInfo = session.ok(method::ENGINE_INFO, Value::Null).await;
+        let aside = info
+            .database_moved_aside
+            .expect("the engine says that its database was moved aside");
+        // Whoever begins to follow the downloads is told, before anything else and once. Who
+        // follows something else is not.
+        assert_eq!(session.hear_for(Duration::from_millis(200)).await, []);
+        let _: TopicsResult = session
+            .ok(method::EVENTS_SUBSCRIBE, json!({ "topics": ["downloads"] }))
+            .await;
+        assert_eq!(
+            session.hear_for(Duration::from_millis(300)).await,
+            [Heard::MovedAside(aside.clone())]
+        );
+        let _: TopicsResult = session
+            .ok(
+                method::EVENTS_SUBSCRIBE,
+                json!({ "topics": ["downloads", "progress"] }),
+            )
+            .await;
+        assert_eq!(session.hear_for(Duration::from_millis(200)).await, []);
+
+        // Nothing of the old records is in use: no download is on record, and the settings are
+        // those of an engine that was told nothing.
+        assert_eq!(session.list().await, []);
+        assert_eq!(settings_of(&session).await, settings_at_first());
+        // The engine works: a download gets the first number, and its file arrives.
+        let new = session.add(&lab, &quick.url("/new.bin"), json!({})).await;
+        assert_eq!(new.id, 1);
+        session.until_state(new.id, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("new.bin"), content);
+        // A client that comes later is told the same.
+        let mut later = Session::connect(&host, &["downloads"]).await;
+        assert_eq!(
+            later.hear_for(Duration::from_millis(300)).await,
+            [Heard::MovedAside(aside.clone())]
+        );
+        let info: EngineInfo = later.ok(method::ENGINE_INFO, Value::Null).await;
+        assert_eq!(info.database_moved_aside.as_deref(), Some(aside.as_str()));
+        // The new database gets a snapshot of its own at this start, although those of the old
+        // one are of the same day.
+        snapshot_made(&snapshots, before).await;
+        PathBuf::from(aside)
+    });
+    host.shutdown();
+
+    // The damaged database is in the data folder, under its name with a mark behind it.
+    assert_eq!(aside.parent(), database.parent());
+    let mark = aside
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .strip_prefix(database.file_name().unwrap().to_str().unwrap())
+        .expect("the name of the database, with a mark behind it")
+        .to_owned();
+    assert!(mark.starts_with(".damaged-"), "{mark}");
+    assert!(std::fs::metadata(&aside).unwrap().len() >= bytes.len() as u64);
+    // Its snapshots went with it, under the same mark, and are as they were: the one of the
+    // day it was damaged holds what was on record that morning.
+    let snapshots_aside = lab.paths().data_dir.join(format!("snapshots{mark}"));
+    assert_eq!(names_in(&snapshots_aside), snapshots_of_the_old);
+    let kept = held_by(&snapshots_aside.join(snapshot_named(of_that_day)));
+    assert_eq!(kept.downloads.len(), 202);
+    assert_eq!(kept.settings.general.theme, Theme::Dark);
+    let (of_the_part, _) = kept
+        .downloads
+        .iter()
+        .find(|(record, _)| record.row.id == i64::try_from(part).unwrap())
+        .unwrap();
+    assert_eq!(of_the_part.row.status, DownloadState::Paused);
+    assert!(of_the_part.row.downloaded_size >= SPAN && !of_the_part.segments.is_empty());
+    // The new database has one snapshot, of its own.
+    assert_eq!(snapshots_in(&snapshots).len(), 1);
+    assert_eq!(held_by(&database).downloads.len(), 1);
+    // The files of the downloads are where they were: nothing of them was touched.
+    let mut files_now = files.clone();
+    files_now.push("new.bin".to_owned());
+    files_now.sort();
+    assert_eq!(lab.files(), files_now);
+    assert_file_is(&lab.downloads().join("done.bin"), content);
+    // The log says it, once, as a warning, with the place the database was moved to.
+    let said: Vec<String> = log
+        .lines_with("the database failed its check and was moved aside")
+        .into_iter()
+        .filter(|line| line.contains(aside.to_str().unwrap()))
+        .collect();
+    assert_eq!(said.len(), 1, "{said:#?}");
+    assert!(said[0].starts_with("WARN "), "{}", said[0]);
+
+    // The start after that one finds a database that is in order, and says nothing of the kind
+    // to anybody. Nothing has removed what was moved aside.
+    let host = lab.start();
+    run(async {
+        let mut session = Session::connect(&host, &["downloads", "settings"]).await;
+        let info: EngineInfo = session.ok(method::ENGINE_INFO, Value::Null).await;
+        assert_eq!(info.database_moved_aside, None);
+        assert_eq!(session.hear_for(Duration::from_millis(300)).await, []);
+        assert_eq!(
+            session.states().await,
+            BTreeMap::from([(1, DownloadState::Completed)])
+        );
+    });
+    host.shutdown();
+    assert!(aside.is_file());
+    assert_eq!(names_in(&snapshots_aside), snapshots_of_the_old);
 }

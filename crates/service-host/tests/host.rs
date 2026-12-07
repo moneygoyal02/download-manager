@@ -129,6 +129,7 @@ fn settings_at_first() -> Settings {
             days: 30,
             entries: 10_000,
         },
+        snapshots: true,
     });
     Settings {
         general: GeneralSettings::default(),
@@ -702,12 +703,77 @@ fn engine_info_reports_the_schema_and_folders_in_use() {
     assert_eq!(info.credentials_kept, None);
     // A question about the engine stores nothing: no key was made for it.
     assert!(!expected.key_file().exists());
+    // Its database was in order: it has nothing to say of one that was moved aside.
+    assert_eq!(info.database_moved_aside, None);
     assert_eq!(Path::new(&info.paths.data_dir), expected.data_dir);
     assert_eq!(Path::new(&info.paths.database_file), expected.database_file());
     assert!(
         expected.database_file().is_file(),
         "the database is where the engine says it is"
     );
+}
+
+#[test]
+fn an_engine_that_moved_its_database_aside_says_so_for_as_long_as_it_runs() {
+    let folder = test_support::scratch_dir();
+    let paths = paths_in(folder.path());
+    // What a run that ended without warning left behind, and SQLite does not read as a
+    // database: a file of something else, with a log beside it.
+    paths.create_all().unwrap();
+    let nonsense = vec![0x5A_u8; 3 * 4096];
+    std::fs::write(paths.database_file(), &nonsense).unwrap();
+    std::fs::write(
+        format!("{}-wal", paths.database_file().display()),
+        b"what a run left behind",
+    )
+    .unwrap();
+
+    let host = start_in(folder.path());
+    let client = host.connect();
+    let (info, again, settings): (EngineInfo, EngineInfo, Settings) = run(async {
+        hello_as(&client, "ui").await;
+        (
+            result_of(call(&client, 2, method::ENGINE_INFO, Value::Null).await),
+            result_of(call(&client, 3, method::ENGINE_INFO, Value::Null).await),
+            result_of(call(&client, 4, method::SETTINGS_GET, Value::Null).await),
+        )
+    });
+    host.shutdown();
+
+    // The engine runs, and says where the file is now: in its data folder, under the name of
+    // the database with a mark behind it, with everything that was in it.
+    let aside = info
+        .database_moved_aside
+        .clone()
+        .expect("the engine says that its database was moved aside");
+    let aside = Path::new(&aside);
+    assert_eq!(aside.parent(), Some(paths.data_dir.as_path()));
+    let name = aside.file_name().unwrap().to_str().unwrap();
+    let of_the_database = paths.database_file();
+    let of_the_database = of_the_database.file_name().unwrap().to_str().unwrap();
+    assert!(
+        name.strip_prefix(of_the_database)
+            .is_some_and(|mark| mark.starts_with(".damaged-")),
+        "{name}"
+    );
+    assert_eq!(std::fs::read(aside).unwrap(), nonsense);
+    assert_eq!(again.database_moved_aside, info.database_moved_aside);
+    // A new database took its place: of this schema, with the settings of a first start.
+    assert_eq!(info.schema_version, storage::LATEST_SCHEMA_VERSION);
+    assert_eq!(settings, settings_at_first());
+    assert!(paths.database_file().is_file());
+
+    // It is said in the run in which it happened. The next start finds a database that is in
+    // order, and says nothing of the kind; what was moved aside is where it was moved to.
+    let host = start_in(folder.path());
+    let client = host.connect();
+    let info: EngineInfo = run(async {
+        hello_as(&client, "ui").await;
+        result_of(call(&client, 2, method::ENGINE_INFO, Value::Null).await)
+    });
+    host.shutdown();
+    assert_eq!(info.database_moved_aside, None);
+    assert_eq!(std::fs::read(aside).unwrap(), nonsense);
 }
 
 #[test]

@@ -56,19 +56,22 @@ fn first_settings() -> EngineSettings {
         max_active_downloads: None,
         max_connections_per_download: None,
         history: HistoryRetention::default(),
+        snapshots: true,
     }
 }
 
 const FIRST: &str = concat!(
     r#"{"general":{"theme":"system","close_button":"tray"},"engine":{"mode":"balanced","#,
-    r#""proxy":{"kind":"system"},"changed_source":"start_over","history":{"days":30,"entries":10000}}}"#
+    r#""proxy":{"kind":"system"},"changed_source":"start_over","history":{"days":30,"entries":10000},"#,
+    r#""snapshots":true}}"#
 );
 
 const EVERYTHING: &str = concat!(
     r#"{"general":{"theme":"dark","close_button":"tray"},"engine":{"mode":"economy","#,
     r#""download_folder":"D:\\Downloads","proxy":{"kind":"named","address":"http://proxy.example:3128","#,
     r#""exceptions":"localhost, .example.org","credentials_stored":true},"changed_source":"ask","#,
-    r#""max_active_downloads":2,"max_connections_per_download":4,"history":{"days":7,"entries":500}}}"#
+    r#""max_active_downloads":2,"max_connections_per_download":4,"history":{"days":7,"entries":500},"#,
+    r#""snapshots":false}}"#
 );
 
 #[test]
@@ -100,6 +103,7 @@ fn the_settings_of_the_engine_have_the_documented_shape() {
                 days: 7,
                 entries: 500,
             },
+            snapshots: false,
         }),
     };
     assert_eq!(to_json(&everything), EVERYTHING);
@@ -159,7 +163,8 @@ fn what_the_settings_say_of_a_proxy_has_no_place_for_a_user_or_a_password() {
             "max_active_downloads",
             "max_connections_per_download",
             "mode",
-            "proxy"
+            "proxy",
+            "snapshots"
         ]
     );
     let mut of_the_proxy: Vec<&str> = engine["proxy"]
@@ -191,7 +196,7 @@ fn a_patch_for_the_engine_says_what_is_to_change_and_nothing_else() {
     assert!(patch_of(json!({ "general": {}, "engine": {} })).is_empty());
 
     // Each field by itself.
-    let one_by_one: [(Value, EngineSettingsPatch); 8] = [
+    let one_by_one: [(Value, EngineSettingsPatch); 9] = [
         (
             json!({ "mode": "performance" }),
             EngineSettingsPatch {
@@ -245,6 +250,13 @@ fn a_patch_for_the_engine_says_what_is_to_change_and_nothing_else() {
             },
         ),
         (
+            json!({ "snapshots": false }),
+            EngineSettingsPatch {
+                snapshots: Some(false),
+                ..EngineSettingsPatch::default()
+            },
+        ),
+        (
             json!({ "clear": ["download_folder"] }),
             EngineSettingsPatch {
                 clear: Some(vec![SettingsClear::DownloadFolder]),
@@ -265,7 +277,7 @@ fn a_patch_for_the_engine_says_what_is_to_change_and_nothing_else() {
         r#"{"general":{"theme":"light"},"engine":{"mode":"economy","download_folder":"/home/me/Downloads","#,
         r#""proxy":{"kind":"named","address":"https://proxy.example:8443","exceptions":"localhost, 10.0.0.0/8","#,
         r#""credentials":{"user":"me","password":"secret"}},"changed_source":"ask","max_active_downloads":1,"#,
-        r#""max_connections_per_download":16,"history":{"days":3650,"entries":0}}}"#
+        r#""max_connections_per_download":16,"history":{"days":3650,"entries":0},"snapshots":true}}"#
     );
     let patch: SettingsPatch = read_and_written(everything);
     assert!(patch.validate().is_ok());
@@ -289,6 +301,7 @@ fn a_patch_for_the_engine_says_what_is_to_change_and_nothing_else() {
             entries: 0
         })
     );
+    assert_eq!(engine.snapshots, Some(true));
 }
 
 #[test]
@@ -377,6 +390,13 @@ fn what_a_patch_for_the_engine_cannot_say_is_refused() {
     assert!(refused(json!({ "clear": "download_folder" })).starts_with("invalid parameters"));
     assert!(refused(json!({ "max_active_downloads": -1 })).starts_with("invalid parameters"));
     assert!(refused(json!({ "max_active_downloads": 1.5 })).starts_with("invalid parameters"));
+    // Whether snapshots are made is yes or no, and no other word.
+    for no_answer in [json!("daily"), json!(1), json!({ "keep": 3 })] {
+        assert!(
+            refused(json!({ "snapshots": no_answer })).starts_with("invalid parameters: invalid type"),
+            "{no_answer}"
+        );
+    }
 
     // The two ceilings: at least one, and no more than the mode that allows the most allows.
     assert_eq!(

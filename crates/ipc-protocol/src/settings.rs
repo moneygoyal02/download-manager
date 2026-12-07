@@ -88,6 +88,9 @@ pub struct EngineSettings {
     pub max_connections_per_download: Option<u32>,
     /// How much of the history of the downloads is kept.
     pub history: HistoryRetention,
+    /// Whether a start of the engine makes a snapshot of its database, at most once a day
+    /// (docs/database.md, section 8). The three newest are kept, beside the database.
+    pub snapshots: bool,
 }
 
 /// Which way the connections of the downloads go (docs/download-engine.md, section 12).
@@ -229,6 +232,10 @@ pub struct EngineSettingsPatch {
     pub max_connections_per_download: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub history: Option<HistoryRetention>,
+    /// Whether a start of the engine makes a snapshot of its database. It holds from the next
+    /// start: nothing is made, and nothing is removed, while the engine runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshots: Option<bool>,
     /// What the engine is to have none of any more. Taking a value away is said here, by name:
     /// a field that is left out, or `null`, says nothing in any request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -464,6 +471,7 @@ impl EngineSettingsPatch {
             && self.max_active_downloads.is_none()
             && self.max_connections_per_download.is_none()
             && self.history.is_none()
+            && self.snapshots.is_none()
             && self.clear.as_ref().is_none_or(Vec::is_empty)
     }
 }

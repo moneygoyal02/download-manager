@@ -36,6 +36,11 @@ pub enum StorageError {
     #[error("the damaged database could not be moved aside: {0}")]
     MoveAside(#[source] std::io::Error),
 
+    /// The folder of the snapshots could not be read or made, or a snapshot that SQLite had
+    /// written could not be handed to the disk or given its name. The database is as it was.
+    #[error("the snapshot of the database could not be made: {0}")]
+    Snapshot(#[source] std::io::Error),
+
     #[error("a window of a list holds at most {limit} rows; {length} were asked for")]
     WindowTooLong { limit: u32, length: u32 },
 

@@ -31,6 +31,11 @@ max_active_downloads?: number,
  */
 max_connections_per_download?: number, history?: HistoryRetention,
 /**
+ * Whether a start of the engine makes a snapshot of its database. It holds from the next
+ * start: nothing is made, and nothing is removed, while the engine runs.
+ */
+snapshots?: boolean,
+/**
  * What the engine is to have none of any more. Taking a value away is said here, by name:
  * a field that is left out, or `null`, says nothing in any request.
  */

@@ -219,6 +219,18 @@ export const results = {
     mode: "economy",
     credentials_kept: true,
   } satisfies Result<"engine.info">,
+  // One that found its database damaged at its start says where it moved it, for as long as it
+  // runs. One whose database was in order leaves the field out.
+  infoAfterADamagedDatabase: {
+    engine_version: "0.1.0",
+    protocol: 1,
+    capabilities: ["settings", "downloads"],
+    schema_version: 1,
+    paths: folders,
+    mode: "economy",
+    credentials_kept: false,
+    database_moved_aside: "D/records.sqlite3.damaged-1796672400",
+  } satisfies Result<"engine.info">,
   probe: {
     file_name: "file.iso",
     hides_an_executable: false,
@@ -324,6 +336,7 @@ export const results = {
       proxy: { kind: "system" },
       changed_source: "start_over",
       history: { days: 30, entries: 10000 },
+      snapshots: true,
     },
   } satisfies Result<"settings.get">,
   settingsWithEverything: {
@@ -342,6 +355,7 @@ export const results = {
       max_active_downloads: 2,
       max_connections_per_download: 4,
       history: { days: 7, entries: 500 },
+      snapshots: false,
     },
   } satisfies Result<"settings.set">,
   settingsWithoutAProxy: {
@@ -351,6 +365,7 @@ export const results = {
       proxy: { kind: "none" },
       changed_source: "start_over",
       history: { days: 3650, entries: 0 },
+      snapshots: true,
     },
   } satisfies Result<"settings.set">,
 };
@@ -377,6 +392,11 @@ export const events = [
     data: { id: 17, kind: "file_exists", answers: ["rename", "overwrite", "skip"] },
   },
   { v: 1, event: "engine.mode_changed", data: { mode: "economy" } },
+  {
+    v: 1,
+    event: "engine.database_moved_aside",
+    data: { path: "D/records.sqlite3.damaged-1796672400" },
+  },
   { v: 1, event: "settings.changed", data: results.settings },
   { v: 1, event: "settings.changed", data: results.settingsWithoutDownloads },
 ] satisfies EventEnvelope[];
@@ -408,6 +428,7 @@ export type OnTheWire = [
   Taken<Takes<Answer, { kind: "credentials"; user: string; password: string }>>,
   Taken<Takes<SetMode, { mode: "economy" }>>,
   Taken<Takes<Info, typeof results.info>>,
+  Taken<Takes<Info, typeof results.infoAfterADamagedDatabase>>,
   Taken<
     Takes<HistoryEntry, { at: number; kind: "answered"; attention: "file_exists"; answer: "skip" }>
   >,
@@ -416,6 +437,7 @@ export type OnTheWire = [
   Taken<Takes<SettingsToSet, { engine: { proxy: { kind: "named"; address: string } } }>>,
   Taken<Takes<SettingsToSet, { engine: { history: { days: number; entries: number } } }>>,
   Taken<Takes<SettingsToSet, { engine: { clear: ["proxy_credentials"] } }>>,
+  Taken<Takes<SettingsToSet, { engine: { snapshots: boolean } }>>,
 ];
 
 /** What the engine refuses or never sends, and the declarations do not let pass. */
@@ -444,6 +466,9 @@ export type NotOnTheWire = [
   Refused<Takes<Info, typeof results.infoWithoutDownloads & { mode: null }>>,
   // A capability is one the protocol names.
   Refused<Takes<Info, Omit<typeof results.info, "capabilities"> & { capabilities: ["queues"] }>>,
+  // An engine whose database was in order says nothing of one that was moved aside. It does not
+  // say null.
+  Refused<Takes<Info, typeof results.info & { database_moved_aside: null }>>,
   // The history holds words of the vocabulary and numbers: an answer is one the protocol names,
   // the kinds are those it lists, and what a download held is a number and no text.
   Refused<
@@ -489,6 +514,17 @@ export type NotOnTheWire = [
   Refused<Takes<SettingsToSet, { engine: { mode: "turbo" } }>>,
   // How much of the history is kept is an age and a count, both.
   Refused<Takes<SettingsToSet, { engine: { history: { days: number } } }>>,
+  // Whether snapshots are made is a yes or a no: said by the settings of every engine that runs
+  // downloads, and set by no other word.
+  Refused<
+    Takes<
+      SettingsSaid,
+      typeof results.settingsWithoutDownloads & {
+        engine: Omit<typeof results.settings.engine, "snapshots">;
+      }
+    >
+  >,
+  Refused<Takes<SettingsToSet, { engine: { snapshots: "daily" } }>>,
   // A user and a password are both, here as for a server.
   Refused<
     Takes<

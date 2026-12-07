@@ -34,6 +34,9 @@
 //!   engine sees and puts on record. A digest that is given to a download whose file did not
 //!   have the one it should have has the file compared again, and the digest of a completed
 //!   file is computed on request, beside this task ([`commands`]).
+//! - **A snapshot of the database** is made at a start, beside this task, where the settings
+//!   say so and none was made within the last day ([`Service::snapshot_at_a_start`];
+//!   docs/phase-5a-plan.md, section 4.3). Nothing else makes or removes one.
 
 mod adding;
 mod checksums;
@@ -57,7 +60,7 @@ use ipc_protocol::{
     ShutdownResult,
 };
 use serde_json::Value;
-use storage::{Database, DownloadChange, DownloadPatch, Durability};
+use storage::{Database, DownloadChange, DownloadPatch, Durability, Snapshot};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
@@ -272,6 +275,7 @@ pub(crate) async fn run(
         broken: None,
     };
     service.start_up().await;
+    service.snapshot_at_a_start();
     let mut numbers = numbers_timer(service.mode);
     let mut made_numbers = false;
 
@@ -404,6 +408,38 @@ impl Service {
             );
         }
         self.give_places().await;
+    }
+
+    /// Has a snapshot of the database made, where the settings say that a start makes one:
+    /// at most one a day, and the three newest are kept (docs/database.md, section 8). It
+    /// holds the records as this run begins with them: those of the run before are sorted,
+    /// and the history is cut.
+    ///
+    /// It is made beside this task, which goes on with what is asked of it. What is to be
+    /// written meanwhile waits for it; what is read does not. One that cannot be made is in
+    /// the log, and the engine runs without it: a database that cannot be read to its end is
+    /// not copied, and the snapshots that are there stay.
+    fn snapshot_at_a_start(&mut self) {
+        if !self.settings.makes_snapshots() {
+            return;
+        }
+        let database = Arc::clone(&self.database);
+        self.beside(async move {
+            match database.snapshot_if_due(SystemTime::now()).await {
+                Ok(Snapshot::Made { path, bytes, removed }) => {
+                    tracing::info!(
+                        snapshot = %path.display(),
+                        bytes,
+                        removed,
+                        "a snapshot of the database was made"
+                    );
+                }
+                Ok(Snapshot::NotDue { .. }) => {
+                    tracing::debug!("no snapshot of the database is due: one was made within the last day");
+                }
+                Err(error) => tracing::warn!(%error, "no snapshot of the database was made"),
+            }
+        });
     }
 
     /// Gives the places that are free to those whose turn it is.

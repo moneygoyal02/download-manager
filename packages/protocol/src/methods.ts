@@ -5,6 +5,7 @@ import type { AddParams } from "./generated/AddParams";
 import type { AttentionRequired } from "./generated/AttentionRequired";
 import type { ComputeDigestParams } from "./generated/ComputeDigestParams";
 import type { ComputedDigest } from "./generated/ComputedDigest";
+import type { DatabaseMovedAside } from "./generated/DatabaseMovedAside";
 import type { DownloadDetail } from "./generated/DownloadDetail";
 import type { DownloadSummary } from "./generated/DownloadSummary";
 import type { EngineInfo } from "./generated/EngineInfo";
@@ -105,6 +106,7 @@ export interface EventMap {
   "download.progress": ProgressData;
   "attention.required": AttentionRequired;
   "engine.mode_changed": ModeChanged;
+  "engine.database_moved_aside": DatabaseMovedAside;
 }
 
 /** The topic a client subscribes to in order to receive each event. */
@@ -116,4 +118,5 @@ export const EVENT_TOPICS: { readonly [E in keyof EventMap]: Topic } = {
   "download.progress": "progress",
   "attention.required": "downloads",
   "engine.mode_changed": "settings",
+  "engine.database_moved_aside": "downloads",
 };

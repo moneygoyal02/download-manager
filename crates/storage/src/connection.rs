@@ -7,7 +7,7 @@ use rusqlite::{Connection, OpenFlags};
 
 use crate::{StorageError, migrations};
 
-const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Negative values are kibibytes: a 2 MiB page cache per connection.
 const PAGE_CACHE_KIBIBYTES: i64 = -2048;
 const JOURNAL_SIZE_LIMIT_BYTES: i64 = 16 * 1024 * 1024;

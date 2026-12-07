@@ -30,6 +30,7 @@ mod lists;
 mod migrations;
 mod secrets;
 mod settings;
+mod snapshots;
 mod worker;
 
 use std::path::{Path, PathBuf};
@@ -52,6 +53,7 @@ pub use lists::{LIST_TEXT_LIMIT, LIST_WINDOW_LIMIT, ListOrder, ListQuery, ListSo
 pub use migrations::LATEST_SCHEMA_VERSION;
 use secrets::Seal;
 pub use secrets::{Credentials, EngineSecret, ForgottenSecrets, OpenedSecrets, SECRET_FIELD_LIMIT};
+pub use snapshots::{SNAPSHOT_INTERVAL, SNAPSHOTS_KEPT, Snapshot};
 use worker::Worker;
 
 /// Something that was written of a download, as whoever listens is told of it
@@ -174,6 +176,35 @@ impl Database {
     /// be replaced.
     pub const fn opened(&self) -> &Opened {
         &self.opened
+    }
+
+    /// The folder in which the snapshots of this database are kept: `snapshots`, beside the
+    /// database. It is there once a snapshot has been made.
+    pub fn snapshots_folder(&self) -> PathBuf {
+        snapshots::folder_beside(&self.path)
+    }
+
+    /// Makes a snapshot of the database as it is at this moment, unless one was made within
+    /// the last day, and removes all snapshots but the three newest
+    /// (docs/database.md, section 8). `now` is the moment the snapshot is named after, and the
+    /// one the age of the others is counted from.
+    ///
+    /// SQLite writes the copy on the connection that writes, so whatever else is to be written
+    /// waits until it is made; what is read goes on. A snapshot holds what the database
+    /// holds, the secrets in their sealed form, and is written into
+    /// [`Database::snapshots_folder`] and nowhere else.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::Snapshot`] if the folder cannot be read or made, or the copy cannot be
+    /// handed to the disk or given its name; [`StorageError::Sqlite`] if SQLite could not write
+    /// the copy, as on a disk that is full. The database is as it was, no snapshot that was
+    /// there is removed, and nothing is left under the name of one.
+    pub async fn snapshot_if_due(&self, now: SystemTime) -> Result<Snapshot, StorageError> {
+        let folder = self.snapshots_folder();
+        self.writer
+            .call(move |connection| snapshots::make_if_due(connection, &folder, now))
+            .await
     }
 
     /// The schema version recorded in the file.
@@ -546,5 +577,7 @@ mod secret_tests;
 mod service_tests;
 #[cfg(test)]
 mod settings_tests;
+#[cfg(test)]
+mod snapshot_tests;
 #[cfg(test)]
 mod tests;

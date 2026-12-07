@@ -14,6 +14,7 @@ pub mod event {
     pub const DOWNLOAD_PROGRESS: &str = "download.progress";
     pub const ATTENTION_REQUIRED: &str = "attention.required";
     pub const ENGINE_MODE_CHANGED: &str = "engine.mode_changed";
+    pub const ENGINE_DATABASE_MOVED_ASIDE: &str = "engine.database_moved_aside";
 }
 
 /// A group of events a client can subscribe to.
@@ -113,6 +114,20 @@ pub struct AttentionRequired {
     pub answers: Vec<AnswerKind>,
 }
 
+/// What `engine.database_moved_aside` carries: at its start the engine found its database
+/// damaged, moved it aside and began with a new, empty one (docs/database.md, section 8). The
+/// records of the downloads that were in it are not in use any more.
+///
+/// It is sent to a session when it begins to follow `downloads`, in a run of the engine that
+/// began that way: at the start itself nobody is there to be told. `engine.info` says the same
+/// for as long as that engine runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DatabaseMovedAside {
+    /// Where the damaged database is now: a path on this computer, in the folder it was in.
+    pub path: String,
+}
+
 /// Events the engine can emit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -126,6 +141,8 @@ pub enum Event {
     DownloadProgress(ProgressData),
     AttentionRequired(AttentionRequired),
     ModeChanged(ModeChanged),
+    /// The database of the run before was damaged and has been moved aside.
+    DatabaseMovedAside(DatabaseMovedAside),
 }
 
 impl Event {
@@ -138,6 +155,7 @@ impl Event {
             Self::DownloadProgress(_) => event::DOWNLOAD_PROGRESS,
             Self::AttentionRequired(_) => event::ATTENTION_REQUIRED,
             Self::ModeChanged(_) => event::ENGINE_MODE_CHANGED,
+            Self::DatabaseMovedAside(_) => event::ENGINE_DATABASE_MOVED_ASIDE,
         }
     }
 
@@ -147,7 +165,9 @@ impl Event {
             Self::DownloadAdded(_)
             | Self::DownloadUpdated(_)
             | Self::DownloadRemoved(_)
-            | Self::AttentionRequired(_) => Topic::Downloads,
+            | Self::AttentionRequired(_)
+            // What is gone with a database that was moved aside is the list of the downloads.
+            | Self::DatabaseMovedAside(_) => Topic::Downloads,
             Self::DownloadProgress(_) => Topic::Progress,
         }
     }
@@ -161,6 +181,7 @@ impl Event {
             Self::DownloadProgress(progress) => serde_json::to_value(progress),
             Self::AttentionRequired(attention) => serde_json::to_value(attention),
             Self::ModeChanged(mode) => serde_json::to_value(mode),
+            Self::DatabaseMovedAside(moved) => serde_json::to_value(moved),
         };
         EventEnvelope {
             v: PROTOCOL_VERSION,
@@ -216,5 +237,10 @@ pub const EVENTS: &[EventSpec] = &[
         name: event::ENGINE_MODE_CHANGED,
         payload: "ModeChanged",
         topic: Topic::Settings,
+    },
+    EventSpec {
+        name: event::ENGINE_DATABASE_MOVED_ASIDE,
+        payload: "DatabaseMovedAside",
+        topic: Topic::Downloads,
     },
 ];

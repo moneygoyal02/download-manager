@@ -8,12 +8,12 @@
 use ipc_protocol::{
     AddBatchParams, AddBatchResult, AddOptions, AddParams, Answer, AnswerKind, AttentionKind,
     AttentionRequired, BatchItem, Command, ComputeDigestParams, ComputedDigest, ConflictPolicy, Credentials,
-    DigestOrigin, DownloadDetail, DownloadState, DownloadSummary, ErrorBody, ErrorCode, Event, EventEnvelope,
-    FilePart, GetParams, HistoryEntry, HistoryKind, IdentityStrength, IdsParams, IdsResult, IntegrityLevel,
-    ListOrder, ListParams, ListResult, ListSort, MAX_SAFE_INTEGER, ModeChanged, Priority, ProbeParams,
-    ProbeResult, ProgressData, ProgressRow, RangeSupport, ReferenceDigest, RefreshUrlParams, RefusedId,
-    RemoveParams, ResolveParams, ResourceMode, SetModeParams, ShutdownMode, ShutdownParams, ShutdownResult,
-    Topic, UpdateClear, UpdateParams, limits, method,
+    DatabaseMovedAside, DigestOrigin, DownloadDetail, DownloadState, DownloadSummary, ErrorBody, ErrorCode,
+    Event, EventEnvelope, FilePart, GetParams, HistoryEntry, HistoryKind, IdentityStrength, IdsParams,
+    IdsResult, IntegrityLevel, ListOrder, ListParams, ListResult, ListSort, MAX_SAFE_INTEGER, ModeChanged,
+    Priority, ProbeParams, ProbeResult, ProgressData, ProgressRow, RangeSupport, ReferenceDigest,
+    RefreshUrlParams, RefusedId, RemoveParams, ResolveParams, ResourceMode, SetModeParams, ShutdownMode,
+    ShutdownParams, ShutdownResult, Topic, UpdateClear, UpdateParams, limits, method,
 };
 use serde_json::{Value, json};
 
@@ -1259,6 +1259,28 @@ fn a_change_of_mode_is_an_event_of_the_settings() {
     assert_eq!(
         to_json(&event.to_envelope()),
         r#"{"v":1,"event":"engine.mode_changed","data":{"mode":"economy"}}"#
+    );
+}
+
+#[test]
+fn a_database_that_was_moved_aside_is_told_to_whoever_follows_the_downloads() {
+    let moved = DatabaseMovedAside {
+        path: "/home/me/.local/share/app/records.sqlite3.damaged-1796672400".into(),
+    };
+    let event = Event::DatabaseMovedAside(moved.clone());
+    assert_eq!(event.name(), "engine.database_moved_aside");
+    // What went with that database is the list of the downloads.
+    assert_eq!(event.topic(), Topic::Downloads);
+    assert_eq!(
+        to_json(&event.to_envelope()),
+        concat!(
+            r#"{"v":1,"event":"engine.database_moved_aside","#,
+            r#""data":{"path":"/home/me/.local/share/app/records.sqlite3.damaged-1796672400"}}"#
+        )
+    );
+    assert_eq!(
+        serde_json::from_str::<DatabaseMovedAside>(&to_json(&moved)).unwrap(),
+        moved
     );
 }
 

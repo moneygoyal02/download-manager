@@ -18,9 +18,9 @@ use std::sync::Arc;
 #[cfg(not(feature = "engine"))]
 use ipc_protocol::SettingsPatch;
 use ipc_protocol::{
-    Capability, Command, EngineInfo, ErrorBody, ErrorCode, Event, EventEnvelope, HelloParams, HelloResult,
-    MAX_SAFE_INTEGER, PathsInfo, RequestEnvelope, ResponseEnvelope, Role, SUPPORTED_PROTOCOLS, Topic,
-    TopicsResult, method, negotiate, role_allows,
+    Capability, Command, DatabaseMovedAside, EngineInfo, ErrorBody, ErrorCode, Event, EventEnvelope,
+    HelloParams, HelloResult, MAX_SAFE_INTEGER, PathsInfo, RequestEnvelope, ResponseEnvelope, Role,
+    SUPPORTED_PROTOCOLS, Topic, TopicsResult, method, negotiate, role_allows,
 };
 use platform_services::AppPaths;
 use serde_json::Value;
@@ -135,6 +135,11 @@ struct Session {
 struct Router {
     /// The database. `None` once the download service has ended and closes it.
     database: Option<Arc<Database>>,
+    /// Where the database of the run before is now, if this start found it damaged, moved it
+    /// aside and began with a new one (docs/database.md, section 8). `engine.info` says it for
+    /// as long as this engine runs, and a session is told when it begins to follow the
+    /// downloads: at the start itself nobody is there to be told.
+    database_moved_aside: Option<String>,
     engine_version: String,
     paths: AppPaths,
     sessions: HashMap<SessionId, Session>,
@@ -210,8 +215,15 @@ pub(crate) async fn run(mut inbox: mpsc::UnboundedReceiver<RouterMessage>, conte
 
 impl Router {
     fn new(context: RouterContext) -> Self {
+        let database_moved_aside = context
+            .database
+            .opened()
+            .moved_aside
+            .as_ref()
+            .map(|aside| aside.to_string_lossy().into_owned());
         Self {
             database: Some(context.database),
+            database_moved_aside,
             engine_version: context.engine_version,
             paths: context.paths,
             sessions: HashMap::new(),
@@ -427,6 +439,7 @@ impl Router {
             },
             mode: self.mode().await,
             credentials_kept: self.credentials_kept(),
+            database_moved_aside: self.database_moved_aside.clone(),
         })
     }
 
@@ -514,11 +527,30 @@ impl Router {
                 ),
             ));
         }
+        let mut begins_to_follow_the_downloads = false;
         for topic in topics {
             if subscribe {
-                session.topics.insert(*topic);
+                let is_new = session.topics.insert(*topic);
+                begins_to_follow_the_downloads |= is_new && *topic == Topic::Downloads;
             } else {
                 session.topics.remove(topic);
+            }
+        }
+        // In a run that began with a new database in the place of a damaged one, a session
+        // that begins to follow the downloads is told so: the list it reads next is empty, and
+        // this is why. It is told once for each time it begins, and nobody else is.
+        if begins_to_follow_the_downloads && let Some(path) = &self.database_moved_aside {
+            let moved = Event::DatabaseMovedAside(DatabaseMovedAside { path: path.clone() });
+            if session.events.try_send(moved.to_envelope()).is_err() {
+                tracing::debug!(
+                    session = session_id,
+                    event = moved.name(),
+                    "event dropped: client is not reading"
+                );
+            }
+            #[cfg(test)]
+            {
+                self.encoded += 1;
             }
         }
         let subscribed = TopicsResult {
@@ -614,8 +646,16 @@ mod tests {
     }
 
     fn bench() -> Bench {
+        bench_over(|_| {})
+    }
+
+    /// A bench whose database is opened when `before` has done what it wants to the place the
+    /// database will be at.
+    fn bench_over(before: impl FnOnce(&std::path::Path)) -> Bench {
         let folder = scratch_dir();
-        let database = Arc::new(Database::open(&folder.path().join("router.sqlite3")).unwrap());
+        let file = folder.path().join("router.sqlite3");
+        before(&file);
+        let database = Arc::new(Database::open(&file).unwrap());
         #[cfg(feature = "engine")]
         let (requests, asked) = mpsc::unbounded_channel();
         #[cfg(feature = "engine")]
@@ -1039,6 +1079,81 @@ mod tests {
             } = bench;
             drop(say_mode);
             assert_eq!(info(&mut router).await.mode, None);
+        }
+
+        #[tokio::test]
+        async fn a_database_that_was_moved_aside_is_said_to_whoever_asks_and_to_whoever_begins_to_follow() {
+            // What a run that ended without warning left behind, and SQLite does not read as
+            // a database: it is moved aside when the database is opened.
+            let mut bench = bench_over(|file| {
+                std::fs::write(file, vec![0x5A_u8; 3 * 4096]).unwrap();
+                std::fs::write(format!("{}-wal", file.display()), b"what a run left behind").unwrap();
+            });
+            let mut first = session(&mut bench.router, 1);
+            let mut second = session(&mut bench.router, 2);
+
+            // Whoever asks about the engine is told where the database is now.
+            let aside = info(&mut bench.router)
+                .await
+                .database_moved_aside
+                .expect("the engine says that its database was moved aside");
+            let file_name = std::path::Path::new(&aside)
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            assert!(file_name.starts_with("router.sqlite3.damaged-"), "{aside}");
+            assert_eq!(std::fs::read(&aside).unwrap(), vec![0x5A_u8; 3 * 4096]);
+            // And says so again, for as long as it runs.
+            assert_eq!(
+                info(&mut bench.router).await.database_moved_aside,
+                Some(aside.clone())
+            );
+
+            // Following another topic, a session is told nothing.
+            bench.router.change_topics(1, &[Topic::Settings], true).unwrap();
+            assert!(first.try_recv().is_err());
+            assert_eq!(bench.router.encoded, 0);
+            // A session that begins to follow the downloads is told, and no other session is.
+            bench
+                .router
+                .change_topics(1, &[Topic::Downloads, Topic::Progress], true)
+                .unwrap();
+            let heard = first.try_recv().unwrap();
+            assert_eq!(heard.event, "engine.database_moved_aside");
+            assert_eq!(heard.data, json!({ "path": aside }));
+            assert!(first.try_recv().is_err(), "it is told once");
+            assert!(second.try_recv().is_err());
+            assert_eq!(bench.router.encoded, 1);
+            // One that follows them already has been told: asking again says nothing again.
+            bench
+                .router
+                .change_topics(1, &[Topic::Downloads, Topic::Settings], true)
+                .unwrap();
+            assert!(first.try_recv().is_err());
+            assert_eq!(bench.router.encoded, 1);
+            // The second is told when it begins to.
+            bench.router.change_topics(2, &[Topic::Downloads], true).unwrap();
+            assert_eq!(second.try_recv().unwrap().data, json!({ "path": aside }));
+            assert!(first.try_recv().is_err() && second.try_recv().is_err());
+            // One that stops following them and begins again is told again: it may have
+            // forgotten what it knew of the list.
+            bench.router.change_topics(1, &[Topic::Downloads], false).unwrap();
+            assert!(first.try_recv().is_err());
+            bench.router.change_topics(1, &[Topic::Downloads], true).unwrap();
+            assert_eq!(first.try_recv().unwrap().event, "engine.database_moved_aside");
+            assert_eq!(bench.router.encoded, 3);
+
+            // An engine whose database was in order says nothing of the kind, to anybody.
+            let mut bench = super::bench();
+            let mut events = session(&mut bench.router, 1);
+            assert_eq!(info(&mut bench.router).await.database_moved_aside, None);
+            bench
+                .router
+                .change_topics(1, &[Topic::Downloads, Topic::Settings, Topic::Progress], true)
+                .unwrap();
+            assert!(events.try_recv().is_err());
+            assert_eq!(bench.router.encoded, 0);
         }
 
         #[tokio::test]

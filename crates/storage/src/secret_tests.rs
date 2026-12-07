@@ -630,3 +630,93 @@ async fn a_user_or_a_password_beyond_the_limit_is_refused_and_nothing_is_written
         [("1".to_owned(), 12, 5 + 2 * SECRET_FIELD_LIMIT + 16)]
     );
 }
+
+#[tokio::test]
+async fn a_snapshot_holds_a_secret_as_the_database_holds_it_sealed_and_nothing_of_the_key() {
+    let (folder, path) = scratch_database();
+    let (key, another) = (key(1), key(2));
+    let database = open_with(&path, &key);
+    database
+        .add_downloads_with_credentials(
+            vec![plain("https://files.example/private.iso")],
+            vec![Some(canary())],
+        )
+        .await
+        .unwrap();
+    database
+        .store_engine_secret(
+            EngineSecret::Proxy,
+            Credentials::new("canary-proxy-user-77d2", "canary-proxy-word-0b6a"),
+        )
+        .await
+        .unwrap();
+
+    let snapshot = match database
+        .snapshot_if_due(std::time::SystemTime::now())
+        .await
+        .unwrap()
+    {
+        crate::Snapshot::Made { path, .. } => path,
+        other => panic!("{other:?}"),
+    };
+    let snapshots = database.snapshots_folder();
+    assert_eq!(snapshot.parent(), Some(snapshots.as_path()));
+
+    // No file of the folder of the snapshots holds a user, a password or the key.
+    for needle in [
+        USER.as_bytes(),
+        PASSWORD.as_bytes(),
+        b"canary-proxy-user-77d2",
+        b"canary-proxy-word-0b6a",
+        key.expose().as_slice(),
+    ] {
+        assert!(!folder_holds(&snapshots, needle));
+    }
+    // What the test looks for is there to be found: the address of the download is.
+    assert!(folder_holds(&snapshots, b"private.iso"));
+
+    // The rows of the secrets are in it as they are in the database: the same sealed bytes.
+    let sealed_bytes = |file: &Path, table: &str| -> Vec<(Vec<u8>, Vec<u8>)> {
+        let connection = raw(file);
+        let mut statement = connection
+            .prepare(&format!("SELECT nonce, ciphertext FROM {table} ORDER BY 1"))
+            .unwrap();
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    for table in ["download_secrets", "engine_secrets"] {
+        let in_the_snapshot = sealed_bytes(&snapshot, table);
+        assert_eq!(in_the_snapshot.len(), 1, "{table}");
+        assert_eq!(in_the_snapshot, sealed_bytes(&path, table), "{table}");
+    }
+    database.close();
+
+    // A database made of the snapshot opens the secrets under the key they were sealed with,
+    // and under no other.
+    for (place, with, opens) in [("same-key", &key, true), ("another-key", &another, false)] {
+        let restored = folder.path().join(place).join("test.sqlite3");
+        std::fs::create_dir(restored.parent().unwrap()).unwrap();
+        std::fs::copy(&snapshot, &restored).unwrap();
+        let from_the_snapshot = open_with(&restored, with);
+        let secrets = from_the_snapshot.open_download_secrets().await.unwrap();
+        if opens {
+            assert_eq!(secrets.opened, [(1, canary())]);
+            assert_eq!(
+                from_the_snapshot
+                    .engine_secret(EngineSecret::Proxy)
+                    .await
+                    .unwrap(),
+                Some(Credentials::new(
+                    "canary-proxy-user-77d2",
+                    "canary-proxy-word-0b6a"
+                ))
+            );
+        } else {
+            assert!(secrets.opened.is_empty(), "{place}");
+            assert_eq!(secrets.removed, [1], "{place}");
+        }
+    }
+}

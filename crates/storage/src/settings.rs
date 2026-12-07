@@ -31,6 +31,7 @@ const KEY_CHANGED_SOURCE: &str = "engine.changed_source";
 const KEY_MAX_ACTIVE_DOWNLOADS: &str = "engine.max_active_downloads";
 const KEY_MAX_CONNECTIONS_PER_DOWNLOAD: &str = "engine.max_connections_per_download";
 const KEY_HISTORY: &str = "engine.history";
+const KEY_SNAPSHOTS: &str = "engine.snapshots";
 
 /// The longest value of a setting as it is written, in bytes (docs/database.md, section 3.1).
 pub(crate) const VALUE_LIMIT: usize = 64 * 1024;
@@ -154,6 +155,7 @@ fn read_of_the_engine(key: &str, value: &str, engine: &mut EngineSettings) {
         KEY_HISTORY => read_within(key, value, &mut engine.history, |history| {
             history.validate().is_ok()
         }),
+        KEY_SNAPSHOTS => read_into(key, value, &mut engine.snapshots),
         _ => {}
     }
 }
@@ -260,6 +262,9 @@ fn of_the_engine<'a>(
     }
     if let Some(history) = &engine.history {
         changes.push((KEY_HISTORY, Some(serde_json::to_string(history)?)));
+    }
+    if let Some(snapshots) = engine.snapshots {
+        changes.push((KEY_SNAPSHOTS, Some(serde_json::to_string(&snapshots)?)));
     }
     for what in engine.clear.as_deref().unwrap_or_default() {
         match what {

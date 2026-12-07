@@ -26,6 +26,10 @@
 //!   with `downloads.resolve`, when the setting of the system was changed.
 //! - **How much of the history is kept** is put in force by a start, which cuts the history
 //!   to it (docs/database.md, section 8). A change holds from the next start on.
+//! - **Whether snapshots of the database are made** is read by a start, which makes one where
+//!   one is due (docs/database.md, section 8). A change holds from the next start on: nothing
+//!   is made and nothing is removed while the engine runs, and a setting that says "none"
+//!   leaves the snapshots that are there where they are.
 
 use std::time::Duration;
 
@@ -72,13 +76,19 @@ impl InForce {
     pub(super) fn asks_before_starting_over(&self) -> bool {
         self.now.changed_source == ChangedSource::Ask
     }
+
+    /// Whether a start makes a snapshot of the database where one is due.
+    pub(super) fn makes_snapshots(&self) -> bool {
+        self.now.snapshots
+    }
 }
 
 /// What the engine of this host does when the settings say nothing: the Balanced mode, no
 /// folder of its own for downloads, the way to its sources that the host gave it (the
 /// system's setting where that is read, and no proxy where it is not), a file that has
-/// changed begun again without a question, no ceilings beside those of the mode, and thirty
-/// days and ten thousand entries of history.
+/// changed begun again without a question, no ceilings beside those of the mode, thirty
+/// days and ten thousand entries of history, and a snapshot of the database at a start, at
+/// most one a day.
 pub(super) fn told_nothing(config: &EngineConfig) -> EngineSettings {
     EngineSettings {
         mode: ResourceMode::default(),
@@ -92,6 +102,7 @@ pub(super) fn told_nothing(config: &EngineConfig) -> EngineSettings {
                 .clamp(1, limits::CONNECTIONS_PER_DOWNLOAD)
         }),
         history: HistoryRetention::default(),
+        snapshots: true,
     }
 }
 
@@ -564,6 +575,7 @@ mod tests {
                     days: 30,
                     entries: 10_000
                 },
+                snapshots: true,
             }
         );
         // What the service keeps of the history by it is what the records kept before there
@@ -574,6 +586,7 @@ mod tests {
         };
         assert_eq!(in_force.history_kept(), EventRetention::default());
         assert!(!in_force.asks_before_starting_over());
+        assert!(in_force.makes_snapshots());
 
         // The way a host gave its engine is the way the settings name, without the user and
         // the password that came with it.

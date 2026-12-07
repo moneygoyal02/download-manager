@@ -411,9 +411,10 @@ fn engine_info_has_the_documented_shape() {
         },
         mode: None,
         credentials_kept: None,
+        database_moved_aside: None,
     };
     // An engine that runs no downloads has no mode to tell and keeps no credentials, and leaves
-    // both fields out.
+    // both fields out. One whose database was in order at its start says nothing of it.
     let without_downloads = concat!(
         r#"{"engine_version":"0.1.0","protocol":1,"capabilities":["settings"],"schema_version":1,"#,
         r#""paths":{"data_dir":"D","logs_dir":"L","cache_dir":"C","database_file":"F"}}"#
@@ -451,6 +452,24 @@ fn engine_info_has_the_documented_shape() {
         ..with_downloads
     };
     assert!(to_json(&in_memory_only).ends_with(r#","mode":"economy","credentials_kept":false}"#));
+
+    // An engine that found its database damaged at its start says where it moved it, for as
+    // long as it runs; with the engine inside or without.
+    let after_damage = EngineInfo {
+        database_moved_aside: Some(r"D\records.sqlite3.damaged-1796672400".into()),
+        ..in_memory_only
+    };
+    let written = to_json(&after_damage);
+    assert!(
+        written.ends_with(
+            r#","credentials_kept":false,"database_moved_aside":"D\\records.sqlite3.damaged-1796672400"}"#
+        ),
+        "{written}"
+    );
+    assert_eq!(
+        serde_json::from_str::<EngineInfo>(&written).unwrap(),
+        after_damage
+    );
 }
 
 #[test]
@@ -589,7 +608,12 @@ fn the_tables_name_every_method_and_every_event_once() {
             ("download.removed", "DownloadSummary", Topic::Downloads),
             ("download.progress", "ProgressData", Topic::Progress),
             ("attention.required", "AttentionRequired", Topic::Downloads),
-            ("engine.mode_changed", "ModeChanged", Topic::Settings)
+            ("engine.mode_changed", "ModeChanged", Topic::Settings),
+            (
+                "engine.database_moved_aside",
+                "DatabaseMovedAside",
+                Topic::Downloads
+            )
         ]
     );
 }

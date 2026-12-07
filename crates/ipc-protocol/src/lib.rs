@@ -34,8 +34,8 @@ pub use downloads::{
 pub use envelope::{EventEnvelope, RequestEnvelope, ResponseEnvelope};
 pub use error::{ErrorBody, ErrorCode};
 pub use events::{
-    AttentionRequired, EVENTS, Event, EventSpec, ProgressData, ProgressRow, Topic, TopicsParams,
-    TopicsResult, event,
+    AttentionRequired, DatabaseMovedAside, EVENTS, Event, EventSpec, ProgressData, ProgressRow, Topic,
+    TopicsParams, TopicsResult, event,
 };
 pub use handshake::{Capability, ClientInfo, HelloParams, HelloResult, Role, negotiate};
 pub use info::{EngineInfo, PathsInfo};

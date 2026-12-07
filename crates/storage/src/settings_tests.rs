@@ -38,6 +38,7 @@ fn told_nothing() -> Settings {
             max_active_downloads: None,
             max_connections_per_download: None,
             history: HistoryRetention::default(),
+            snapshots: true,
         }),
     }
 }
@@ -122,6 +123,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
                 days: 7,
                 entries: 500,
             }),
+            snapshots: Some(false),
             clear: None,
         }),
     };
@@ -149,6 +151,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
                 days: 7,
                 entries: 500,
             },
+            snapshots: false,
         }),
     };
     assert_eq!(written, expected);
@@ -167,6 +170,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
                 "engine.proxy",
                 r#"{"kind":"named","address":"http://proxy.example:3128","exceptions":"localhost, .example.org"}"#
             ),
+            ("engine.snapshots", "false"),
             ("general.theme", r#""dark""#),
         ]
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
@@ -189,6 +193,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
             max_active_downloads: Some(5),
             max_connections_per_download: Some(1),
             history: HistoryRetention { days: 1, entries: 1 },
+            snapshots: true,
         }),
     };
     assert_eq!(
@@ -248,6 +253,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
             "engine.history",
             "engine.mode",
             "engine.proxy",
+            "engine.snapshots",
             "general.theme"
         ]
     );
@@ -380,6 +386,7 @@ async fn a_row_that_cannot_be_read_or_is_outside_its_range_is_what_holds_by_defa
         ("engine.max_active_downloads", "0"),
         ("engine.max_connections_per_download", "17"),
         ("engine.history", r#"{"days":0,"entries":5}"#),
+        ("engine.snapshots", r#""daily""#),
         // A key of a build to come.
         ("engine.something_new", r#"{"of":"tomorrow"}"#),
     ] {
@@ -403,6 +410,8 @@ async fn a_row_that_cannot_be_read_or_is_outside_its_range_is_what_holds_by_defa
         ("engine.max_connections_per_download", "0"),
         ("engine.history", r#"{"days":30,"entries":1000001}"#),
         ("engine.changed_source", "null"),
+        // Whether snapshots are made is yes or no: a number is neither.
+        ("engine.snapshots", "0"),
     ] {
         write_row(&path, key, value);
     }
@@ -415,6 +424,7 @@ async fn a_row_that_cannot_be_read_or_is_outside_its_range_is_what_holds_by_defa
         ("engine.max_active_downloads", "5"),
         ("engine.max_connections_per_download", "16"),
         ("engine.history", r#"{"days":3650,"entries":0}"#),
+        ("engine.snapshots", "false"),
     ] {
         write_row(&path, key, value);
     }
@@ -423,7 +433,8 @@ async fn a_row_that_cannot_be_read_or_is_outside_its_range_is_what_holds_by_defa
         (
             read.max_active_downloads,
             read.max_connections_per_download,
-            read.history
+            read.history,
+            read.snapshots
         ),
         (
             Some(5),
@@ -431,7 +442,8 @@ async fn a_row_that_cannot_be_read_or_is_outside_its_range_is_what_holds_by_defa
             HistoryRetention {
                 days: 3650,
                 entries: 0
-            }
+            },
+            false
         )
     );
 
