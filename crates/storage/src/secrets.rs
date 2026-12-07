@@ -276,6 +276,17 @@ pub(crate) fn open_for_engine(
     Ok(opened)
 }
 
+/// Whether the secret `which` of the engine is stored. That it is stored is all that is said
+/// of it.
+pub(crate) fn is_stored_for_engine(
+    connection: &Connection,
+    which: EngineSecret,
+) -> Result<bool, StorageError> {
+    Ok(connection
+        .prepare_cached("SELECT EXISTS (SELECT 1 FROM engine_secrets WHERE name = ?1)")?
+        .query_row(params![which.name()], |row| row.get(0))?)
+}
+
 /// Removes the secret `which` of the engine. Returns whether one was stored.
 pub(crate) fn remove_for_engine(connection: &Connection, which: EngineSecret) -> Result<bool, StorageError> {
     let removed = connection

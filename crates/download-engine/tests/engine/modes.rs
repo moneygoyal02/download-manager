@@ -187,6 +187,132 @@ async fn a_download_at_work_gives_up_the_connections_a_new_mode_does_not_allow()
     assert_eq!(engine.buffer_bytes().allocated, 0);
 }
 
+#[tokio::test]
+async fn a_ceiling_of_the_users_own_holds_below_the_one_of_the_mode_and_under_every_mode() {
+    let mut lab = Lab::new();
+    lab.config.take_mode(Mode::Balanced);
+    let engine = lab.engine();
+    let copy = engine.clone();
+    let per_download = || engine.connections().ceilings().per_download;
+    assert_eq!(engine.connections().ceilings(), Ceilings::BALANCED);
+
+    // Said to a copy: the copies of an engine are one engine. Only the ceiling on the
+    // connections of one download is another.
+    copy.limit_connections_per_download(Some(3));
+    assert_eq!(
+        engine.connections().ceilings(),
+        Ceilings {
+            per_download: 3,
+            ..Ceilings::BALANCED
+        }
+    );
+    // The numbers of the mode are what they were, and the ceiling of the user stands beside
+    // them.
+    let config = engine.config();
+    assert_eq!(config.ceilings, Ceilings::BALANCED);
+    assert_eq!(config.connections_per_download_limit, Some(3));
+    assert_eq!(config.ceilings_in_force().per_download, 3);
+
+    // It holds under every mode that is put in force later, where it is the lower of the two.
+    engine.set_mode(Mode::Performance);
+    assert_eq!(
+        engine.connections().ceilings(),
+        Ceilings {
+            engine: 32,
+            per_host: 16,
+            per_download: 3
+        }
+    );
+    engine.set_mode(Mode::Economy);
+    assert_eq!(per_download(), 2, "the mode allows fewer than the user");
+    engine.set_mode(Mode::Performance);
+    assert_eq!(per_download(), 3);
+
+    // It raises no ceiling of a mode, and never leaves a download without a connection.
+    engine.limit_connections_per_download(Some(40));
+    assert_eq!(per_download(), 16);
+    engine.limit_connections_per_download(Some(0));
+    assert_eq!(per_download(), 1);
+    // Taken away, the mode's ceiling is the only one.
+    engine.limit_connections_per_download(None);
+    assert_eq!(per_download(), 16);
+    assert_eq!(engine.config().connections_per_download_limit, None);
+
+    // An engine that is made with one has it from the start.
+    lab.config.connections_per_download_limit = Some(5);
+    let made_with_it = lab.engine();
+    assert_eq!(made_with_it.connections().ceilings().per_download, 5);
+    // No memory was taken and nothing was started by any of it.
+    assert_eq!(engine.buffer_bytes().allocated, 0);
+    assert!(engine.activity().is_at_rest(), "{:?}", engine.activity());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_download_at_work_gives_up_the_connections_a_ceiling_of_the_users_own_does_not_allow() {
+    let content = Content::new(821, 2 * 1024 * KIB);
+    // 256 KiB/s on each connection: a span takes a quarter of a second.
+    let server = limited_server(content, Limits::none().per_connection(256 * KIB));
+    let mut lab = Lab::new();
+    // Eight connections from the start, as many as Balanced gives one download.
+    lab.config.fixed_connections = Some(8);
+    lab.config.smallest_segment = SPAN;
+    lab.config.watch_interval = Duration::from_millis(20);
+    lab.config.pool_blocks = 16;
+    let engine = lab.engine();
+
+    let download = engine.start(lab.request(&server.url("/eight.bin")));
+    assert!(eventually(|| engine.connections().open() == 8).await);
+
+    engine.limit_connections_per_download(Some(3));
+    // No connection is closed for it. Each ends when it has finished the span it is fetching,
+    // and is not replaced.
+    assert!(eventually(|| engine.connections().open() <= 3).await);
+
+    // From here to its end the download has three, and never more.
+    let (finished, most) = watching(download, || engine.connections().open()).await;
+    assert!(most <= 3, "{most} connections under a ceiling of three");
+    let Outcome::Completed(completed) = &finished.outcome else {
+        panic!("the download did not complete: {:?}", finished.outcome);
+    };
+    assert_file_is(&completed.path, content);
+    // Nothing was fetched twice, and nothing was tried again: no connection was broken off.
+    let coverage = server.content_coverage(content.len());
+    assert!(coverage.is_exact(), "{coverage:?}");
+    assert_eq!(finished.report.retries, 0);
+    assert_eq!(finished.report.most_connections, 8);
+
+    // A download that starts now has three, whatever it aims at; and one that is given a
+    // number of its own below the ceiling has that.
+    let small = Content::new(822, 768 * KIB);
+    let later = limited_server(small, Limits::none().per_connection(256 * KIB));
+    let second = engine
+        .start(lab.request(&later.url("/three.bin")))
+        .finished()
+        .await;
+    let Outcome::Completed(completed) = &second.outcome else {
+        panic!("the second download did not complete: {:?}", second.outcome);
+    };
+    assert_file_is(&completed.path, small);
+    assert_eq!(second.report.most_connections, 3);
+    assert_eq!(later.peak_connections(), 3);
+
+    let own = limited_server(small, Limits::none().per_connection(256 * KIB));
+    let mut request = lab.request(&own.url("/two.bin"));
+    request.max_connections = Some(2);
+    let third = engine.start(request).finished().await;
+    let Outcome::Completed(completed) = &third.outcome else {
+        panic!("the third download did not complete: {:?}", third.outcome);
+    };
+    assert_file_is(&completed.path, small);
+    assert_eq!(third.report.most_connections, 2);
+    assert_eq!(own.peak_connections(), 2);
+
+    assert_private(&finished.report, &[&server]);
+    assert_private(&second.report, &[&later]);
+    assert_private(&third.report, &[&own]);
+    assert_eq!(engine.buffer_bytes().allocated, 0);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_controller_of_a_download_at_work_goes_by_the_new_numbers_and_the_new_epoch() {
     let content = Content::new(802, 1024 * KIB);

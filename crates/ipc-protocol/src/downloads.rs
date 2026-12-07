@@ -44,6 +44,9 @@ macro_rules! vocabulary {
     };
 }
 
+// The words of the settings are declared the same way (`settings.rs`).
+pub(crate) use vocabulary;
+
 vocabulary! {
     /// Where a download is in its life (`docs/download-engine.md`, section 3).
     pub enum DownloadState {

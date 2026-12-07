@@ -37,9 +37,11 @@ pub struct HostConfig {
     /// Folders that a cloud client synchronises. The data folder must not be inside any of them,
     /// and a download into one of them keeps its partial file out of it, in the data folder.
     pub cloud_sync_roots: Vec<PathBuf>,
-    /// The settings of the download engine. They are those of the Balanced mode, in which the
-    /// download service starts until the settings hold a mode (step 8 of Phase 5A). A mode that
-    /// is put in force later replaces what a mode sets, and leaves the rest as it is here.
+    /// The settings of the download engine as it is when its stored settings say nothing: those
+    /// of the Balanced mode. What the stored settings say otherwise takes their place at a
+    /// start: another mode, a ceiling of the user's own, another way to the sources
+    /// (docs/phase-5a-plan.md, section 4.8). A mode that is put in force replaces what a mode
+    /// sets, and leaves the rest as it is here.
     #[cfg(feature = "engine")]
     pub engine: download_engine::EngineConfig,
     /// Who keeps the key under which the user and the password of a download are stored, for
@@ -146,6 +148,8 @@ impl ServiceHost {
         let (service, ended) = {
             let (requests, asked) = mpsc::unbounded_channel();
             let (say_ended, ended) = tokio::sync::watch::channel(false);
+            // Said by the service when it has read its settings, before it serves anything.
+            let (say_mode, mode) = tokio::sync::watch::channel(None);
             // Before anything is served: the key, if one is kept, is the database's from here
             // on, and whoever asks about the engine is told whether credentials are kept.
             let secrets = crate::downloads::Secrets::begin(config.keeper, &database);
@@ -161,12 +165,14 @@ impl ServiceHost {
                 database: Arc::clone(&database),
                 secrets,
                 ended: say_ended,
+                mode: say_mode,
             };
             runtime.spawn(crate::downloads::run(setup, router.clone(), asked));
             let service = router::Service {
                 requests,
                 ended: ended.clone(),
                 credentials_kept,
+                mode,
             };
             (service, ended)
         };

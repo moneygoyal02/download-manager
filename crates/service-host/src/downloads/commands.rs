@@ -435,8 +435,10 @@ impl Service {
             Answer::TryAgain => {}
             Answer::Credentials(given) => {
                 if row.error_code == Some(ErrorCode::ProxyAuthRequired) {
-                    // What a proxy asks for is asked of every download that goes through it,
-                    // and is a setting of the engine (step 8 of Phase 5A).
+                    // What a proxy asks for is asked of every download that goes through it.
+                    // The answer is given with the proxy, through the settings of the engine,
+                    // and puts every download that waits for it back in the line
+                    // (`settings.rs`).
                     return Err(ErrorBody::conflict(format!(
                         "download {id} waits for the sign-in of a proxy, which is a setting of the engine \
                          and no answer to one download"

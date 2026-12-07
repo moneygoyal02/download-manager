@@ -387,6 +387,70 @@ async fn a_proxy_that_wants_a_sign_in_leaves_the_download_waiting_for_the_user()
 }
 
 #[tokio::test]
+async fn an_engine_that_is_given_another_setting_goes_the_new_way_from_the_next_download_on() {
+    let content = Content::new(745, 200_000);
+    let server = source(content, None, None);
+    let proxy = proxy_knowing_the_sources(ProxyOptions::http().wanting("downloader", "open sesame"));
+    let nobody = Proxy::parse(&proxy.url()).unwrap();
+    let address = |path: &str| server.url_for_host("files.test", path);
+
+    // The engine is told of the proxy, and not of the sign-in the proxy wants.
+    let (lab, watched) = lab_with(nobody.clone(), "");
+    let engine = lab.engine();
+    let first = engine.start(lab.request(&address("/first.bin"))).finished().await;
+    let Outcome::NeedsAttention { kind, failure } = &first.outcome else {
+        panic!("the first download does not wait: {:?}", first.outcome);
+    };
+    assert_eq!(
+        (*kind, failure.code),
+        (AttentionKind::Credentials, ErrorCode::ProxyAuthRequired)
+    );
+    assert_eq!(server.connections(), 0);
+
+    // The same engine is told the sign-in: the next download has it, on every copy of the
+    // engine, and no download that had ended is touched.
+    let copy = engine.clone();
+    copy.set_proxy(ProxySetting::Named {
+        proxy: nobody.with_credentials(Credentials::new("downloader", "open sesame")),
+        bypass: download_engine::BypassList::none(),
+    });
+    let second = engine
+        .start(lab.request(&address("/second.bin")))
+        .finished()
+        .await;
+    let Outcome::Completed(completed) = &second.outcome else {
+        panic!("the second download did not complete: {:?}", second.outcome);
+    };
+    assert_file_is(&completed.path, content);
+    assert_eq!(second.report.connections.connected, [proxy.address()]);
+    assert_eq!(
+        second.report.connections.names_left_to_a_proxy(),
+        [format!("files.test:{}", server.port()).as_str()]
+    );
+    let through_the_proxy = server.requests().len();
+    assert!(through_the_proxy > 0);
+    // Nobody here was asked for the name of the source, while a proxy was the way.
+    assert_eq!(watched.asked(), Vec::<String>::new());
+    // The sign-in is in nothing the engine says of its settings.
+    let said = format!("{:?} {:?}", engine.config(), second.report);
+    assert!(!said.contains("sesame") && !said.contains("downloader"), "{said}");
+
+    // Told to use no proxy, it goes to the source itself: the proxy hears nothing more.
+    let asked_of_the_proxy = proxy.passages().len();
+    engine.set_proxy(ProxySetting::Direct);
+    let third = engine.start(lab.request(&address("/third.bin"))).finished().await;
+    let Outcome::Completed(completed) = &third.outcome else {
+        panic!("the third download did not complete: {:?}", third.outcome);
+    };
+    assert_file_is(&completed.path, content);
+    assert_eq!(proxy.passages().len(), asked_of_the_proxy);
+    assert!(third.report.connections.names_left_to_a_proxy().is_empty());
+    assert!(server.requests().len() > through_the_proxy);
+    // The name of the source was looked up here, as it is without a proxy.
+    assert_eq!(watched.asked(), ["files.test"]);
+}
+
+#[tokio::test]
 async fn every_hop_of_a_redirect_goes_the_way_the_setting_says_for_its_own_address() {
     let authority = TestAuthority::new("Trusted Test Authority");
     let content = Content::new(750, 200_000);

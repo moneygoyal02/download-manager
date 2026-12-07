@@ -54,8 +54,8 @@ pub use ipc_protocol::{
 use network_manager::LimitHandle;
 pub use network_manager::{
     BypassError, BypassList, Ceilings, ConnectionCount, ConnectionManager, ConnectionRecord, Credentials,
-    EnvironmentSetting, Proxy, ProxyError, ProxyKind, ProxyRules, ProxySetting, RequestOrigin, Resolver,
-    SystemProxy, TrustSummary, WindowsSetting,
+    EnvironmentSetting, MAX_BYPASS_BYTES, MAX_PROXY_BYTES, Proxy, ProxyError, ProxyKind, ProxyRules,
+    ProxySetting, RequestOrigin, Resolver, SystemProxy, TrustSummary, WindowsSetting,
 };
 pub use placement::PARTIAL_EXTENSION;
 pub use platform_services::OriginMark;
@@ -101,7 +101,7 @@ impl Engine {
     /// An engine that keeps no records: its downloads leave nothing behind but their files, and
     /// one that stops cannot be taken up again.
     pub fn new(config: EngineConfig, environment: Environment) -> Self {
-        let connections = ConnectionManager::new(config.ceilings);
+        let connections = ConnectionManager::new(config.ceilings_in_force());
         let pool = BufferPool::new(config.block_size.max(1), config.pool_blocks.max(1));
         Self {
             live: Arc::new(Live::new(config)),
@@ -151,6 +151,28 @@ impl Engine {
         tracing::info!(%mode, "the engine has another resource mode");
     }
 
+    /// Puts a ceiling of the user's own on the connections of one download, or takes it away
+    /// (`None`), whether downloads are at work or not. It holds where it is lower than the one
+    /// of the mode, from this moment and under every mode that is put in force later.
+    ///
+    /// As with a mode, nothing is taken from a download that is at work: connections it has
+    /// beyond the ceiling are given up one by one, each when it has finished what it is doing.
+    /// A number of its own that a download was given holds below this one, as before.
+    pub fn limit_connections_per_download(&self, limit: Option<usize>) {
+        self.reconfigure(|config| config.connections_per_download_limit = limit);
+        tracing::info!(?limit, "the ceiling on the connections of a download is another");
+    }
+
+    /// Puts another setting for proxies in force (docs/download-engine.md, section 12). It is
+    /// read when a download starts and when one is taken up again: a download that is at work
+    /// goes on the way it went, and goes the new way the next time it is taken up.
+    pub fn set_proxy(&self, proxy: ProxySetting) {
+        // What is logged of a proxy is its address: `Debug` of the setting prints no user and
+        // no password.
+        tracing::info!(?proxy, "the engine has another setting for proxies");
+        self.reconfigure(|config| config.proxy = proxy);
+    }
+
     /// Changes settings of the engine as a test or a measurement wants them, and puts them in
     /// force as [`Engine::set_mode`] puts those of a mode in force: an interval of a few
     /// milliseconds in place of one of many seconds.
@@ -163,7 +185,7 @@ impl Engine {
     /// the copy that every download is given.
     fn reconfigure(&self, change: impl FnOnce(&mut EngineConfig)) {
         self.live.change(change, |config| {
-            self.connections.set_ceilings(config.ceilings);
+            self.connections.set_ceilings(config.ceilings_in_force());
             self.pool
                 .resize(config.block_size.max(1), config.pool_blocks.max(1));
             if let Some(checkpoints) = &self.checkpoints {

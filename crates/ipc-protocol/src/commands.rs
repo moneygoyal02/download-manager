@@ -457,7 +457,8 @@ pub struct ComputedDigest {
     pub digest: String,
 }
 
-/// The parameters of `engine.set_mode`.
+/// The parameters of `engine.set_mode`. The mode is a setting of the engine: this method
+/// changes it as `settings.set` does, and the engine starts in it the next time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 #[serde(deny_unknown_fields)]

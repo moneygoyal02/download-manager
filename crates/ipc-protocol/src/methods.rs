@@ -151,7 +151,7 @@ impl Command {
             method::ENGINE_SET_MODE => typed(params).map(Self::EngineSetMode),
             method::ENGINE_SHUTDOWN => typed(params).map(Self::EngineShutdown),
             method::SETTINGS_GET => no_parameters(params).map(|()| Self::SettingsGet),
-            method::SETTINGS_SET => typed(params).map(Self::SettingsSet),
+            method::SETTINGS_SET => checked(params, SettingsPatch::validate).map(Self::SettingsSet),
             method::DOWNLOADS_PROBE => typed(params).map(Self::DownloadsProbe),
             method::DOWNLOADS_ADD => checked(params, AddParams::validate).map(Self::DownloadsAdd),
             method::DOWNLOADS_ADD_BATCH => {

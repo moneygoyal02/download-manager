@@ -99,6 +99,8 @@ impl Bench {
             secrets: Secrets::begin(Arc::new(NoStore), &database),
             database: Arc::new(database),
             ended: say_ended,
+            // Nobody asks this service about its mode.
+            mode: watch::channel(None).0,
         };
         tokio::spawn(run(setup, router, inbox));
         Self {

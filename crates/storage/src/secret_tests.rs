@@ -48,7 +48,7 @@ fn canary() -> Credentials {
 }
 
 /// A key whose bytes are known to the test.
-fn key(first: u8) -> SecretKey {
+pub(super) fn key(first: u8) -> SecretKey {
     let bytes: Vec<u8> = (0..SecretKey::LENGTH)
         .map(|place| first.wrapping_add(place as u8))
         .collect();
@@ -56,7 +56,7 @@ fn key(first: u8) -> SecretKey {
 }
 
 /// A database that has been given `key`.
-fn open_with(path: &Path, key: &SecretKey) -> Database {
+pub(super) fn open_with(path: &Path, key: &SecretKey) -> Database {
     let database = Database::open(path).unwrap();
     database.use_key(key).unwrap();
     database
@@ -64,7 +64,7 @@ fn open_with(path: &Path, key: &SecretKey) -> Database {
 
 /// Whether any file of `folder` holds `needle`: the database, its write-ahead log, and
 /// whatever else was written beside them.
-fn folder_holds(folder: &Path, needle: &[u8]) -> bool {
+pub(super) fn folder_holds(folder: &Path, needle: &[u8]) -> bool {
     std::fs::read_dir(folder).unwrap().any(|entry| {
         let bytes = std::fs::read(entry.unwrap().path()).unwrap();
         bytes.windows(needle.len()).any(|window| window == needle)
@@ -73,7 +73,7 @@ fn folder_holds(folder: &Path, needle: &[u8]) -> bool {
 
 /// The rows of a table of secrets as they are stored: the key of the row, and how long its
 /// nonce and its sealed bytes are.
-fn sealed_rows(path: &Path, table: &str, key_column: &str) -> Vec<(String, usize, usize)> {
+pub(super) fn sealed_rows(path: &Path, table: &str, key_column: &str) -> Vec<(String, usize, usize)> {
     let connection = raw(path);
     let mut statement = connection
         .prepare(&format!(

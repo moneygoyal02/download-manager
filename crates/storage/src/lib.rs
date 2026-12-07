@@ -36,7 +36,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ipc_protocol::{Priority, Settings, SettingsPatch};
+use ipc_protocol::{AttentionKind, ErrorCode, Priority, Settings, SettingsPatch};
 use tokio::sync::mpsc;
 
 #[cfg(feature = "secrets")]
@@ -183,15 +183,53 @@ impl Database {
             .await
     }
 
+    /// The settings of the window, as they are stored. Those of the download engine are not
+    /// read: see [`Database::load_settings_over`].
     pub async fn load_settings(&self) -> Result<Settings, StorageError> {
-        self.reader.call(|connection| settings::load(connection)).await
+        self.load_settings_over(Settings::default()).await
     }
 
-    /// Applies `patch` in one transaction and returns the settings as they are afterwards.
+    /// The settings: each as it is stored, and one that was never set as `defaults` says. The
+    /// settings of the download engine are read if `defaults` has a part for them, which whoever
+    /// runs the engine gives: only it knows what the engine does when it is told nothing.
+    ///
+    /// No user and no password of a proxy is read. That they are stored is said.
+    pub async fn load_settings_over(&self, defaults: Settings) -> Result<Settings, StorageError> {
+        self.reader
+            .call(move |connection| settings::load(connection, defaults))
+            .await
+    }
+
+    /// Applies `patch` in one transaction and returns the settings of the window as they are
+    /// afterwards. See [`Database::update_settings_over`].
     pub async fn update_settings(&self, patch: SettingsPatch) -> Result<Settings, StorageError> {
+        self.update_settings_over(patch, Settings::default()).await
+    }
+
+    /// Applies `patch` in one transaction and returns the settings as they are afterwards, read
+    /// as [`Database::load_settings_over`] reads them.
+    ///
+    /// The user and the password a patch gives for the proxy are no setting. They are sealed and
+    /// stored as the secret of the engine ([`EngineSecret::Proxy`]) in the same transaction, in
+    /// place of what was stored; they stay while the proxy at the same address stays the way of
+    /// the connections; and they are removed, in that transaction too, when another proxy or
+    /// none is to be used, or when the patch takes them away by name (docs/phase-5a-plan.md,
+    /// section 4.6).
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::NoKey`] if a user and a password are to be stored and the database has
+    /// no key; [`StorageError::TooLong`] if a value is longer than a row of `settings` takes.
+    /// Nothing is written then.
+    pub async fn update_settings_over(
+        &self,
+        patch: SettingsPatch,
+        defaults: Settings,
+    ) -> Result<Settings, StorageError> {
         let now = unix_milliseconds();
+        let sealer = self.sealer();
         self.writer
-            .call(move |connection| settings::update(connection, &patch, now))
+            .call(move |connection| settings::update(connection, &patch, defaults, sealer.as_deref(), now))
             .await
     }
 
@@ -337,6 +375,18 @@ impl Database {
     /// The downloads that are `queued`, in the order of their numbers, each with its priority.
     pub async fn queued_downloads(&self) -> Result<Vec<(i64, Priority)>, StorageError> {
         self.reader.call(|connection| downloads::queued(connection)).await
+    }
+
+    /// The downloads that wait for the user under `attention` because of `error`, in the order
+    /// of their numbers, each with its priority: those that one answer answers together.
+    pub async fn downloads_waiting_for(
+        &self,
+        attention: AttentionKind,
+        error: ErrorCode,
+    ) -> Result<Vec<(i64, Priority)>, StorageError> {
+        self.reader
+            .call(move |connection| downloads::waiting_for(connection, attention, error))
+            .await
     }
 
     /// Every download on record, in the order in which they were added.
@@ -494,5 +544,7 @@ mod list_tests;
 mod secret_tests;
 #[cfg(test)]
 mod service_tests;
+#[cfg(test)]
+mod settings_tests;
 #[cfg(test)]
 mod tests;

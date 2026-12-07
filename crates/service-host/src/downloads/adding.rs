@@ -98,21 +98,33 @@ struct Given {
 }
 
 impl Given {
-    /// Reads the options of a request.
+    /// Reads the options of a request. `folder_of_the_settings` is where a download goes
+    /// that names no folder of its own, if the settings name one.
     ///
     /// # Errors
     ///
-    /// `unsupported` for what this build does not do yet: a download without a folder of its
-    /// own, for which the settings will name one (step 8 of Phase 5A), and the text of a
-    /// checksum file (step 9). `path_invalid` for a folder that is not absolute and for a name
-    /// that names no file, and `bad_request` for a digest that is none.
-    fn read(role: Role, options: Option<AddOptions>) -> Result<Self, ErrorBody> {
+    /// `path_invalid` for a download that has no folder to go into, because neither the
+    /// request nor the settings name one, for a folder that is not absolute, and for a name
+    /// that names no file. `unsupported` for what this build does not do yet: the text of a
+    /// checksum file (step 9 of Phase 5A). `bad_request` for a digest that is none.
+    fn read(
+        role: Role,
+        options: Option<AddOptions>,
+        folder_of_the_settings: Option<&str>,
+    ) -> Result<Self, ErrorBody> {
         let options = options.unwrap_or_default();
-        let Some(folder) = options.folder.as_deref() else {
-            return Err(ErrorBody::new(
-                ErrorCode::Unsupported,
-                "this engine build has no folder of its own for downloads: options.folder has to be given",
-            ));
+        let folder = match (options.folder.as_deref(), folder_of_the_settings) {
+            (Some(folder), _) => absolute_folder("options.folder", folder)?,
+            // Checked when it was set: absolute, and as a record names it.
+            (None, Some(folder)) => PathBuf::from(folder),
+            // Nothing is guessed: no folder of the system is taken for the user's choice.
+            (None, None) => {
+                return Err(ErrorBody::new(
+                    ErrorCode::PathInvalid,
+                    "the download has no folder to go into: options.folder names none, and neither do \
+                     the settings (engine.download_folder)",
+                ));
+            }
         };
         if options.checksum_text.is_some() {
             return Err(ErrorBody::new(
@@ -121,7 +133,7 @@ impl Given {
             ));
         }
         Ok(Self {
-            folder: absolute_folder("options.folder", folder)?,
+            folder,
             file_name: options
                 .file_name
                 .as_deref()
@@ -167,6 +179,11 @@ impl Given {
 }
 
 impl Service {
+    /// Where a download goes that names no folder of its own, if the settings name one.
+    fn folder_of_the_settings(&self) -> Option<&str> {
+        self.settings.now.download_folder.as_deref()
+    }
+
     /// `downloads.probe`: asks the server about a file without fetching it. It waits for a
     /// server, so it is answered beside this task. Nothing is put on record.
     pub(super) fn probe(&mut self, role: Role, params: ProbeParams, respond: Responder) {
@@ -195,7 +212,7 @@ impl Service {
     /// `downloads.add`: one download. It is on record when this returns, and has a place or
     /// waits for one unless it was to start paused.
     pub(super) async fn add(&mut self, role: Role, params: AddParams) -> Result<Value, ErrorBody> {
-        let given = Given::read(role, params.options)?;
+        let given = Given::read(role, params.options, self.folder_of_the_settings())?;
         match self.add_all(vec![params.url], &given, false).await?.pop() {
             Some(BatchItem::Added { download }) => encode(download),
             Some(BatchItem::Refused { error }) => Err(error),
@@ -210,7 +227,7 @@ impl Service {
     /// itself; or only checked, and nothing added.
     pub(super) async fn add_batch(&mut self, role: Role, params: AddBatchParams) -> Result<Value, ErrorBody> {
         let check_only = params.checks_only();
-        let given = Given::read(role, params.options)?;
+        let given = Given::read(role, params.options, self.folder_of_the_settings())?;
         let items = self.add_all(params.urls, &given, check_only).await?;
         encode(AddBatchResult { items })
     }
@@ -371,7 +388,7 @@ mod tests {
     }
 
     fn refused(options: AddOptions) -> ErrorBody {
-        match Given::read(Role::Ui, Some(options)) {
+        match Given::read(Role::Ui, Some(options), None) {
             Ok(_) => panic!("options were taken that should have been refused"),
             Err(error) => error,
         }
@@ -379,7 +396,7 @@ mod tests {
 
     #[test]
     fn options_that_are_left_out_have_their_values() {
-        let given = Given::read(Role::Cli, Some(options())).unwrap();
+        let given = Given::read(Role::Cli, Some(options()), None).unwrap();
         assert_eq!(given.folder, PathBuf::from(a_folder()));
         assert_eq!(given.file_name, None);
         assert_eq!(given.digest, None);
@@ -412,6 +429,7 @@ mod tests {
                 again: Some(true),
                 ..options()
             }),
+            None,
         )
         .unwrap();
         let request = given.request("https://files.example/get?id=7".to_owned());
@@ -445,20 +463,53 @@ mod tests {
             (Role::Browser, RequestOrigin::Captured),
         ] {
             assert_eq!(origin_of(role), origin, "{role:?}");
-            assert_eq!(Given::read(role, Some(options())).unwrap().origin, origin);
+            assert_eq!(Given::read(role, Some(options()), None).unwrap().origin, origin);
+        }
+    }
+
+    #[test]
+    fn a_download_goes_into_its_own_folder_or_into_the_one_of_the_settings_and_nowhere_else() {
+        let of_the_settings = std::env::current_dir()
+            .unwrap()
+            .join("of-the-settings")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        // No folder of its own: the one the settings name.
+        for without in [None, Some(AddOptions::default())] {
+            let given = Given::read(Role::Ui, without, Some(&of_the_settings)).unwrap();
+            assert_eq!(given.folder, PathBuf::from(&of_the_settings));
+        }
+        // A folder of its own goes before the one of the settings.
+        let given = Given::read(Role::Ui, Some(options()), Some(&of_the_settings)).unwrap();
+        assert_eq!(given.folder, PathBuf::from(a_folder()));
+        // And one that is not absolute is refused, whatever the settings name.
+        let relative = AddOptions {
+            folder: Some("downloads".to_owned()),
+            ..AddOptions::default()
+        };
+        let Err(error) = Given::read(Role::Ui, Some(relative), Some(&of_the_settings)) else {
+            panic!("a folder that is not absolute was taken");
+        };
+        assert_eq!(error.message, "options.folder must be an absolute path");
+
+        // Neither names one: nothing is guessed, and the refusal names both places.
+        for without in [None, Some(AddOptions::default())] {
+            let Err(error) = Given::read(Role::Ui, without, None) else {
+                panic!("a download without a folder was taken");
+            };
+            assert_eq!(error.code, ErrorCode::PathInvalid);
+            assert!(error.message.contains("options.folder"), "{}", error.message);
+            assert!(
+                error.message.contains("engine.download_folder"),
+                "{}",
+                error.message
+            );
         }
     }
 
     #[test]
     fn what_this_build_does_not_do_yet_is_refused_in_that_word() {
-        // No folder: the settings will name one. Nothing is guessed until then.
-        for without in [None, Some(AddOptions::default())] {
-            let Err(error) = Given::read(Role::Ui, without) else {
-                panic!("a download without a folder was taken");
-            };
-            assert_eq!(error.code, ErrorCode::Unsupported);
-            assert!(error.message.contains("options.folder"), "{}", error.message);
-        }
         let error = refused(AddOptions {
             checksum_text: Some("0123  file.bin\n".to_owned()),
             ..options()
@@ -488,6 +539,7 @@ mod tests {
                     file_name: Some(name.to_owned()),
                     ..options()
                 }),
+                None,
             );
             if name == "a/" {
                 // The last component that says something is the name.

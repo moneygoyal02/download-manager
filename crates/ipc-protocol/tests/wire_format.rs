@@ -4,12 +4,12 @@
 #![allow(clippy::unwrap_used)]
 
 use ipc_protocol::{
-    AnswerKind, AttentionKind, Capability, ClientInfo, CloseButton, Command, ConflictPolicy, DigestOrigin,
-    DownloadState, EVENTS, EngineInfo, ErrorBody, ErrorCode, Event, EventEnvelope, GeneralSettingsPatch,
-    HelloParams, HelloResult, HistoryKind, IdentityStrength, IntegrityLevel, ListOrder, ListSort,
-    MAX_SAFE_INTEGER, METHODS, PROTOCOL_VERSION, PathsInfo, Priority, RangeSupport, RequestEnvelope,
-    ResourceMode, ResponseEnvelope, Role, Settings, SettingsPatch, ShutdownMode, Theme, Topic, TopicsParams,
-    UpdateClear, method, negotiate, role_allows,
+    AnswerKind, AttentionKind, Capability, ChangedSource, ClientInfo, CloseButton, Command, ConflictPolicy,
+    DigestOrigin, DownloadState, EVENTS, EngineInfo, ErrorBody, ErrorCode, Event, EventEnvelope,
+    GeneralSettingsPatch, HelloParams, HelloResult, HistoryKind, IdentityStrength, IntegrityLevel, ListOrder,
+    ListSort, MAX_SAFE_INTEGER, METHODS, PROTOCOL_VERSION, PathsInfo, Priority, RangeSupport,
+    RequestEnvelope, ResourceMode, ResponseEnvelope, Role, Settings, SettingsClear, SettingsPatch,
+    ShutdownMode, Theme, Topic, TopicsParams, UpdateClear, method, negotiate, role_allows,
 };
 use serde_json::{Value, json};
 
@@ -254,6 +254,20 @@ fn download_vocabulary_matches_the_names_in_the_design_documents() {
         names(ShutdownMode::ALL, ShutdownMode::as_str),
         ["pause_all", "when_idle"]
     );
+    // The words of the settings of the engine (docs/phase-5a-plan.md, section 4.8).
+    assert_eq!(
+        names(ChangedSource::ALL, ChangedSource::as_str),
+        ["start_over", "ask"]
+    );
+    assert_eq!(
+        names(SettingsClear::ALL, SettingsClear::as_str),
+        [
+            "download_folder",
+            "max_active_downloads",
+            "max_connections_per_download",
+            "proxy_credentials"
+        ]
+    );
     assert_eq!(
         serde_json::from_str::<DownloadState>("\"waiting_retry\"").unwrap(),
         DownloadState::WaitingRetry
@@ -351,6 +365,7 @@ fn settings_have_the_documented_shape_and_defaults() {
             theme: Some(Theme::Dark),
             close_button: None,
         }),
+        engine: None,
     };
     assert_eq!(to_json(&patch), r#"{"general":{"theme":"dark"}}"#);
 
@@ -364,7 +379,8 @@ fn an_empty_patch_is_recognised() {
     assert!(SettingsPatch::default().is_empty());
     assert!(
         SettingsPatch {
-            general: Some(GeneralSettingsPatch::default())
+            general: Some(GeneralSettingsPatch::default()),
+            engine: None,
         }
         .is_empty()
     );
@@ -373,7 +389,8 @@ fn an_empty_patch_is_recognised() {
             general: Some(GeneralSettingsPatch {
                 theme: None,
                 close_button: Some(CloseButton::Quit)
-            })
+            }),
+            engine: None,
         }
         .is_empty()
     );

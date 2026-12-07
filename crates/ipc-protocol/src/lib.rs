@@ -39,7 +39,10 @@ pub use handshake::{Capability, ClientInfo, HelloParams, HelloResult, Role, nego
 pub use info::{EngineInfo, PathsInfo};
 pub use methods::{Command, METHODS, MethodSpec, method, role_allows};
 pub use records::{DownloadDetail, DownloadSummary, FilePart, HistoryEntry, ReferenceDigest};
-pub use settings::{CloseButton, GeneralSettings, GeneralSettingsPatch, Settings, SettingsPatch, Theme};
+pub use settings::{
+    ChangedSource, CloseButton, EngineSettings, EngineSettingsPatch, GeneralSettings, GeneralSettingsPatch,
+    HistoryRetention, NamedProxy, ProxyChange, ProxyChoice, Settings, SettingsClear, SettingsPatch, Theme,
+};
 
 /// The protocol version this build speaks.
 pub const PROTOCOL_VERSION: u32 = 1;

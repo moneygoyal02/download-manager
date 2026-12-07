@@ -56,6 +56,18 @@ export const LIMITS = {
   digestBytes: 1024,
   /** The longest user name and the longest password, in bytes of UTF-8. */
   credentialBytes: 4096,
+  /** The most downloads at work at once that the settings can ask for. */
+  activeDownloads: 5,
+  /** The most connections of one download that the settings can ask for. */
+  connectionsPerDownload: 16,
+  /** The longest address of a proxy, in bytes of UTF-8. */
+  proxyAddressBytes: 2048,
+  /** The longest list of the hosts that are reached without the proxy, in bytes of UTF-8. */
+  proxyExceptionsBytes: 16384,
+  /** The longest the history of the downloads is kept, in days. */
+  historyDays: 3650,
+  /** The most entries of the history of the downloads that are kept. */
+  historyKept: 1000000,
 } as const;
 
 /** Parameters and result of every method the engine understands. */

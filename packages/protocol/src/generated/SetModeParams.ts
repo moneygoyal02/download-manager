@@ -2,6 +2,7 @@
 import type { ResourceMode } from "./ResourceMode";
 
 /**
- * The parameters of `engine.set_mode`.
+ * The parameters of `engine.set_mode`. The mode is a setting of the engine: this method
+ * changes it as `settings.set` does, and the engine starts in it the next time.
  */
 export type SetModeParams = { mode: ResourceMode, };

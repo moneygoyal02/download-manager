@@ -46,6 +46,28 @@ pub const DIGEST_BYTES: usize = 1024;
 /// The longest user name and the longest password, in bytes.
 pub const CREDENTIAL_BYTES: usize = 4 * 1024;
 
+/// The most downloads at work at once that the settings can ask for: what the mode that allows
+/// the most allows (docs/download-engine.md, section 16). A setting lowers a ceiling of the
+/// mode, and raises none.
+pub const ACTIVE_DOWNLOADS: u32 = 5;
+
+/// The most connections of one download that the settings can ask for: what the mode that
+/// allows the most allows.
+pub const CONNECTIONS_PER_DOWNLOAD: u32 = 16;
+
+/// The longest address of a proxy, in bytes: what the engine reads of one.
+pub const PROXY_ADDRESS_BYTES: usize = 2048;
+
+/// The longest list of the hosts that are reached without the proxy, in bytes: what the engine
+/// reads of one.
+pub const PROXY_EXCEPTIONS_BYTES: usize = 16 * 1024;
+
+/// The longest the history of the downloads is kept, in days: ten years.
+pub const HISTORY_DAYS: u32 = 3_650;
+
+/// The most entries of the history of the downloads that are kept.
+pub const HISTORY_KEPT: u32 = 1_000_000;
+
 /// A number on the wire is exact as a JavaScript number (docs/api.md, section 1.3).
 pub(crate) fn whole(field: &str, value: u64) -> Result<(), ErrorBody> {
     if value > MAX_SAFE_INTEGER {
@@ -84,6 +106,16 @@ pub(crate) fn text(field: &str, value: &str, limit: usize) -> Result<(), ErrorBo
 /// A text that may be left out, and says something where it is there.
 pub(crate) fn optional_text(field: &str, value: Option<&str>, limit: usize) -> Result<(), ErrorBody> {
     value.map_or(Ok(()), |value| text(field, value, limit))
+}
+
+/// A number between 1 and `most`, where one is given.
+pub(crate) fn between_one_and(field: &str, value: Option<u32>, most: u32) -> Result<(), ErrorBody> {
+    match value {
+        Some(value) if value == 0 || value > most => Err(ErrorBody::bad_request(format!(
+            "{field} must be between 1 and {most}"
+        ))),
+        _ => Ok(()),
+    }
 }
 
 /// Between one and [`MANY`] of something, each a number that is exact on the wire.

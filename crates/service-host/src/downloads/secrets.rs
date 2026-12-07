@@ -11,6 +11,8 @@
 //!   that is taken up asks with it. What does not open is removed. Where there is no key, kept
 //!   nowhere or kept and not to be opened here, every sealed secret is removed: nobody can
 //!   read it. The downloads stay, and ask for a user and a password when their server does.
+//!   The sign-in of the proxy is one of those secrets, and is the settings' to read
+//!   ([`super::settings`]).
 //! - **In memory** the engine holds the credentials of its downloads for as long as it runs,
 //!   whether they are stored or not, and lets go of those of a download that is complete or
 //!   removed.
@@ -23,7 +25,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use download_engine::{Credentials, DownloadId};
 use storage::{Database, SecretKey};
 
-use super::Service;
+use super::{Faults, Service};
 use crate::keeping::{Kept, KeyKeeper};
 
 /// What the service knows of the key.
@@ -77,43 +79,53 @@ pub(super) fn to_be_stored(credentials: &Credentials) -> storage::Credentials {
     storage::Credentials::new(credentials.username(), credentials.password())
 }
 
+/// What a start does first with the secrets of the run before, where no key opens them:
+/// every sealed secret is removed, of the downloads and of the engine. Nobody can read them.
+///
+/// Done before the settings are read, which say whether a sign-in of the proxy is stored.
+pub(super) async fn let_go_of_what_has_no_key(database: &Database, faults: &Faults) {
+    if database.has_key() {
+        return;
+    }
+    match database.forget_secrets().await {
+        Ok(forgotten) if !forgotten.is_empty() => tracing::warn!(
+            downloads = ?forgotten.downloads,
+            of_the_engine = ?forgotten.engine,
+            "stored credentials have no key that opens them and were removed"
+        ),
+        Ok(_) => {}
+        Err(error) => {
+            let _ = faults.internal("removing stored credentials that have no key", &error);
+        }
+    }
+}
+
 impl Service {
-    /// What a start does with the secrets of the run before: the engine is given those that
-    /// open, and what nobody can read is removed.
+    /// What a start does with the secrets of the downloads of the run before: the engine is
+    /// given those that open, and what does not open under the key that is kept is removed.
+    /// Where no key is kept, there is nothing left to open
+    /// ([`let_go_of_what_has_no_key`]).
     pub(super) async fn take_up_the_secrets(&mut self) {
-        if self.database.has_key() {
-            match self.database.open_download_secrets().await {
-                Ok(found) => {
-                    for (id, credentials) in &found.opened {
-                        self.engine.keep_credentials(
-                            DownloadId::new(*id),
-                            Credentials::new(credentials.user.as_str(), credentials.password.as_str()),
-                        );
-                    }
-                    if !found.removed.is_empty() {
-                        tracing::warn!(
-                            downloads = ?found.removed,
-                            "stored credentials did not open under the key that is kept and were removed"
-                        );
-                    }
-                }
-                Err(error) => {
-                    let _ = self.faults.internal("opening the stored credentials", &error);
-                }
-            }
+        if !self.database.has_key() {
             return;
         }
-        match self.database.forget_secrets().await {
-            Ok(forgotten) if !forgotten.is_empty() => tracing::warn!(
-                downloads = ?forgotten.downloads,
-                of_the_engine = ?forgotten.engine,
-                "stored credentials have no key that opens them and were removed"
-            ),
-            Ok(_) => {}
+        match self.database.open_download_secrets().await {
+            Ok(found) => {
+                for (id, credentials) in &found.opened {
+                    self.engine.keep_credentials(
+                        DownloadId::new(*id),
+                        Credentials::new(credentials.user.as_str(), credentials.password.as_str()),
+                    );
+                }
+                if !found.removed.is_empty() {
+                    tracing::warn!(
+                        downloads = ?found.removed,
+                        "stored credentials did not open under the key that is kept and were removed"
+                    );
+                }
+            }
             Err(error) => {
-                let _ = self
-                    .faults
-                    .internal("removing stored credentials that have no key", &error);
+                let _ = self.faults.internal("opening the stored credentials", &error);
             }
         }
     }

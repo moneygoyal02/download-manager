@@ -8,15 +8,19 @@
 //! way back to whoever asked, and this task goes on with the next request: a download can take
 //! as long as it takes, and a request about another one is not held up by it. What the service
 //! has to tell the subscribers comes back as a message and is sent from here, where the sessions
-//! are.
+//! are. The settings are the service's to answer for as well, since they hold those of the
+//! engine (step 8 of Phase 5A): the service knows which are in force, and a change is put in
+//! force in the order in which the service comes to it.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
+#[cfg(not(feature = "engine"))]
+use ipc_protocol::SettingsPatch;
 use ipc_protocol::{
     Capability, Command, EngineInfo, ErrorBody, ErrorCode, Event, EventEnvelope, HelloParams, HelloResult,
-    MAX_SAFE_INTEGER, PathsInfo, RequestEnvelope, ResponseEnvelope, Role, SUPPORTED_PROTOCOLS, SettingsPatch,
-    Topic, TopicsResult, method, negotiate, role_allows,
+    MAX_SAFE_INTEGER, PathsInfo, RequestEnvelope, ResponseEnvelope, Role, SUPPORTED_PROTOCOLS, Topic,
+    TopicsResult, method, negotiate, role_allows,
 };
 use platform_services::AppPaths;
 use serde_json::Value;
@@ -73,6 +77,9 @@ pub(crate) struct Service {
     /// Whether the user and the password of a download are kept for the next run, as the
     /// service knows it (`crate::downloads::Secrets`).
     pub credentials_kept: Arc<std::sync::atomic::AtomicBool>,
+    /// The mode the engine is in, as the service says it: `None` until it has read its
+    /// settings, which it does before it serves anything.
+    pub mode: tokio::sync::watch::Receiver<Option<ipc_protocol::ResourceMode>>,
 }
 
 /// The way back to whoever sent a request: the answer goes where the request came from, with
@@ -145,9 +152,9 @@ struct Downloads {
     /// Where the service takes its requests. `None` once it has ended.
     requests: Option<mpsc::UnboundedSender<ToService>>,
     ended: tokio::sync::watch::Receiver<bool>,
-    /// The mode the engine is in, as the service last said it. A service starts in the mode
-    /// the protocol calls the default, until the settings hold one (step 8 of Phase 5A).
-    mode: ipc_protocol::ResourceMode,
+    /// The mode the engine is in, as the service says it. The mode is a setting, and a service
+    /// starts in the one its settings hold: it says which when it has read them.
+    mode: tokio::sync::watch::Receiver<Option<ipc_protocol::ResourceMode>>,
     /// Whether the service was last told that a session wants the numbers of the downloads.
     numbers_wanted: bool,
     /// Whether the user and the password of a download are kept for the next run.
@@ -180,7 +187,7 @@ pub(crate) async fn run(mut inbox: mpsc::UnboundedReceiver<RouterMessage>, conte
                 router.subscriptions_changed();
             }
             #[cfg(feature = "engine")]
-            RouterMessage::Publish(event) => router.heard(event),
+            RouterMessage::Publish(event) => router.publish(&event),
             #[cfg(feature = "engine")]
             RouterMessage::EngineEnded => router.engine_ended(),
             RouterMessage::Shutdown { done } => {
@@ -213,23 +220,13 @@ impl Router {
             downloads: Downloads {
                 requests: Some(context.service.requests),
                 ended: context.service.ended,
-                mode: ipc_protocol::ResourceMode::default(),
+                mode: context.service.mode,
                 numbers_wanted: false,
                 credentials_kept: context.service.credentials_kept,
             },
             #[cfg(test)]
             encoded: 0,
         }
-    }
-
-    /// Something the download service has to tell the subscribers. The mode it says is kept,
-    /// for whoever asks about the engine.
-    #[cfg(feature = "engine")]
-    fn heard(&mut self, event: Event) {
-        if let Event::ModeChanged(changed) = &event {
-            self.downloads.mode = changed.mode;
-        }
-        self.publish(&event);
     }
 
     /// The download service has ended because a client asked for it, and closes the database
@@ -283,8 +280,16 @@ impl Router {
         match command {
             Command::EngineHello(hello) => respond.answer(self.hello(session, hello)),
             Command::EngineInfo => respond.answer(self.info().await),
+            #[cfg(not(feature = "engine"))]
             Command::SettingsGet => respond.answer(self.settings().await),
+            #[cfg(not(feature = "engine"))]
             Command::SettingsSet(patch) => respond.answer(self.set_settings(patch).await),
+            // With the download engine inside, its service answers for the settings: it knows
+            // which are in force, and puts in force what is set (step 8 of Phase 5A).
+            #[cfg(feature = "engine")]
+            of_the_service @ (Command::SettingsGet | Command::SettingsSet(_)) => {
+                self.hand_over(of_the_service, role, respond);
+            }
             Command::EventsSubscribe(params) => {
                 respond.answer(self.change_topics(session, &params.topics, true));
             }
@@ -426,21 +431,29 @@ impl Router {
                 cache_dir: paths.cache_dir.to_string_lossy().into_owned(),
                 database_file: paths.database_file().to_string_lossy().into_owned(),
             },
-            mode: self.mode(),
+            mode: self.mode().await,
             credentials_kept: self.credentials_kept(),
         })
     }
 
     /// The resource mode the engine is in. An engine that runs no downloads has none.
     #[cfg(not(feature = "engine"))]
-    const fn mode(&self) -> Option<ipc_protocol::ResourceMode> {
+    async fn mode(&mut self) -> Option<ipc_protocol::ResourceMode> {
         None
     }
 
-    /// The resource mode the engine is in.
+    /// The resource mode the engine is in, as the download service says it.
+    ///
+    /// The mode is a setting, and the service says which it is in when it has read its
+    /// settings, a moment after the start. A client that asks in that moment is answered when
+    /// the service has said it, and is not told a mode that the engine is not in.
     #[cfg(feature = "engine")]
-    const fn mode(&self) -> Option<ipc_protocol::ResourceMode> {
-        Some(self.downloads.mode)
+    async fn mode(&mut self) -> Option<ipc_protocol::ResourceMode> {
+        match self.downloads.mode.wait_for(Option::is_some).await {
+            Ok(mode) => *mode,
+            // The service has gone without saying it: there is no mode to tell.
+            Err(_) => None,
+        }
     }
 
     /// Whether the user and the password of a download are kept for the next run. An engine
@@ -460,12 +473,23 @@ impl Router {
         )
     }
 
+    /// `settings.get` of an engine that runs no downloads: the settings of the window.
+    #[cfg(not(feature = "engine"))]
     async fn settings(&mut self) -> Result<Value, ErrorBody> {
         let settings = self.database()?.load_settings().await;
         encode(settings.map_err(|error| self.internal("settings.get", &error))?)
     }
 
+    /// `settings.set` of an engine that runs no downloads. It has no settings of a download
+    /// engine: a patch that names some is refused as a whole, and nothing of it is written.
+    #[cfg(not(feature = "engine"))]
     async fn set_settings(&mut self, patch: SettingsPatch) -> Result<Value, ErrorBody> {
+        if patch.engine.is_some() {
+            return Err(ErrorBody::new(
+                ErrorCode::Unsupported,
+                "this engine build runs no downloads and has no settings of a download engine: `engine` is not taken",
+            ));
+        }
         let database = self.database()?;
         if patch.is_empty() {
             let settings = database.load_settings().await;
@@ -473,7 +497,7 @@ impl Router {
         }
         let updated = database.update_settings(patch).await;
         let settings = updated.map_err(|error| self.internal("settings.set", &error))?;
-        self.publish(&Event::SettingsChanged(settings));
+        self.publish(&Event::SettingsChanged(settings.clone()));
         encode(settings)
     }
 
@@ -589,6 +613,9 @@ mod tests {
         /// What the download service says of the keeping of credentials.
         #[cfg(feature = "engine")]
         credentials_kept: Arc<std::sync::atomic::AtomicBool>,
+        /// Where the download service says which mode the engine is in.
+        #[cfg(feature = "engine")]
+        say_mode: tokio::sync::watch::Sender<Option<ipc_protocol::ResourceMode>>,
         _folder: TempDir,
     }
 
@@ -601,6 +628,10 @@ mod tests {
         let (say_ended, ended) = tokio::sync::watch::channel(false);
         #[cfg(feature = "engine")]
         let credentials_kept = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        // A service that has read its settings, and found the mode of an engine that was told
+        // nothing.
+        #[cfg(feature = "engine")]
+        let (say_mode, mode) = tokio::sync::watch::channel(Some(ipc_protocol::ResourceMode::default()));
         let context = RouterContext {
             database,
             engine_version: "0.0.0".to_owned(),
@@ -614,6 +645,7 @@ mod tests {
                 requests,
                 ended,
                 credentials_kept: Arc::clone(&credentials_kept),
+                mode,
             },
         };
         Bench {
@@ -624,6 +656,8 @@ mod tests {
             _say_ended: say_ended,
             #[cfg(feature = "engine")]
             credentials_kept,
+            #[cfg(feature = "engine")]
+            say_mode,
             _folder: folder,
         }
     }
@@ -858,7 +892,8 @@ mod tests {
             assert_eq!(told(&mut bench), Vec::<String>::new());
 
             // The answer to a download that waits, and a new address for one, are the
-            // service's to take since step 6 of Phase 5A: both reach it.
+            // service's to take since step 6 of Phase 5A, and the settings since step 8: all
+            // of them reach it.
             for (method_name, params) in [
                 (
                     method::DOWNLOADS_RESOLVE,
@@ -868,6 +903,9 @@ mod tests {
                     method::DOWNLOADS_REFRESH_URL,
                     json!({ "id": 1, "url": "https://files.example/new" }),
                 ),
+                (method::SETTINGS_GET, Value::Null),
+                (method::SETTINGS_SET, json!({ "general": { "theme": "dark" } })),
+                (method::SETTINGS_SET, json!({ "engine": { "mode": "economy" } })),
             ] {
                 let (reply, _answer) = oneshot::channel();
                 bench
@@ -902,13 +940,24 @@ mod tests {
             let error = answer.error.unwrap();
             assert_eq!(error.code, ErrorCode::EngineUnavailable);
             assert!(error.retryable);
-            // What the router answers by itself it still answers: the database is open.
+            // What the router answers by itself it still answers: the database is open. The
+            // settings are not among that any more: they are the service's (step 8 of
+            // Phase 5A), and a service that takes nothing does not answer for them either.
+            let (reply, answer) = oneshot::channel();
+            bench
+                .router
+                .handle(1, request(8, method::ENGINE_INFO, Value::Null), reply)
+                .await;
+            assert!(answer.await.unwrap().ok);
             let (reply, answer) = oneshot::channel();
             bench
                 .router
                 .handle(1, request(8, method::SETTINGS_GET, Value::Null), reply)
                 .await;
-            assert!(answer.await.unwrap().ok);
+            assert_eq!(
+                answer.await.unwrap().error.unwrap().code,
+                ErrorCode::EngineUnavailable
+            );
 
             // The service has ended, and closes the database: from here on every request is
             // answered as by an engine that is not running, the handshake of a new client too.
@@ -957,10 +1006,47 @@ mod tests {
             assert_eq!(before.mode, Some(ResourceMode::Balanced));
             assert_eq!(before.capabilities, [Capability::Settings, Capability::Downloads]);
 
-            bench.router.heard(Event::ModeChanged(ipc_protocol::ModeChanged {
-                mode: ResourceMode::Economy,
-            }));
+            bench.say_mode.send_replace(Some(ResourceMode::Economy));
             assert_eq!(info(&mut bench.router).await.mode, Some(ResourceMode::Economy));
+        }
+
+        #[tokio::test]
+        async fn whoever_asks_before_the_service_has_said_its_mode_is_answered_when_it_has() {
+            let mut bench = bench();
+            let _events = session(&mut bench.router, 1);
+            // A service that has just started and has not read its settings yet.
+            bench.say_mode.send_replace(None);
+
+            let asked = info(&mut bench.router);
+            tokio::pin!(asked);
+            // No answer comes while the mode is not known: none is made up.
+            let early = tokio::time::timeout(std::time::Duration::from_millis(100), &mut asked).await;
+            assert!(early.is_err(), "answered with {:?}", early.map(|info| info.mode));
+
+            // The settings held a mode of their own: that is the one the client is told.
+            bench.say_mode.send_replace(Some(ResourceMode::Performance));
+            let told = tokio::time::timeout(std::time::Duration::from_secs(5), asked)
+                .await
+                .expect("the answer comes when the service has said its mode");
+            assert_eq!(told.mode, Some(ResourceMode::Performance));
+        }
+
+        #[tokio::test]
+        async fn a_service_that_has_gone_without_saying_its_mode_leaves_engine_info_without_one() {
+            let mut bench = bench();
+            let _events = session(&mut bench.router, 1);
+            bench.say_mode.send_replace(None);
+            // The service is gone: nobody will ever say a mode.
+            let Bench {
+                mut router,
+                say_mode,
+                asked: _asked,
+                _say_ended,
+                _folder,
+                ..
+            } = bench;
+            drop(say_mode);
+            assert_eq!(info(&mut router).await.mode, None);
         }
 
         #[tokio::test]

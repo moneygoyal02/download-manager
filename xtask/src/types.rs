@@ -266,6 +266,36 @@ fn render_methods() -> String {
             "credentialBytes",
             limits::CREDENTIAL_BYTES as u64,
         ),
+        (
+            "The most downloads at work at once that the settings can ask for.",
+            "activeDownloads",
+            u64::from(limits::ACTIVE_DOWNLOADS),
+        ),
+        (
+            "The most connections of one download that the settings can ask for.",
+            "connectionsPerDownload",
+            u64::from(limits::CONNECTIONS_PER_DOWNLOAD),
+        ),
+        (
+            "The longest address of a proxy, in bytes of UTF-8.",
+            "proxyAddressBytes",
+            limits::PROXY_ADDRESS_BYTES as u64,
+        ),
+        (
+            "The longest list of the hosts that are reached without the proxy, in bytes of UTF-8.",
+            "proxyExceptionsBytes",
+            limits::PROXY_EXCEPTIONS_BYTES as u64,
+        ),
+        (
+            "The longest the history of the downloads is kept, in days.",
+            "historyDays",
+            u64::from(limits::HISTORY_DAYS),
+        ),
+        (
+            "The most entries of the history of the downloads that are kept.",
+            "historyKept",
+            u64::from(limits::HISTORY_KEPT),
+        ),
     ] {
         let _ = writeln!(text, "  /** {comment} */\n  {name}: {value},");
     }

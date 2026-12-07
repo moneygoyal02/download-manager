@@ -77,7 +77,8 @@ impl SqliteRecords {
     }
 
     /// The same records, with another measure of how much of the history a start leaves than
-    /// thirty days and ten thousand rows.
+    /// thirty days and ten thousand rows: the one the settings of the engine hold
+    /// (docs/phase-5a-plan.md, section 4.8).
     #[must_use]
     pub const fn keeping(mut self, history: EventRetention) -> Self {
         self.history = history;
@@ -312,9 +313,10 @@ impl Records for SqliteRecords {
 
     fn recover(&self) -> Result<Recovered, RecordError> {
         let found = self.wait(self.database.recover_downloads())?;
-        // The history is cut at a start (docs/database.md, section 8): to thirty days and ten
-        // thousand rows, until the settings of the engine say otherwise (step 8 of Phase 5A).
-        // A cut that fails leaves rows that the next start cuts, and stops nothing.
+        // The history is cut at a start (docs/database.md, section 8): to what the settings of
+        // the engine say, thirty days and ten thousand rows unless they were changed
+        // ([`SqliteRecords::keeping`]). A cut that fails leaves rows that the next start cuts,
+        // and stops nothing.
         if let Err(error) = self.wait(self.database.trim_events(self.history)) {
             tracing::warn!(%error, "the history of the downloads could not be cut at this start");
         }

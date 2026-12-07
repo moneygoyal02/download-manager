@@ -858,6 +858,7 @@ async fn a_database_that_fails_its_check_is_moved_aside_and_a_new_one_is_made() 
                 theme: Some(Theme::Dark),
                 close_button: None,
             }),
+            engine: None,
         })
         .await
         .unwrap();

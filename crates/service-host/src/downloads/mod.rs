@@ -25,11 +25,15 @@
 //!   `downloads.refresh_url` ([`commands`]; docs/phase-5a-plan.md, section 4.5). An answer
 //!   puts the download back in the line. What the record can hold of an answer is written
 //!   there; the rest waits with the download for its turn ([`waiting::How`]).
+//! - **The settings of the engine** are read at a start, before the engine is made, and are
+//!   the service's to answer for and to change from then on ([`settings`];
+//!   docs/phase-5a-plan.md, section 4.8).
 
 mod adding;
 mod commands;
 mod rows;
 mod secrets;
+mod settings;
 mod waiting;
 
 use std::collections::{HashMap, HashSet};
@@ -41,8 +45,9 @@ use download_engine::{
     Download, DownloadId, Engine, EngineConfig, Environment, Mode, Outcome, Progress, Resume, ResumeError,
 };
 use ipc_protocol::{
-    AttentionRequired, Command, DownloadState, DownloadSummary, ErrorBody, ErrorCode, Event, ModeChanged,
-    ProgressData, ProgressRow, ResourceMode, Role, ShutdownMode, ShutdownResult,
+    AttentionRequired, Command, DownloadState, DownloadSummary, EngineSettingsPatch, ErrorBody, ErrorCode,
+    Event, ModeChanged, ProgressData, ProgressRow, ResourceMode, Role, SettingsPatch, ShutdownMode,
+    ShutdownResult,
 };
 use serde_json::Value;
 use storage::{Database, DownloadChange, DownloadPatch, Durability};
@@ -71,6 +76,9 @@ pub(crate) struct Setup {
     pub(crate) secrets: Secrets,
     /// Set to `true` when the service has ended and the database is closed.
     pub(crate) ended: watch::Sender<bool>,
+    /// Where the service says which mode the engine is in: when it has read its settings,
+    /// before it serves anything, and whenever the mode is changed.
+    pub(crate) mode: watch::Sender<Option<ResourceMode>>,
 }
 
 /// What the router hands to the service.
@@ -174,9 +182,12 @@ struct Service {
     database: Arc<Database>,
     router: mpsc::UnboundedSender<RouterMessage>,
     faults: Faults,
-    /// The mode in force. Until the settings hold it (step 8 of Phase 5A), a service starts in
-    /// Balanced.
+    /// The mode in force: the one the settings hold, as the engine names it.
     mode: Mode,
+    /// The settings of the engine as they are in force ([`settings`]).
+    settings: settings::InForce,
+    /// Told the mode whenever it is another: whoever answers `engine.info` reads it there.
+    say_mode: watch::Sender<Option<ResourceMode>>,
     waiting: Waiting,
     active: HashMap<u64, Active>,
     /// What the database says was written of a download, in the order of the writes.
@@ -211,23 +222,35 @@ pub(crate) async fn run(
     mut inbox: mpsc::UnboundedReceiver<ToService>,
 ) {
     let Setup {
-        config,
+        mut config,
         environment,
         database,
         secrets,
         ended: say_ended,
+        mode: say_mode,
     } = setup;
+    let faults = Faults::default();
     // Asked for before anything is written: the first thing told is the first thing written.
     let changes = database.watch_downloads();
-    let records = Arc::new(SqliteRecords::sharing(Arc::clone(&database)));
-    let engine = Engine::with_records(config, environment, records);
+    // The settings say how the engine is made: its mode, its ceilings, its way to its sources,
+    // and how much of the history its start leaves. What nobody can read of the secrets is
+    // let go of first, because the settings say whether a sign-in of the proxy is stored.
+    secrets::let_go_of_what_has_no_key(&database, &faults).await;
+    let in_force = settings::at_a_start(&database, &mut config, &faults).await;
+    let mode = mode_of(in_force.now.mode);
+    let records = SqliteRecords::sharing(Arc::clone(&database)).keeping(in_force.history_kept());
+    let engine = Engine::with_records(config, environment, Arc::new(records));
+    // From here on whoever asks about the engine is told the mode it is in.
+    say_mode.send_replace(Some(in_force.now.mode));
     let (report_end, ends) = mpsc::unbounded_channel();
     let mut service = Service {
         engine,
         database,
         router,
-        faults: Faults::default(),
-        mode: Mode::default(),
+        faults,
+        mode,
+        settings: in_force,
+        say_mode,
         waiting: Waiting::default(),
         active: HashMap::new(),
         changes,
@@ -327,11 +350,6 @@ impl Service {
         let _ = self.router.send(RouterMessage::Publish(event));
     }
 
-    /// How many downloads may be at work at once.
-    fn ceiling(&self) -> usize {
-        self.mode.settings().active_downloads as usize
-    }
-
     fn is_to_end(&self) -> bool {
         match self.ending {
             Some(Ending::Now) => true,
@@ -396,6 +414,8 @@ impl Service {
 
     /// Has the engine take up the download whose turn it is.
     async fn place(&mut self, next: Next) {
+        // Asked once for each new address: the mark goes with the asking.
+        let has_a_new_address = self.new_addresses.remove(&next.id);
         let how = Resume {
             // What the user answered, if the download waited for an answer.
             start_over: next.how.start_over,
@@ -405,9 +425,11 @@ impl Service {
             // A download the user has asked for asks its server at once. One that the service
             // starts by itself waits out a wait before its next attempt that is on record.
             by_itself: !next.by_user,
-            // The first time it asks an address it was given, and not if what it holds is to
-            // be given up anyway.
-            ask_before_starting_over: self.new_addresses.remove(&next.id) && !next.how.start_over,
+            // Where the settings say that a file that has changed is not begun again without
+            // a question. And, whatever they say, the first time a download asks an address it
+            // was given; not if what it holds is to be given up anyway.
+            ask_before_starting_over: self.settings.asks_before_starting_over()
+                || (has_a_new_address && !next.how.start_over),
         };
         match self.engine.resume(DownloadId::new(number(next.id)), how).await {
             Ok(download) => {
@@ -624,9 +646,12 @@ impl Service {
     /// One request, in the order in which it came.
     async fn command(&mut self, command: Command, role: Role, respond: Responder) {
         // A service that could not sort the records of the run before starts nothing on them.
-        // It can still be told to end.
+        // It can still be told to end, and it still answers for the settings.
         if let Some(broken) = &self.broken
-            && !matches!(command, Command::EngineShutdown(_))
+            && !matches!(
+                command,
+                Command::EngineShutdown(_) | Command::SettingsGet | Command::SettingsSet(_)
+            )
         {
             respond.answer(Err(broken.clone()));
             return;
@@ -681,6 +706,14 @@ impl Service {
                 let answer = self.set_mode(params.mode).await;
                 respond.answer(answer);
             }
+            Command::SettingsGet => {
+                let answer = self.settings_now().await.and_then(encode);
+                respond.answer(answer);
+            }
+            Command::SettingsSet(patch) => {
+                let answer = self.set_settings(patch).await;
+                respond.answer(answer);
+            }
             Command::EngineShutdown(params) => {
                 // Answered first: for an engine that ends at once it is the last answer.
                 respond.answer(encode(ShutdownResult { mode: params.mode }));
@@ -694,8 +727,6 @@ impl Service {
             // is this task's to do.
             other @ (Command::EngineHello(_)
             | Command::EngineInfo
-            | Command::SettingsGet
-            | Command::SettingsSet(_)
             | Command::EventsSubscribe(_)
             | Command::EventsUnsubscribe(_)
             | Command::DownloadsComputeDigest(_)) => {
@@ -708,13 +739,19 @@ impl Service {
     /// takes its numbers at once; here the ceiling on the downloads at work and the rate of the
     /// numbers follow. A mode that allows more gives the places that are free now; one that
     /// allows fewer takes none away.
+    ///
+    /// The mode is a setting of the engine, and this is the short way to set it: it is
+    /// written as `settings.set` writes it, and the engine starts in it the next time.
     async fn set_mode(&mut self, mode: ResourceMode) -> Result<Value, ErrorBody> {
-        let wanted = mode_of(mode);
-        if wanted != self.mode {
-            self.engine.set_mode(wanted);
-            self.mode = wanted;
-            self.publish(Event::ModeChanged(ModeChanged { mode }));
-            self.give_places().await;
+        if mode_of(mode) != self.mode {
+            let of_the_mode = SettingsPatch {
+                general: None,
+                engine: Some(EngineSettingsPatch {
+                    mode: Some(mode),
+                    ..EngineSettingsPatch::default()
+                }),
+            };
+            self.set_settings(of_the_mode).await?;
         }
         encode(ModeChanged {
             mode: resource_mode(self.mode),

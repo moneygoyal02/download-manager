@@ -28,7 +28,13 @@ pub struct EngineConfig {
     /// How long an unused connection is kept.
     pub idle_timeout: Duration,
     /// How many connections there may be: for the whole engine, to one host, and for one download.
+    /// These are the numbers of the mode; what holds for one download is
+    /// [`EngineConfig::ceilings_in_force`].
     pub ceilings: Ceilings,
+    /// A ceiling of the user's own on the connections of one download. It holds where it is
+    /// lower than the one of the mode, and raises none; a mode that is put in force leaves it as
+    /// it is. `None`: the mode's ceiling alone.
+    pub connections_per_download_limit: Option<usize>,
     /// For tests and measurements: a download uses this many connections from the start, where
     /// the file and the ceilings allow, and the controller is switched off. Without it a download
     /// begins on one connection and the controller decides (docs/download-engine.md, section 13).
@@ -93,6 +99,19 @@ impl Default for EngineConfig {
 }
 
 impl EngineConfig {
+    /// The ceilings on connections as they hold: those of the mode, and for one download the
+    /// user's own where that is lower. A download is never left with no connection at all.
+    pub fn ceilings_in_force(&self) -> Ceilings {
+        let per_download = match self.connections_per_download_limit {
+            Some(limit) => self.ceilings.per_download.min(limit.max(1)),
+            None => self.ceilings.per_download,
+        };
+        Ceilings {
+            per_download,
+            ..self.ceilings
+        }
+    }
+
     /// Takes the numbers of a resource mode and leaves every other setting as it is: the
     /// ceilings on connections, the engine's pool and its buffers, the rate of progress events,
     /// the interval of checkpoints, and the controller's numbers and epoch. These are the
@@ -124,6 +143,7 @@ impl EngineConfig {
                 per_host: settings.connections_per_host as usize,
                 per_download: settings.connections_per_download as usize,
             },
+            connections_per_download_limit: None,
             fixed_connections: None,
             tuning: Tuning::for_mode(&settings),
             epoch: settings.epoch,
@@ -566,6 +586,33 @@ mod tests {
         }
         // Asked again, it says the same: reading the setting changes nothing.
         assert_eq!((surroundings.system_proxy)(), real);
+    }
+
+    #[test]
+    fn a_ceiling_of_the_users_own_lowers_the_one_of_the_mode_and_raises_none() {
+        let mut config = EngineConfig::for_mode(Mode::Balanced);
+        assert_eq!(config.connections_per_download_limit, None);
+        assert_eq!(config.ceilings_in_force(), config.ceilings);
+
+        for (limit, per_download) in [(1, 1), (3, 3), (8, 8), (9, 8), (usize::MAX, 8), (0, 1)] {
+            config.connections_per_download_limit = Some(limit);
+            let in_force = config.ceilings_in_force();
+            assert_eq!(in_force.per_download, per_download, "{limit}");
+            // The other two ceilings are the mode's, whatever the user says of one download.
+            assert_eq!(
+                (in_force.engine, in_force.per_host),
+                (config.ceilings.engine, config.ceilings.per_host)
+            );
+        }
+
+        // A mode that is taken leaves the user's ceiling as it is.
+        config.connections_per_download_limit = Some(3);
+        config.take_mode(Mode::Performance);
+        assert_eq!(config.connections_per_download_limit, Some(3));
+        assert_eq!(config.ceilings.per_download, 16);
+        assert_eq!(config.ceilings_in_force().per_download, 3);
+        config.take_mode(Mode::Economy);
+        assert_eq!(config.ceilings_in_force().per_download, 2);
     }
 
     #[test]

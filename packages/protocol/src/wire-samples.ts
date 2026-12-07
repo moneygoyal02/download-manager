@@ -17,6 +17,7 @@ type Result<M extends keyof MethodMap> = MethodMap[M]["result"];
 declare const address: string;
 declare const otherAddress: string;
 declare const addressOfThePage: string;
+declare const addressOfTheProxy: string;
 
 const digest = "sha-256:abababababababababababababababababababababababababababababababab";
 
@@ -137,6 +138,41 @@ export const requests = {
   computeDigest: { id: 17 } satisfies Params<"downloads.compute_digest">,
   setMode: { mode: "economy" } satisfies Params<"engine.set_mode">,
   shutdown: { mode: "pause_all" } satisfies Params<"engine.shutdown">,
+  settingsOfTheWindow: { general: { theme: "dark" } } satisfies Params<"settings.set">,
+  settingsOfTheEngine: {
+    engine: {
+      mode: "economy",
+      download_folder: "D:/Downloads",
+      // The user and the password of the proxy go with the proxy. No answer carries them back.
+      proxy: {
+        kind: "named",
+        address: addressOfTheProxy,
+        exceptions: "localhost, .example.org",
+        credentials: { user: "me", password: "secret" },
+      },
+      changed_source: "ask",
+      max_active_downloads: 2,
+      max_connections_per_download: 4,
+      history: { days: 7, entries: 500 },
+    },
+  } satisfies Params<"settings.set">,
+  settingsOfAProxyAlone: {
+    engine: { proxy: { kind: "named", address: addressOfTheProxy } },
+  } satisfies Params<"settings.set">,
+  settingsThatFollowTheSystem: {
+    engine: { proxy: { kind: "system" } },
+  } satisfies Params<"settings.set">,
+  settingsThatTakeAway: {
+    engine: {
+      proxy: { kind: "none" },
+      clear: [
+        "download_folder",
+        "max_active_downloads",
+        "max_connections_per_download",
+        "proxy_credentials",
+      ],
+    },
+  } satisfies Params<"settings.set">,
   subscribe: {
     topics: ["settings", "downloads", "progress"],
   } satisfies Params<"events.subscribe">,
@@ -276,6 +312,47 @@ export const results = {
   computeDigest: { id: 17, digest } satisfies Result<"downloads.compute_digest">,
   setMode: { mode: "economy" } satisfies Result<"engine.set_mode">,
   shutdown: { mode: "when_idle" } satisfies Result<"engine.shutdown">,
+  // An engine that runs no downloads has no settings of one, and leaves the field out.
+  settingsWithoutDownloads: {
+    general: { theme: "system", close_button: "tray" },
+  } satisfies Result<"settings.get">,
+  // One that runs them says each as it is in force. What a user may have none of is left out.
+  settings: {
+    general: { theme: "system", close_button: "tray" },
+    engine: {
+      mode: "balanced",
+      proxy: { kind: "system" },
+      changed_source: "start_over",
+      history: { days: 30, entries: 10000 },
+    },
+  } satisfies Result<"settings.get">,
+  settingsWithEverything: {
+    general: { theme: "dark", close_button: "quit" },
+    engine: {
+      mode: "economy",
+      download_folder: "D:/Downloads",
+      // That a user and a password are stored is said; what they are has no field.
+      proxy: {
+        kind: "named",
+        address: addressOfTheProxy,
+        exceptions: "localhost, .example.org",
+        credentials_stored: true,
+      },
+      changed_source: "ask",
+      max_active_downloads: 2,
+      max_connections_per_download: 4,
+      history: { days: 7, entries: 500 },
+    },
+  } satisfies Result<"settings.set">,
+  settingsWithoutAProxy: {
+    general: { theme: "light", close_button: "tray" },
+    engine: {
+      mode: "performance",
+      proxy: { kind: "none" },
+      changed_source: "start_over",
+      history: { days: 3650, entries: 0 },
+    },
+  } satisfies Result<"settings.set">,
 };
 
 /** What the engine sends without being asked. */
@@ -300,6 +377,8 @@ export const events = [
     data: { id: 17, kind: "file_exists", answers: ["rename", "overwrite", "skip"] },
   },
   { v: 1, event: "engine.mode_changed", data: { mode: "economy" } },
+  { v: 1, event: "settings.changed", data: results.settings },
+  { v: 1, event: "settings.changed", data: results.settingsWithoutDownloads },
 ] satisfies EventEnvelope[];
 
 type Get = Params<"downloads.get">;
@@ -308,6 +387,8 @@ type List = Params<"downloads.list">;
 type Remove = Params<"downloads.remove">;
 type Update = Params<"downloads.update">;
 type SetMode = Params<"engine.set_mode">;
+type SettingsSaid = Result<"settings.get">;
+type SettingsToSet = Params<"settings.set">;
 
 /** Whether a value of the type `Sample` is one the type `Type` takes. */
 type Takes<Type, Sample> = [Sample] extends [Type] ? true : false;
@@ -330,6 +411,11 @@ export type OnTheWire = [
   Taken<
     Takes<HistoryEntry, { at: number; kind: "answered"; attention: "file_exists"; answer: "skip" }>
   >,
+  Taken<Takes<SettingsSaid, typeof results.settings>>,
+  Taken<Takes<SettingsSaid, typeof results.settingsWithoutDownloads>>,
+  Taken<Takes<SettingsToSet, { engine: { proxy: { kind: "named"; address: string } } }>>,
+  Taken<Takes<SettingsToSet, { engine: { history: { days: number; entries: number } } }>>,
+  Taken<Takes<SettingsToSet, { engine: { clear: ["proxy_credentials"] } }>>,
 ];
 
 /** What the engine refuses or never sends, and the declarations do not let pass. */
@@ -370,4 +456,44 @@ export type NotOnTheWire = [
   Refused<Takes<HistoryEntry, { at: number; kind: "taken_up"; bytes: string }>>,
   // What an entry has nothing to say for is left out. It is never null.
   Refused<Takes<HistoryEntry, { at: number; kind: "new_address"; bytes: null }>>,
+  // An engine that runs no downloads says no settings of one. It does not say null.
+  Refused<Takes<SettingsSaid, typeof results.settingsWithoutDownloads & { engine: null }>>,
+  // The settings of an engine say each of them: the way of the connections is not left out.
+  Refused<
+    Takes<
+      SettingsSaid,
+      typeof results.settingsWithoutDownloads & {
+        engine: Omit<typeof results.settings.engine, "proxy">;
+      }
+    >
+  >,
+  // What is said of a proxy that is named: its address, its list, and whether a sign-in is
+  // stored. That is a yes or a no, and never the sign-in.
+  Refused<
+    Takes<
+      SettingsSaid,
+      typeof results.settingsWithoutDownloads & {
+        engine: Omit<typeof results.settings.engine, "proxy"> & {
+          proxy: { kind: "named"; address: string; exceptions: string; credentials_stored: string };
+        };
+      }
+    >
+  >,
+  // The ways of the connections are three, and a proxy that is named names its address.
+  Refused<Takes<SettingsToSet, { engine: { proxy: { kind: "script" } } }>>,
+  Refused<Takes<SettingsToSet, { engine: { proxy: { kind: "named" } } }>>,
+  // `null` takes nothing away: what the engine is to be without is named.
+  Refused<Takes<SettingsToSet, { engine: { download_folder: null } }>>,
+  // A mode cannot be taken away, and is one of three.
+  Refused<Takes<SettingsToSet, { engine: { clear: ["mode"] } }>>,
+  Refused<Takes<SettingsToSet, { engine: { mode: "turbo" } }>>,
+  // How much of the history is kept is an age and a count, both.
+  Refused<Takes<SettingsToSet, { engine: { history: { days: number } } }>>,
+  // A user and a password are both, here as for a server.
+  Refused<
+    Takes<
+      SettingsToSet,
+      { engine: { proxy: { kind: "named"; address: string; credentials: { user: string } } } }
+    >
+  >,
 ];

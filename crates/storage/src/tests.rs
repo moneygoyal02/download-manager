@@ -19,6 +19,7 @@ fn theme_patch(theme: Theme) -> SettingsPatch {
             theme: Some(theme),
             close_button: None,
         }),
+        engine: None,
     }
 }
 
@@ -47,6 +48,7 @@ async fn settings_survive_closing_and_reopening() {
             theme: Some(Theme::Dark),
             close_button: Some(CloseButton::Quit),
         }),
+        engine: None,
     };
     let after_update = database.update_settings(patch).await.unwrap();
     assert_eq!(after_update.general.theme, Theme::Dark);
@@ -69,6 +71,7 @@ async fn a_patch_changes_only_the_fields_it_names() {
             theme: None,
             close_button: Some(CloseButton::Quit),
         }),
+        engine: None,
     };
     let settings = database.update_settings(patch).await.unwrap();
 

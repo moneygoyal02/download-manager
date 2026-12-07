@@ -1172,6 +1172,29 @@ pub(crate) fn queued(connection: &Connection) -> Result<Vec<(i64, Priority)>, St
     Ok(waiting)
 }
 
+/// The downloads that wait for the user under `attention` because of `error`, in the order of
+/// their numbers, each with its priority.
+pub(crate) fn waiting_for(
+    connection: &Connection,
+    attention: AttentionKind,
+    error: ErrorCode,
+) -> Result<Vec<(i64, Priority)>, StorageError> {
+    let mut statement = connection.prepare_cached(
+        "SELECT id, priority FROM downloads
+         WHERE status = 'needs_attention' AND attention_kind = ?1 AND error_code = ?2
+         ORDER BY id",
+    )?;
+    let found = statement.query_map(params![attention.as_str(), error.as_str()], |row| {
+        Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+    })?;
+    let mut waiting = Vec::new();
+    for one in found {
+        let (id, priority) = one?;
+        waiting.push((id, priority_of(priority)));
+    }
+    Ok(waiting)
+}
+
 /// Every download on record, in the order in which they were added.
 pub(crate) fn list(connection: &Connection) -> Result<Vec<DownloadRow>, StorageError> {
     let mut statement = connection.prepare_cached(&format!("SELECT {COLUMNS} FROM downloads ORDER BY id"))?;

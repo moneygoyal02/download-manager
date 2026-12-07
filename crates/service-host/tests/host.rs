@@ -8,8 +8,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use ipc_protocol::{
-    Capability, EngineInfo, ErrorCode, EventEnvelope, HelloResult, MAX_SAFE_INTEGER, METHODS,
-    RequestEnvelope, ResponseEnvelope, Settings, Theme, method,
+    Capability, ChangedSource, EngineInfo, EngineSettings, ErrorCode, EventEnvelope, GeneralSettings,
+    HelloResult, HistoryRetention, MAX_SAFE_INTEGER, METHODS, ProxyChoice, RequestEnvelope, ResourceMode,
+    ResponseEnvelope, Settings, Theme, method,
 };
 use platform_services::{AppIdentity, AppPaths, paths};
 use serde_json::{Value, json};
@@ -106,6 +107,33 @@ fn the_handshake_negotiates_a_version_and_lists_what_the_engine_can_do() {
     assert_eq!(result.capabilities, capabilities());
     assert_eq!(result.engine_version, env!("CARGO_PKG_VERSION"));
     host.shutdown();
+}
+
+/// The settings of an engine that has been told nothing: those of the window, and where the
+/// download engine is inside those of an engine that is told nothing too (docs/phase-5a-plan.md,
+/// section 4.8). An engine that runs no downloads has no settings of one.
+fn settings_at_first() -> Settings {
+    let of_the_engine = cfg!(feature = "engine").then(|| EngineSettings {
+        mode: ResourceMode::Balanced,
+        download_folder: None,
+        // The setting of the system where the engine reads it, and no proxy where it does not.
+        proxy: if platform_services::proxy::system_setting_is_read() {
+            ProxyChoice::System
+        } else {
+            ProxyChoice::None
+        },
+        changed_source: ChangedSource::StartOver,
+        max_active_downloads: None,
+        max_connections_per_download: None,
+        history: HistoryRetention {
+            days: 30,
+            entries: 10_000,
+        },
+    });
+    Settings {
+        general: GeneralSettings::default(),
+        engine: of_the_engine,
+    }
 }
 
 /// What a build lists among its capabilities: the settings, and the downloads where the
@@ -295,6 +323,79 @@ fn a_method_this_build_does_not_serve_is_refused_as_unsupported_and_changes_noth
     host.shutdown();
 }
 
+/// The settings of the download engine are those of an engine that runs downloads. A build
+/// without one says none in `settings.get`, and refuses a patch that names some: as a whole,
+/// so that nothing of a request is written whose other part was not taken.
+#[cfg(not(feature = "engine"))]
+#[test]
+fn an_engine_that_runs_no_downloads_has_no_settings_of_one_and_takes_none() {
+    let folder = test_support::scratch_dir();
+    let host = start_in(folder.path());
+    let client = host.connect();
+    let mut events = client.take_events().unwrap();
+
+    run(async {
+        assert!(hello_as(&client, "ui").await.ok);
+        let subscribed = json!({ "topics": ["settings"] });
+        assert!(call(&client, 2, method::EVENTS_SUBSCRIBE, subscribed).await.ok);
+
+        // The answer has no field for them at all: it is left out, and not null.
+        let said = call(&client, 3, method::SETTINGS_GET, Value::Null)
+            .await
+            .result
+            .unwrap();
+        assert_eq!(
+            said,
+            json!({ "general": { "theme": "system", "close_button": "tray" } })
+        );
+
+        for (id, patch) in [
+            json!({ "engine": { "mode": "economy" } }),
+            json!({ "engine": {} }),
+            json!({ "general": { "theme": "dark" }, "engine": { "max_active_downloads": 1 } }),
+            json!({ "engine": { "proxy": { "kind": "none" } } }),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let response = call(&client, 10 + id as u64, method::SETTINGS_SET, patch.clone()).await;
+            assert_eq!(error_code(&response), ErrorCode::Unsupported, "{patch}");
+            let error = response.error.unwrap();
+            assert!(!error.retryable, "{patch}: asking again would not help");
+            assert_eq!(
+                error.message,
+                "this engine build runs no downloads and has no settings of a download engine: \
+                 `engine` is not taken"
+            );
+        }
+        // Parameters are judged first, so that a client learns of its own mistake too.
+        let response = call(
+            &client,
+            20,
+            method::SETTINGS_SET,
+            json!({ "engine": { "mode": "turbo" } }),
+        )
+        .await;
+        assert_eq!(error_code(&response), ErrorCode::BadRequest);
+
+        // Nothing of any of them was written, and nobody was told of a change.
+        assert!(next_event(&mut events).await.is_none());
+        let settings: Settings = result_of(call(&client, 21, method::SETTINGS_GET, Value::Null).await);
+        assert_eq!(settings, Settings::default());
+    });
+    host.shutdown();
+
+    // And nothing is in the database for the next run to find.
+    let reopened = start_in(folder.path());
+    let client = reopened.connect();
+    let settings: Settings = run(async {
+        hello_as(&client, "ui").await;
+        result_of(call(&client, 2, method::SETTINGS_GET, Value::Null).await)
+    });
+    assert_eq!(settings, Settings::default());
+    reopened.shutdown();
+}
+
 /// With the download engine inside, one method of the downloads still waits for the step that
 /// brings it: the digest of a completed file on request (step 9 of Phase 5A). It is refused in
 /// the word for that, after its parameters and the role have been judged; every other method is
@@ -444,7 +545,7 @@ fn the_browser_role_cannot_read_or_change_anything() {
         hello_as(&observer, "ui").await;
         result_of(call(&observer, 2, method::SETTINGS_GET, Value::Null).await)
     });
-    assert_eq!(settings, Settings::default());
+    assert_eq!(settings, settings_at_first());
     reopened.shutdown();
 }
 
@@ -532,7 +633,17 @@ fn an_empty_patch_changes_nothing_and_announces_nothing() {
 
         let settings: Settings = result_of(call(&client, 3, method::SETTINGS_SET, json!({})).await);
 
-        assert_eq!(settings, Settings::default());
+        assert_eq!(settings, settings_at_first());
+        assert!(next_event(&mut events).await.is_none());
+        // A patch whose parts name nothing is as empty as one without parts.
+        let patch = json!({ "general": {}, "engine": { "clear": [] } });
+        let response = call(&client, 4, method::SETTINGS_SET, patch).await;
+        if cfg!(feature = "engine") {
+            assert_eq!(result_of::<Settings>(response), settings_at_first());
+        } else {
+            // An engine that runs no downloads takes no part for one, however little it says.
+            assert_eq!(error_code(&response), ErrorCode::Unsupported);
+        }
         assert!(next_event(&mut events).await.is_none());
     });
     host.shutdown();

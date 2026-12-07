@@ -20,11 +20,13 @@ use std::time::{Duration, Instant};
 
 use download_engine::{ProxySetting, SpanLimits};
 use ipc_protocol::{
-    AddBatchResult, AnswerKind, AttentionKind, AttentionRequired, BatchItem, Capability, ConflictPolicy,
-    DigestOrigin, DownloadDetail, DownloadState, DownloadSummary, EngineInfo, ErrorBody, ErrorCode,
-    EventEnvelope, FilePart, HelloResult, HistoryEntry, HistoryKind, IdsResult, IntegrityLevel, ListResult,
-    ModeChanged, Priority, ProbeResult, ProgressData, RangeSupport, RequestEnvelope, ResourceMode,
-    ResponseEnvelope, ShutdownMode, ShutdownResult, TopicsResult, method,
+    AddBatchResult, AnswerKind, AttentionKind, AttentionRequired, BatchItem, Capability, ChangedSource,
+    CloseButton, ConflictPolicy, DigestOrigin, DownloadDetail, DownloadState, DownloadSummary, EngineInfo,
+    EngineSettings, EngineSettingsPatch, ErrorBody, ErrorCode, EventEnvelope, FilePart, GeneralSettings,
+    HelloResult, HistoryEntry, HistoryKind, HistoryRetention, IdsResult, IntegrityLevel, ListResult,
+    ModeChanged, Priority, ProbeResult, ProgressData, ProxyChoice, RangeSupport, RequestEnvelope,
+    ResourceMode, ResponseEnvelope, Settings, SettingsPatch, ShutdownMode, ShutdownResult, Theme,
+    TopicsResult, method,
 };
 use platform_services::keys::{KeptKey, KeyFile};
 use platform_services::{AppIdentity, AppPaths, LockError, paths};
@@ -34,7 +36,8 @@ use service_host::{EngineClient, HostConfig, HostError, InProcessClient, Service
 use storage::SecretKey;
 use test_support::encoding::base64;
 use test_support::{
-    Content, FileResource, Limits, Options, Reply, Request, TempDir, TestServer, scratch_dir, sha256_of_file,
+    Content, FileResource, Limits, Offered, Options, ProxyOptions, Reply, Request, TempDir, TestProxy,
+    TestServer, scratch_dir, sha256_of_file,
 };
 use tokio::sync::mpsc;
 
@@ -195,7 +198,7 @@ enum Heard {
     Numbers(ProgressData),
     Attention(AttentionRequired),
     Mode(ResourceMode),
-    Settings,
+    Settings(Settings),
 }
 
 impl Heard {
@@ -208,7 +211,7 @@ impl Heard {
             "download.progress" => Self::Numbers(serde_json::from_value(data).unwrap()),
             "attention.required" => Self::Attention(serde_json::from_value(data).unwrap()),
             "engine.mode_changed" => Self::Mode(serde_json::from_value::<ModeChanged>(data).unwrap().mode),
-            "settings.changed" => Self::Settings,
+            "settings.changed" => Self::Settings(serde_json::from_value(data).unwrap()),
             other => panic!("an event this test does not know: {other}"),
         }
     }
@@ -217,7 +220,7 @@ impl Heard {
     fn row(&self) -> Option<&DownloadSummary> {
         match self {
             Self::Added(row) | Self::Updated(row) | Self::Removed(row) => Some(row),
-            Self::Numbers(_) | Self::Attention(_) | Self::Mode(_) | Self::Settings => None,
+            Self::Numbers(_) | Self::Attention(_) | Self::Mode(_) | Self::Settings(_) => None,
         }
     }
 
@@ -282,7 +285,7 @@ fn places_given(heard: &[Heard]) -> (usize, Vec<u64>) {
             Heard::Removed(row) => {
                 at_work.remove(&row.id);
             }
-            Heard::Numbers(_) | Heard::Attention(_) | Heard::Mode(_) | Heard::Settings => {}
+            Heard::Numbers(_) | Heard::Attention(_) | Heard::Mode(_) | Heard::Settings(_) => {}
         }
         most = most.max(at_work.len());
     }
@@ -2164,12 +2167,17 @@ fn what_a_download_cannot_be_given_is_refused_and_nothing_is_put_on_record() {
         let mut session = Session::connect(&host, &["downloads"]).await;
         let folder = lab.folder();
         for (options, code, said) in [
-            // No folder: the settings will name one, and nothing is guessed until then.
-            (None, ErrorCode::Unsupported, "options.folder has to be given"),
+            // No folder, and the settings name none either: nothing is guessed. (Where the
+            // settings name one, the download goes there: see the tests of the settings.)
+            (
+                None,
+                ErrorCode::PathInvalid,
+                "the download has no folder to go into",
+            ),
             (
                 Some(json!({})),
-                ErrorCode::Unsupported,
-                "options.folder has to be given",
+                ErrorCode::PathInvalid,
+                "the download has no folder to go into",
             ),
             (
                 Some(json!({ "folder": "downloads" })),
@@ -2672,6 +2680,25 @@ fn a_preflight_says_what_the_server_says_and_puts_nothing_on_record() {
     host.shutdown();
 }
 
+/// Puts the engine of the lab back into the mode of an engine that is told nothing, between
+/// two runs of a host. The mode is a setting since step 8 of Phase 5A and outlasts the run it
+/// was set in; a test that used one mode to arrange its first run and wants its second run as
+/// an engine starts it says so here.
+fn the_next_run_is_balanced_again(lab: &Lab) {
+    let database = storage::Database::open(&lab.paths().database_file()).unwrap();
+    run(async {
+        let balanced = SettingsPatch {
+            general: None,
+            engine: Some(EngineSettingsPatch {
+                mode: Some(ResourceMode::Balanced),
+                ..EngineSettingsPatch::default()
+            }),
+        };
+        database.update_settings(balanced).await.unwrap();
+    });
+    database.close();
+}
+
 /// Writes to the database of the lab between two runs of a host: what only a run that ended
 /// without warning leaves on record.
 fn between_runs(lab: &Lab, patches: Vec<(i64, storage::DownloadPatch)>) {
@@ -2879,10 +2906,14 @@ fn after_a_start_the_downloads_of_the_run_before_are_taken_up_in_their_order() {
     let asked_before = slow.requests().len();
     let asked_of_the_other = quick.requests().len();
 
-    // The second run, in the Balanced mode: three places.
+    // The second run, in the Balanced mode: three places. The first run was in Economy when it
+    // ended, and an engine starts in the mode its settings hold: they are told Balanced again.
+    the_next_run_is_balanced_again(&lab);
     let host = lab.start();
     run(async {
         let session = Session::connect(&host, &["downloads"]).await;
+        let info: EngineInfo = session.ok(method::ENGINE_INFO, Value::Null).await;
+        assert_eq!(info.mode, Some(ResourceMode::Balanced));
         // Everything that was to run is taken up without a word from anybody.
         let everyone = [1, 2, 3, 4, 5];
         let deadline = Instant::now() + PATIENCE;
@@ -5634,4 +5665,1532 @@ fn a_host_that_is_told_nothing_has_the_system_keep_the_key_in_the_data_folder() 
     });
     host.shutdown();
     assert!(!key_file.exists());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The settings of the engine (docs/phase-5a-plan.md, section 4.8; step 8 of the phase)
+// ---------------------------------------------------------------------------------------------
+
+/// The settings of an engine of these tests that has been told nothing: the host of a lab
+/// gives its engine no proxy ([`Lab::config`]).
+fn settings_at_first() -> Settings {
+    Settings {
+        general: GeneralSettings::default(),
+        engine: Some(EngineSettings {
+            mode: ResourceMode::Balanced,
+            download_folder: None,
+            proxy: ProxyChoice::None,
+            changed_source: ChangedSource::StartOver,
+            max_active_downloads: None,
+            max_connections_per_download: None,
+            history: HistoryRetention {
+                days: 30,
+                entries: 10_000,
+            },
+        }),
+    }
+}
+
+async fn settings_of(session: &Session) -> Settings {
+    session.ok(method::SETTINGS_GET, Value::Null).await
+}
+
+/// Changes settings of the engine, and gives them as they are afterwards.
+async fn set(session: &Session, engine: Value) -> EngineSettings {
+    let settings: Settings = session
+        .ok(method::SETTINGS_SET, json!({ "engine": engine }))
+        .await;
+    settings
+        .engine
+        .expect("an engine that runs downloads says its settings")
+}
+
+/// Why a change to the settings of the engine was refused that has to be.
+async fn not_set(session: &Session, engine: Value) -> ErrorBody {
+    session
+        .refused(method::SETTINGS_SET, json!({ "engine": engine }))
+        .await
+}
+
+#[test]
+fn the_settings_of_the_engine_are_said_changed_and_kept_for_the_next_run() {
+    let lab = Lab::new();
+    let folder = lab.folder();
+    let host = lab.start();
+
+    let left = run(async {
+        let mut session = Session::connect(&host, &["settings"]).await;
+        // An engine that has been told nothing says what it does.
+        assert_eq!(settings_of(&session).await, settings_at_first());
+
+        // Everything at once, with a setting of the window beside it.
+        let patch = json!({
+            "general": { "theme": "dark" },
+            "engine": {
+                "mode": "economy",
+                "download_folder": folder,
+                "proxy": {
+                    "kind": "named",
+                    "address": "HTTP://Proxy.Example:3128/",
+                    "exceptions": "localhost; *.Example.org 10.0.0.0/8"
+                },
+                "changed_source": "ask",
+                "max_active_downloads": 2,
+                "max_connections_per_download": 4,
+                "history": { "days": 7, "entries": 500 }
+            }
+        });
+        let changed: Settings = session.ok(method::SETTINGS_SET, patch).await;
+        let expected = Settings {
+            general: GeneralSettings {
+                theme: Theme::Dark,
+                ..GeneralSettings::default()
+            },
+            engine: Some(EngineSettings {
+                mode: ResourceMode::Economy,
+                download_folder: Some(folder.clone()),
+                // As the engine reads them: the proxy by its kind, host and port, and the list
+                // as the engine writes one.
+                proxy: ProxyChoice::Named {
+                    address: "http://proxy.example:3128".to_owned(),
+                    exceptions: "localhost, *.example.org, 10.0.0.0/8".to_owned(),
+                    credentials_stored: false,
+                },
+                changed_source: ChangedSource::Ask,
+                max_active_downloads: Some(2),
+                max_connections_per_download: Some(4),
+                history: HistoryRetention {
+                    days: 7,
+                    entries: 500,
+                },
+            }),
+        };
+        assert_eq!(changed, expected);
+        // Whoever follows the settings is told the mode, as `engine.set_mode` tells it, and
+        // then the settings as they are: once, and nothing else.
+        assert_eq!(
+            session.hear_for(Duration::from_millis(300)).await,
+            [
+                Heard::Mode(ResourceMode::Economy),
+                Heard::Settings(expected.clone())
+            ]
+        );
+        assert_eq!(settings_of(&session).await, expected);
+        let info: EngineInfo = session.ok(method::ENGINE_INFO, Value::Null).await;
+        assert_eq!(info.mode, Some(ResourceMode::Economy));
+
+        // A patch names what is to change, and the rest stays: a setting of the window alone,
+        // and one of the engine alone.
+        let changed: Settings = session
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "general": { "close_button": "quit" } }),
+            )
+            .await;
+        let mut expected = expected;
+        expected.general.close_button = CloseButton::Quit;
+        assert_eq!(changed, expected);
+        let of_the_engine = set(&session, json!({ "max_active_downloads": 1 })).await;
+        expected.engine.as_mut().unwrap().max_active_downloads = Some(1);
+        assert_eq!(Some(&of_the_engine), expected.engine.as_ref());
+        let told = session.hear_for(Duration::from_millis(300)).await;
+        assert_eq!(told.len(), 2, "{told:#?}");
+        assert_eq!(told[1], Heard::Settings(expected.clone()));
+
+        // `engine.set_mode` sets the same setting, and says both.
+        let mode: ModeChanged = session
+            .ok(method::ENGINE_SET_MODE, json!({ "mode": "performance" }))
+            .await;
+        assert_eq!(mode.mode, ResourceMode::Performance);
+        expected.engine.as_mut().unwrap().mode = ResourceMode::Performance;
+        assert_eq!(settings_of(&session).await, expected);
+        assert_eq!(
+            session.hear_for(Duration::from_millis(300)).await,
+            [
+                Heard::Mode(ResourceMode::Performance),
+                Heard::Settings(expected.clone())
+            ]
+        );
+        // The mode it is in already, by either way: by the settings it is a request like any
+        // other and is told as one; nobody is told of a mode that has not changed.
+        let again = set(&session, json!({ "mode": "performance" })).await;
+        assert_eq!(Some(&again), expected.engine.as_ref());
+        assert_eq!(
+            session.hear_for(Duration::from_millis(300)).await,
+            [Heard::Settings(expected.clone())]
+        );
+
+        // What is taken away is named, and is what an engine does that is told nothing.
+        let cleared = set(
+            &session,
+            json!({ "clear": ["download_folder", "max_active_downloads", "max_connections_per_download"] }),
+        )
+        .await;
+        {
+            let engine = expected.engine.as_mut().unwrap();
+            engine.download_folder = None;
+            engine.max_active_downloads = None;
+            engine.max_connections_per_download = None;
+        }
+        assert_eq!(Some(&cleared), expected.engine.as_ref());
+        expected
+    });
+    host.shutdown();
+
+    // The next run is in the mode and under the settings that were left, before anybody says
+    // a word: whoever asks about the engine at once is told that mode.
+    let host = lab.start();
+    run(async {
+        let session = Session::connect(&host, &["settings"]).await;
+        let info: EngineInfo = session.ok(method::ENGINE_INFO, Value::Null).await;
+        assert_eq!(info.mode, Some(ResourceMode::Performance));
+        assert_eq!(settings_of(&session).await, left);
+    });
+    host.shutdown();
+}
+
+#[test]
+fn what_the_settings_of_the_engine_cannot_be_given_is_refused_and_nothing_is_changed() {
+    let lab = Lab::new();
+    let a_file = lab.downloads().join("a-file");
+    std::fs::write(&a_file, b"not a folder").unwrap();
+    let missing = lab.downloads().join("not-there");
+    let host = lab.start();
+    let named = |more: Value| {
+        let mut proxy = json!({ "kind": "named", "address": "http://proxy.example:3128" });
+        for (field, value) in more.as_object().unwrap() {
+            proxy[field] = value.clone();
+        }
+        json!({ "proxy": proxy })
+    };
+
+    run(async {
+        let mut session = Session::connect(&host, &["settings", "downloads"]).await;
+        for (engine, code, said) in [
+            // A folder: absolute, there, and a folder.
+            (
+                json!({ "download_folder": "downloads" }),
+                ErrorCode::PathInvalid,
+                "engine.download_folder must be an absolute path",
+            ),
+            (
+                json!({ "download_folder": missing.to_str().unwrap() }),
+                ErrorCode::PathInvalid,
+                "engine.download_folder: the destination folder does not exist",
+            ),
+            (
+                json!({ "download_folder": a_file.to_str().unwrap() }),
+                ErrorCode::PathInvalid,
+                "engine.download_folder: the destination is not a folder",
+            ),
+            // A proxy: its kind, its host and its port, and nothing behind them.
+            (
+                named(json!({ "address": "proxy.example:3128" })),
+                ErrorCode::BadRequest,
+                "engine.proxy.address: the address of a proxy begins with its kind: http://, https:// or socks5://",
+            ),
+            (
+                named(json!({ "address": "ftp://proxy.example:21" })),
+                ErrorCode::BadRequest,
+                "engine.proxy.address: `ftp` is not a kind of proxy the engine can use: it uses http, https and socks5",
+            ),
+            (
+                named(json!({ "address": "http://proxy.example" })),
+                ErrorCode::BadRequest,
+                "engine.proxy.address: the address of the proxy names no port",
+            ),
+            (
+                named(json!({ "address": "http://proxy.example:0" })),
+                ErrorCode::BadRequest,
+                "engine.proxy.address: the port of the proxy is a number from 1 to 65535",
+            ),
+            (
+                named(json!({ "address": "http://someone:hunter2@proxy.example:3128/path?q=hunter2" })),
+                ErrorCode::BadRequest,
+                "engine.proxy.address: the address of a proxy ends with its port",
+            ),
+            // The hosts that are reached without it: each an entry the engine reads.
+            (
+                named(json!({ "exceptions": "localhost, http://intranet.example" })),
+                ErrorCode::BadRequest,
+                "engine.proxy.exceptions: `http://intranet.example` in the list of hosts that need no proxy",
+            ),
+            (
+                named(json!({ "exceptions": "192.168.1" })),
+                ErrorCode::BadRequest,
+                "engine.proxy.exceptions: `192.168.1` in the list of hosts that need no proxy",
+            ),
+            // A user and a password that are written into the address are given, and cannot
+            // be taken away in the same breath.
+            (
+                json!({
+                    "proxy": { "kind": "named", "address": "http://someone:hunter2@proxy.example:3128" },
+                    "clear": ["proxy_credentials"]
+                }),
+                ErrorCode::BadRequest,
+                "proxy_credentials cannot be given a value and be cleared in one request",
+            ),
+            // What the types and their limits refuse is refused before the engine is asked.
+            (
+                json!({ "max_active_downloads": 0 }),
+                ErrorCode::BadRequest,
+                "engine.max_active_downloads must be between 1 and 5",
+            ),
+            (
+                json!({ "max_connections_per_download": 17 }),
+                ErrorCode::BadRequest,
+                "engine.max_connections_per_download must be between 1 and 16",
+            ),
+            (
+                json!({ "history": { "days": 0, "entries": 10 } }),
+                ErrorCode::BadRequest,
+                "engine.history.days must be between 1 and 3650",
+            ),
+            (
+                json!({ "mode": "turbo" }),
+                ErrorCode::BadRequest,
+                "invalid parameters: unknown variant",
+            ),
+            (
+                json!({ "proxy": { "kind": "none", "address": "http://proxy.example:3128" } }),
+                ErrorCode::BadRequest,
+                "only a proxy of the kind `named` takes an address",
+            ),
+        ] {
+            let error = not_set(&session, engine.clone()).await;
+            assert_eq!(error.code, code, "{engine}: {}", error.message);
+            assert!(error.message.contains(said), "{engine}: {}", error.message);
+            assert!(!error.message.contains("hunter2"), "{}", error.message);
+            assert!(!error.retryable, "{engine}");
+        }
+
+        // A request is taken as a whole or not at all: a good setting of the window, and good
+        // settings of the engine, beside one that is refused.
+        let error = session
+            .refused(
+                method::SETTINGS_SET,
+                json!({
+                    "general": { "theme": "dark" },
+                    "engine": {
+                        "mode": "economy",
+                        "max_active_downloads": 1,
+                        "download_folder": missing.to_str().unwrap()
+                    }
+                }),
+            )
+            .await;
+        assert_eq!(error.code, ErrorCode::PathInvalid);
+
+        // Nothing was changed by any of it, and nobody was told anything.
+        assert_eq!(settings_of(&session).await, settings_at_first());
+        let info: EngineInfo = session.ok(method::ENGINE_INFO, Value::Null).await;
+        assert_eq!(info.mode, Some(ResourceMode::Balanced));
+        assert_eq!(session.hear_for(Duration::from_millis(200)).await, []);
+
+        // The setting of the system for proxies can be followed where this build reads it, and
+        // is refused where it does not: an engine that followed it there would let every
+        // download wait.
+        let follows = json!({ "proxy": { "kind": "system" } });
+        if platform_services::proxy::system_setting_is_read() {
+            assert_eq!(set(&session, follows).await.proxy, ProxyChoice::System);
+            assert_eq!(
+                set(&session, json!({ "proxy": { "kind": "none" } })).await.proxy,
+                ProxyChoice::None
+            );
+        } else {
+            let error = not_set(&session, follows).await;
+            assert_eq!(error.code, ErrorCode::Unsupported);
+            assert!(error.message.contains("engine.proxy"), "{}", error.message);
+            assert_eq!(settings_of(&session).await, settings_at_first());
+        }
+    });
+    host.shutdown();
+
+    // And nothing of what was refused is there for the next run.
+    let host = lab.start();
+    run(async {
+        let session = Session::connect(&host, &[]).await;
+        assert_eq!(settings_of(&session).await, settings_at_first());
+    });
+    host.shutdown();
+    assert!(!lab.anything_on_the_disk_holds("hunter2"));
+}
+
+#[test]
+fn a_download_that_names_no_folder_goes_into_the_one_of_the_settings() {
+    let content = Content::new(9300, 120 * KIB);
+    let server = server(content);
+    let lab = Lab::new();
+    let of_the_settings = lab.other_folder();
+    let folder = of_the_settings.to_str().unwrap().to_owned();
+    let host = lab.start();
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        // The settings name no folder: a download has to name its own.
+        let error = session
+            .refused(method::DOWNLOADS_ADD, json!({ "url": server.url("/a.bin") }))
+            .await;
+        assert_eq!(error.code, ErrorCode::PathInvalid);
+
+        let changed = set(&session, json!({ "download_folder": folder })).await;
+        assert_eq!(changed.download_folder.as_deref(), Some(folder.as_str()));
+
+        // Without options, and with options that name no folder: into the one of the settings.
+        let plain: DownloadSummary = session
+            .ok(method::DOWNLOADS_ADD, json!({ "url": server.url("/a.bin") }))
+            .await;
+        assert_eq!(plain.folder, folder);
+        let with_options: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_ADD,
+                json!({ "url": server.url("/b.bin"), "options": { "priority": "high" } }),
+            )
+            .await;
+        assert_eq!(with_options.folder, folder);
+        // A batch likewise.
+        let batch: AddBatchResult = session
+            .ok(
+                method::DOWNLOADS_ADD_BATCH,
+                json!({ "urls": [server.url("/c.bin"), server.url("/d.bin")] }),
+            )
+            .await;
+        let of_the_batch = all_added(&batch);
+        assert!(of_the_batch.iter().all(|row| row.folder == folder));
+        // A folder of its own goes before the one of the settings.
+        let own = session.add(&lab, &server.url("/own.bin"), json!({})).await;
+        assert_eq!(own.folder, lab.folder());
+
+        let ids: Vec<u64> = [plain.id, with_options.id, own.id]
+            .into_iter()
+            .chain(of_the_batch.iter().map(|row| row.id))
+            .collect();
+        session.until_all(&ids, DownloadState::Completed).await;
+        for name in ["a.bin", "b.bin", "c.bin", "d.bin"] {
+            assert_file_is(&of_the_settings.join(name), content);
+        }
+        assert_file_is(&lab.downloads().join("own.bin"), content);
+        assert_eq!(lab.files(), ["own.bin"]);
+
+        // The folder is looked at again when a download is added: one that is gone by then
+        // refuses the download, and nothing is put on record.
+        let short_lived = lab.downloads().join("short-lived");
+        std::fs::create_dir(&short_lived).unwrap();
+        set(
+            &session,
+            json!({ "download_folder": short_lived.to_str().unwrap() }),
+        )
+        .await;
+        std::fs::remove_dir(&short_lived).unwrap();
+        let error = session
+            .refused(method::DOWNLOADS_ADD, json!({ "url": server.url("/e.bin") }))
+            .await;
+        assert_eq!(error.code, ErrorCode::PathInvalid);
+        assert_eq!(error.message, "the destination folder does not exist");
+
+        // Taken away, there is none again.
+        let cleared = set(&session, json!({ "clear": ["download_folder"] })).await;
+        assert_eq!(cleared.download_folder, None);
+        let error = session
+            .refused(method::DOWNLOADS_ADD, json!({ "url": server.url("/f.bin") }))
+            .await;
+        assert_eq!(error.code, ErrorCode::PathInvalid);
+        assert!(
+            error.message.contains("engine.download_folder"),
+            "{}",
+            error.message
+        );
+        // The five that were taken are on record, and none of those that were refused.
+        assert_eq!(session.list().await.len(), 5);
+    });
+    host.shutdown();
+}
+
+#[test]
+fn no_more_downloads_are_at_work_than_the_settings_allow() {
+    // A file takes a little over half a second: three requests, a quarter of a second apart.
+    let content = Content::new(9310, 160 * KIB);
+    let lab = Lab::new();
+    let host = lab.start();
+    /// Adds `count` downloads of files of `server` under names that begin with `name`, each
+    /// on one connection, and gives their numbers.
+    async fn add_some(
+        session: &Session,
+        lab: &Lab,
+        server: &TestServer,
+        name: &str,
+        count: usize,
+    ) -> Vec<u64> {
+        let urls: Vec<String> = (0..count)
+            .map(|number| server.url(&format!("/{name}-{number}.bin")))
+            .collect();
+        let batch: AddBatchResult = session
+            .ok(
+                method::DOWNLOADS_ADD_BATCH,
+                json!({ "urls": urls, "options": lab.options(json!({ "max_connections": 1 })) }),
+            )
+            .await;
+        all_added(&batch).iter().map(|row| row.id).collect()
+    }
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+
+        // Balanced allows three at work. The user allows two.
+        let changed = set(&session, json!({ "max_active_downloads": 2 })).await;
+        assert_eq!(changed.max_active_downloads, Some(2));
+        let server = slow_server(content);
+        let ids = add_some(&session, &lab, &server, "two", 6).await;
+        let heard = session.until_all(&ids, DownloadState::Completed).await;
+        let (most, order) = places_given(&heard);
+        assert_eq!(most, 2);
+        // Places went in the order of asking, as under a ceiling of the mode.
+        for (position, id) in order.iter().enumerate() {
+            let asked = ids.iter().position(|known| known == id).unwrap();
+            assert!(position.abs_diff(asked) < 2, "{order:?}");
+        }
+        // By what the server saw: two files were being asked for at once, and never three.
+        assert_eq!(most_asked_for_at_once(&server.requests()), 2);
+
+        // A ceiling of the user's own raises none of the mode: five are allowed by the user,
+        // and three by Balanced.
+        let changed = set(&session, json!({ "max_active_downloads": 5 })).await;
+        assert_eq!(changed.max_active_downloads, Some(5));
+        let server = slow_server(content);
+        let ids = add_some(&session, &lab, &server, "three", 6).await;
+        let heard = session.until_all(&ids, DownloadState::Completed).await;
+        assert_eq!(places_given(&heard).0, 3);
+        assert_eq!(most_asked_for_at_once(&server.requests()), 3);
+        // Under a mode that allows five it is the mode's again: the two ceilings are the
+        // lower of the two, whichever that is.
+        let _: ModeChanged = session
+            .ok(method::ENGINE_SET_MODE, json!({ "mode": "performance" }))
+            .await;
+        let changed = set(&session, json!({ "max_active_downloads": 4 })).await;
+        assert_eq!(
+            (changed.mode, changed.max_active_downloads),
+            (ResourceMode::Performance, Some(4))
+        );
+        let server = slow_server(content);
+        let ids = add_some(&session, &lab, &server, "four", 8).await;
+        let heard = session.until_all(&ids, DownloadState::Completed).await;
+        assert_eq!(places_given(&heard).0, 4);
+        assert_eq!(most_asked_for_at_once(&server.requests()), 4);
+
+        // A ceiling that falls takes no place away: the four that are at work go on to their
+        // end, and the fifth is given a place when all of them have ended.
+        let server = slow_server(content);
+        let ids = add_some(&session, &lab, &server, "falls", 5).await;
+        let mut heard = session.until_all(&ids[..4], DownloadState::Downloading).await;
+        let changed = set(&session, json!({ "max_active_downloads": 1 })).await;
+        assert_eq!(changed.max_active_downloads, Some(1));
+        heard.extend(session.until_state(ids[4], DownloadState::Connecting).await);
+        let fifth_began = heard
+            .iter()
+            .position(|event| event.says(ids[4], DownloadState::Connecting))
+            .unwrap();
+        for id in &ids[..4] {
+            let states = states_of(&heard, *id);
+            assert!(
+                states
+                    .iter()
+                    .all(|state| has_a_place(*state) || *state == DownloadState::Completed),
+                "download {id}: {states:?}"
+            );
+            assert!(
+                heard[..fifth_began]
+                    .iter()
+                    .any(|event| event.says(*id, DownloadState::Completed)),
+                "download {id} was at work when the fifth was given a place"
+            );
+        }
+        session.until_state(ids[4], DownloadState::Completed).await;
+
+        // One that rises gives the places that are free at once: taken away, the mode's five.
+        let server = slow_server(content);
+        let ids = add_some(&session, &lab, &server, "rises", 3).await;
+        session.until_state(ids[0], DownloadState::Downloading).await;
+        assert_eq!(
+            session.states().await[&ids[1]],
+            DownloadState::Queued,
+            "one place, and the first download has it"
+        );
+        let cleared = set(&session, json!({ "clear": ["max_active_downloads"] })).await;
+        assert_eq!(cleared.max_active_downloads, None);
+        let heard = session.until_all(&ids, DownloadState::Completed).await;
+        let first_ended = heard
+            .iter()
+            .position(|event| event.says(ids[0], DownloadState::Completed))
+            .unwrap();
+        for id in &ids[1..] {
+            assert!(
+                heard[..first_ended]
+                    .iter()
+                    .any(|event| event.says(*id, DownloadState::Downloading)),
+                "download {id} waited for the first to end"
+            );
+        }
+
+        // What the next run is to start under: Economy has one place, and the user allows two.
+        let left = set(&session, json!({ "mode": "economy", "max_active_downloads": 2 })).await;
+        assert_eq!(
+            (left.mode, left.max_active_downloads),
+            (ResourceMode::Economy, Some(2))
+        );
+    });
+    host.shutdown();
+
+    // An engine starts under the ceilings its settings hold: one at work, from the first
+    // download on.
+    let host = lab.start();
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let server = slow_server(content);
+        let ids = add_some(&session, &lab, &server, "later", 3).await;
+        let heard = session.until_all(&ids, DownloadState::Completed).await;
+        assert_eq!(places_given(&heard).0, 1);
+        assert_eq!(most_asked_for_at_once(&server.requests()), 1);
+        // And under the mode's own when the user's is the higher: Balanced, and two.
+        let _ = set(&session, json!({ "mode": "balanced" })).await;
+        let server = slow_server(content);
+        let ids = add_some(&session, &lab, &server, "last", 4).await;
+        let heard = session.until_all(&ids, DownloadState::Completed).await;
+        assert_eq!(places_given(&heard).0, 2);
+    });
+    host.shutdown();
+}
+
+#[test]
+fn no_download_has_more_connections_than_the_settings_allow() {
+    let content = Content::new(9320, 4 * 1024 * KIB);
+    let server = slow_server(content);
+    let lab = Lab::new();
+    let config = || {
+        let mut config = lab.config();
+        // Four connections from the start, and nothing that decides about them but the limits.
+        config.engine.fixed_connections = Some(4);
+        config.engine.smallest_segment = SPAN;
+        config.engine.watch_interval = Duration::from_millis(20);
+        config
+    };
+    /// The connections a server has open, looked at for a third of a second: the most.
+    async fn most_open_for_a_while(server: &TestServer) -> usize {
+        let mut most = 0;
+        for _ in 0..33 {
+            most = most.max(server.open_connections());
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        most
+    }
+
+    let host = ServiceHost::start(config()).unwrap();
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let mut numbers = Session::connect(&host, &["progress"]).await;
+        let id = session.add(&lab, &server.url("/wide.bin"), json!({})).await.id;
+        eventually("four connections", || server.open_connections() == 4).await;
+
+        // Fewer for every download: nothing is closed for it. Each connection ends when it has
+        // finished its piece, and is not replaced.
+        let changed = set(&session, json!({ "max_connections_per_download": 2 })).await;
+        assert_eq!(changed.max_connections_per_download, Some(2));
+        eventually("two connections", || server.open_connections() == 2).await;
+        assert_eq!(most_open_for_a_while(&server).await, 2);
+        // The numbers of the download say the same, and its record has no number of its own.
+        numbers
+            .until("the numbers to say two connections", |heard| {
+                matches!(heard, Heard::Numbers(said) if said.rows.iter().any(|row| row.id() == id && row.connections() == 2))
+            })
+            .await;
+        assert_eq!(session.get(id).await.max_connections, None);
+
+        // A number of its own below the ceiling holds. One above it does not raise the
+        // ceiling: the download has as many as the settings allow.
+        let _: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": id, "max_connections": 1 }),
+            )
+            .await;
+        eventually("one connection", || server.open_connections() == 1).await;
+        let _: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": id, "max_connections": 3 }),
+            )
+            .await;
+        eventually("two connections again", || server.open_connections() == 2).await;
+        assert_eq!(most_open_for_a_while(&server).await, 2);
+
+        // Taken away, the download has as many as the mode allows and as it was given: three.
+        let cleared = set(&session, json!({ "clear": ["max_connections_per_download"] })).await;
+        assert_eq!(cleared.max_connections_per_download, None);
+        eventually("three connections", || server.open_connections() == 3).await;
+        let _: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": id, "clear": ["max_connections"] }),
+            )
+            .await;
+        eventually("four connections again", || server.open_connections() == 4).await;
+
+        session.until_state(id, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("wide.bin"), content);
+        // Nothing was broken off and nothing was fetched twice on the way down or up.
+        let coverage = server.content_coverage(content.len());
+        assert!(coverage.is_exact(), "{coverage:?}");
+
+        // What the next run is to start under.
+        let left = set(&session, json!({ "max_connections_per_download": 3 })).await;
+        assert_eq!(left.max_connections_per_download, Some(3));
+    });
+    host.shutdown();
+
+    // An engine starts under the ceiling its settings hold: a download has three connections
+    // from its first moment to its last, and never the four it would have without it.
+    let smaller = Content::new(9321, 1024 * KIB);
+    let later = slow_server(smaller);
+    let host = ServiceHost::start(config()).unwrap();
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        assert_eq!(
+            settings_of(&session)
+                .await
+                .engine
+                .unwrap()
+                .max_connections_per_download,
+            Some(3)
+        );
+        let id = session.add(&lab, &later.url("/later.bin"), json!({})).await.id;
+        session.until_state(id, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("later.bin"), smaller);
+        assert_eq!(later.peak_connections(), 3);
+    });
+    host.shutdown();
+}
+
+/// A server whose every file is replaced by another one after the third request for it: other
+/// bytes, another tag and a later date. A download on one connection, which asks for a file in
+/// pieces, holds three pieces of the first file when it meets the second.
+fn server_whose_files_change(first: Content, second: Content) -> TestServer {
+    let old = FileResource::new(first);
+    let mut new = FileResource::new(second);
+    new.last_modified = Some("Wed, 02 Dec 2026 08:30:00 GMT".to_owned());
+    let asked: Mutex<BTreeMap<String, usize>> = Mutex::default();
+    TestServer::start(move |request| {
+        let times = {
+            let mut asked = asked.lock().unwrap();
+            let times = asked.entry(request.path().to_owned()).or_insert(0);
+            *times += 1;
+            *times
+        };
+        if times > 3 {
+            new.respond(request)
+        } else {
+            old.respond(request)
+        }
+    })
+}
+
+#[test]
+fn a_file_that_has_changed_is_begun_again_without_a_question_or_asks_first_as_the_settings_say() {
+    let first = Content::new(9330, 6 * SPAN);
+    let second = Content::new(9331, 6 * SPAN);
+    let server = server_whose_files_change(first, second);
+    let lab = Lab::new();
+    let host = lab.start();
+    /// What the history of a download says of each time its file was begun again: the reason.
+    fn begun_again(detail: &DownloadDetail) -> Vec<Option<ErrorCode>> {
+        detail
+            .history
+            .iter()
+            .filter(|entry| entry.kind == HistoryKind::StartedOver)
+            .map(|entry| entry.error)
+            .collect()
+    }
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let one_connection = json!({ "max_connections": 1 });
+
+        // An engine that is told nothing begins such a file again by itself, and says so in
+        // the history of the download.
+        assert_eq!(
+            settings_of(&session).await.engine.unwrap().changed_source,
+            ChangedSource::StartOver
+        );
+        let by_itself = session
+            .add(&lab, &server.url("/by-itself.bin"), one_connection.clone())
+            .await
+            .id;
+        let heard = session.until_state(by_itself, DownloadState::Completed).await;
+        assert!(
+            !states_of(&heard, by_itself).contains(&DownloadState::NeedsAttention),
+            "{:?}",
+            states_of(&heard, by_itself)
+        );
+        assert_file_is(&lab.downloads().join("by-itself.bin"), second);
+        let detail = session.get(by_itself).await;
+        assert_eq!(detail.generation, 1);
+        assert_eq!(begun_again(&detail), [Some(ErrorCode::SourceChanged)]);
+        assert_eq!(answers_in(&detail), []);
+
+        // Told to ask first, it keeps what it holds and waits for the user to say.
+        let changed = set(&session, json!({ "changed_source": "ask" })).await;
+        assert_eq!(changed.changed_source, ChangedSource::Ask);
+        let asks = session
+            .add(&lab, &server.url("/asks.bin"), one_connection.clone())
+            .await
+            .id;
+        let heard = session.until_state(asks, DownloadState::NeedsAttention).await;
+        let row = last_row(&heard);
+        assert_eq!(
+            (row.error, row.attention),
+            (Some(ErrorCode::SourceChanged), Some(AttentionKind::SourceChanged))
+        );
+        assert_eq!(row.downloaded_size, 3 * SPAN);
+        assert_eq!(
+            session
+                .until("the question", |heard| matches!(heard, Heard::Attention(_)))
+                .await
+                .last(),
+            Some(&Heard::Attention(AttentionRequired {
+                id: asks,
+                kind: AttentionKind::SourceChanged,
+                answers: vec![AnswerKind::StartOver],
+            }))
+        );
+        let detail = session.get(asks).await;
+        assert_eq!(
+            detail.generation, 0,
+            "nothing was given up without the user's word"
+        );
+        assert_eq!(begun_again(&detail), []);
+        // The partial file is there, with the three pieces of the first file in it.
+        assert!(Path::new(detail.partial_path.as_deref().unwrap()).is_file());
+        // Nothing more happens by itself.
+        assert_eq!(session.hear_for(Duration::from_millis(300)).await, []);
+
+        // The answer is the one this kind of wait takes: to start over.
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": asks, "answer": { "kind": "start_over" } }),
+            )
+            .await;
+        assert_eq!((row.state, row.attention), (DownloadState::Queued, None));
+        session.until_state(asks, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("asks.bin"), second);
+        let detail = session.get(asks).await;
+        assert_eq!(detail.generation, 1);
+        assert_eq!(
+            answers_in(&detail),
+            [(AttentionKind::SourceChanged, AnswerKind::StartOver)]
+        );
+        // Begun again because the user said so: the entry names no failure.
+        assert_eq!(begun_again(&detail), [None]);
+    });
+    host.shutdown();
+
+    // The next run asks first as well: the setting is kept. Told otherwise, a download begins
+    // again by itself as before.
+    let host = lab.start();
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let one_connection = json!({ "max_connections": 1 });
+        let asks_too = session
+            .add(&lab, &server.url("/asks-too.bin"), one_connection.clone())
+            .await
+            .id;
+        let heard = session.until_state(asks_too, DownloadState::NeedsAttention).await;
+        assert_eq!(last_row(&heard).attention, Some(AttentionKind::SourceChanged));
+
+        let changed = set(&session, json!({ "changed_source": "start_over" })).await;
+        assert_eq!(changed.changed_source, ChangedSource::StartOver);
+        // The one that waits is not answered by the setting: the user was asked, and says.
+        assert_eq!(session.states().await[&asks_too], DownloadState::NeedsAttention);
+        let again = session
+            .add(&lab, &server.url("/again.bin"), one_connection)
+            .await
+            .id;
+        let heard = session.until_state(again, DownloadState::Completed).await;
+        assert!(!states_of(&heard, again).contains(&DownloadState::NeedsAttention));
+        assert_file_is(&lab.downloads().join("again.bin"), second);
+        assert_eq!(session.get(again).await.generation, 1);
+    });
+    host.shutdown();
+}
+
+#[test]
+fn how_much_of_the_history_is_kept_is_a_setting_that_a_start_puts_in_force() {
+    let content = Content::new(9340, 40 * KIB);
+    let server = server(content);
+    let lab = Lab::new();
+    /// How many entries the history of each download holds, in the order of the downloads.
+    async fn entries(session: &Session, ids: &[u64]) -> Vec<usize> {
+        let mut entries = Vec::new();
+        for id in ids {
+            entries.push(session.get(*id).await.history.len());
+        }
+        entries
+    }
+
+    let host = lab.start();
+    let ids = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let mut ids = Vec::new();
+        for name in ["/a.bin", "/b.bin", "/c.bin"] {
+            let id = session.add(&lab, &server.url(name), json!({})).await.id;
+            session.until_state(id, DownloadState::Completed).await;
+            ids.push(id);
+        }
+        // Six entries for each: added, three states on the way, its check, and completed.
+        assert_eq!(entries(&session, &ids).await, [6, 6, 6]);
+
+        // The newest four are to be kept. That is a word for the next start: nothing is cut
+        // while the engine runs.
+        let changed = set(&session, json!({ "history": { "days": 30, "entries": 4 } })).await;
+        assert_eq!(changed.history, HistoryRetention { days: 30, entries: 4 });
+        assert_eq!(entries(&session, &ids).await, [6, 6, 6]);
+        ids
+    });
+    host.shutdown();
+
+    // The start cuts the history to what the settings say: the four entries that were written
+    // last are those of the download that was completed last. The records of the downloads
+    // are what they were.
+    let host = lab.start();
+    run(async {
+        let session = Session::connect(&host, &[]).await;
+        assert_eq!(entries(&session, &ids).await, [0, 0, 4]);
+        let newest = session.get(ids[2]).await;
+        assert_eq!(
+            newest.history.last().and_then(|entry| entry.state),
+            Some(DownloadState::Completed)
+        );
+        let rows = session.list().await;
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| row.state == DownloadState::Completed));
+        for name in ["a.bin", "b.bin", "c.bin"] {
+            assert_file_is(&lab.downloads().join(name), content);
+        }
+        // None at all, from the next start on.
+        let changed = set(&session, json!({ "history": { "days": 1, "entries": 0 } })).await;
+        assert_eq!(changed.history.entries, 0);
+        assert_eq!(entries(&session, &ids).await, [0, 0, 4]);
+    });
+    host.shutdown();
+
+    let host = lab.start();
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        assert_eq!(entries(&session, &ids).await, [0, 0, 0]);
+        // What happens in this run is written as always, and is cut by the next start.
+        let id = session.add(&lab, &server.url("/d.bin"), json!({})).await.id;
+        session.until_state(id, DownloadState::Completed).await;
+        assert_eq!(session.get(id).await.history.len(), 6);
+    });
+    host.shutdown();
+}
+
+/// The user and the password that are stored for the proxy in the database of `lab`, opened
+/// under `key` as the next run of the engine opens them. The host of the lab has ended.
+fn sign_in_of_the_proxy_stored_under(lab: &Lab, key: &[u8; SecretKey::LENGTH]) -> Option<(String, String)> {
+    run(async {
+        let database = storage::Database::open(&lab.paths().database_file()).unwrap();
+        database.use_key(&SecretKey::from_bytes(key).unwrap()).unwrap();
+        let found = database
+            .engine_secret(storage::EngineSecret::Proxy)
+            .await
+            .unwrap();
+        let stored = found.map(|credentials| (credentials.user.clone(), credentials.password.clone()));
+        database.close();
+        stored
+    })
+}
+
+/// Whether the settings say that a user and a password are stored for the proxy they name.
+fn says_a_sign_in_is_stored(settings: &EngineSettings) -> bool {
+    matches!(
+        &settings.proxy,
+        ProxyChoice::Named {
+            credentials_stored: true,
+            ..
+        }
+    )
+}
+
+/// Adds a download of the next file of `server` and waits until it has come to rest: complete,
+/// or waiting for the user. Returns its number and its row then.
+async fn fetch_the_next(session: &mut Session, lab: &Lab, server: &TestServer) -> (u64, DownloadSummary) {
+    let number = server.requests().len() + session.list().await.len();
+    let url = server.url(&format!("/file-{number}.bin"));
+    let id = session.add(lab, &url, json!({})).await.id;
+    let heard = session
+        .until(&format!("download {id} to come to rest"), |heard| {
+            heard.says(id, DownloadState::Completed) || heard.says(id, DownloadState::NeedsAttention)
+        })
+        .await;
+    (id, last_row(&heard))
+}
+
+#[test]
+fn a_proxy_that_the_settings_name_is_the_way_of_the_downloads_from_then_on() {
+    let content = Content::new(9350, 200 * KIB);
+    let server = server(content);
+    let proxy = TestProxy::start(ProxyOptions::http());
+    let lab = Lab::new();
+    let named = json!({ "kind": "named", "address": proxy.url() });
+
+    let host = lab.start();
+    let asked_in_the_first_run = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        // An engine that is told of no proxy goes to its sources itself.
+        let (_, row) = fetch_the_next(&mut session, &lab, &server).await;
+        assert_eq!(row.state, DownloadState::Completed);
+        assert_eq!(proxy.connections(), 0);
+        let asked_directly = server.requests().len();
+
+        // Named in the settings, the proxy is the way of every download that starts from now
+        // on: all of it goes through the proxy, and the proxy goes to the source.
+        let changed = set(&session, json!({ "proxy": named })).await;
+        assert_eq!(
+            changed.proxy,
+            ProxyChoice::Named {
+                address: proxy.url(),
+                exceptions: String::new(),
+                credentials_stored: false,
+            }
+        );
+        let (id, row) = fetch_the_next(&mut session, &lab, &server).await;
+        assert_eq!(row.state, DownloadState::Completed);
+        assert_file_is(&lab.downloads().join(row.file_name.as_deref().unwrap()), content);
+        let passages = proxy.passages();
+        assert!(!passages.is_empty());
+        assert!(
+            passages
+                .iter()
+                .all(|passage| passage.asked.offered == Offered::Nothing),
+            "{passages:?}"
+        );
+        assert_eq!(proxy.reached(), [server.address()]);
+        // Every request of the download reached the server through the proxy: one for one.
+        assert_eq!(passages.len(), server.requests().len() - asked_directly);
+        // No record names a proxy: the way is the engine's, and not a download's.
+        let detail = serde_json::to_string(&session.get(id).await).unwrap();
+        assert!(!detail.contains(&proxy.port().to_string()), "{detail}");
+
+        // The hosts of its list are reached without it.
+        let with_a_list = set(
+            &session,
+            json!({ "proxy": { "kind": "named", "address": proxy.url(), "exceptions": "127.0.0.1" } }),
+        )
+        .await;
+        assert_eq!(
+            with_a_list.proxy,
+            ProxyChoice::Named {
+                address: proxy.url(),
+                exceptions: "127.0.0.1".to_owned(),
+                credentials_stored: false,
+            }
+        );
+        let asked_of_the_proxy = proxy.passages().len();
+        let (_, row) = fetch_the_next(&mut session, &lab, &server).await;
+        assert_eq!(row.state, DownloadState::Completed);
+        assert_eq!(proxy.passages().len(), asked_of_the_proxy);
+
+        // The list is the proxy's as a whole: named without one, it has none.
+        let without_a_list = set(&session, json!({ "proxy": named })).await;
+        assert_eq!(
+            without_a_list.proxy,
+            ProxyChoice::Named {
+                address: proxy.url(),
+                exceptions: String::new(),
+                credentials_stored: false,
+            }
+        );
+        let (_, row) = fetch_the_next(&mut session, &lab, &server).await;
+        assert_eq!(row.state, DownloadState::Completed);
+        assert!(proxy.passages().len() > asked_of_the_proxy);
+
+        // No proxy again.
+        let none = set(&session, json!({ "proxy": { "kind": "none" } })).await;
+        assert_eq!(none.proxy, ProxyChoice::None);
+        let asked_of_the_proxy = proxy.passages().len();
+        let (_, row) = fetch_the_next(&mut session, &lab, &server).await;
+        assert_eq!(row.state, DownloadState::Completed);
+        assert_eq!(proxy.passages().len(), asked_of_the_proxy);
+
+        // And named once more, for the run that follows.
+        set(&session, json!({ "proxy": named })).await;
+        asked_of_the_proxy
+    });
+    host.shutdown();
+
+    // The next engine goes through the proxy from its first download on, without a word.
+    let host = lab.start();
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let (_, row) = fetch_the_next(&mut session, &lab, &server).await;
+        assert_eq!(row.state, DownloadState::Completed);
+        assert_file_is(&lab.downloads().join(row.file_name.as_deref().unwrap()), content);
+        assert!(proxy.passages().len() > asked_in_the_first_run);
+    });
+    host.shutdown();
+    assert_eq!(proxy.reached(), [server.address()]);
+    proxy.assert_downloads_only();
+    server.assert_downloads_only();
+}
+
+#[test]
+fn the_sign_in_of_a_proxy_is_given_through_the_settings_and_every_download_that_waited_for_it_goes_on() {
+    // Values that only this test uses.
+    const USER: &str = "canary-user-6a1f";
+    const PASSWORD: &str = "canary-password-d93e";
+    Log::of_this_program();
+    let content = Content::new(9360, 150 * KIB);
+    let server = server(content);
+    let locked = locked_server(content, sign_in(OTHER_USER, OTHER_PASSWORD), false);
+    let proxy = TestProxy::start(ProxyOptions::http().wanting(USER, PASSWORD));
+    let lab = Lab::new();
+    let keeper = Arc::new(MemoryKeeper::default());
+    let secrets = written_forms(USER, PASSWORD);
+    let named = |stored: bool| ProxyChoice::Named {
+        address: proxy.url(),
+        exceptions: String::new(),
+        credentials_stored: stored,
+    };
+
+    let host = lab.start_with(keeper.clone());
+    let said = run(async {
+        let mut session = Session::connect(&host, &["downloads", "settings"]).await;
+        // A download that waits for the sign-in of its server: the same kind of wait, for
+        // another party, which no setting answers.
+        let of_the_server = session.add(&lab, &locked.url("/locked.bin"), json!({})).await.id;
+        let heard = session
+            .until_state(of_the_server, DownloadState::NeedsAttention)
+            .await;
+        assert_eq!(last_row(&heard).error, Some(ErrorCode::AuthRequired));
+
+        // The proxy is named, and nothing is said of a sign-in.
+        let changed = set(
+            &session,
+            json!({ "proxy": { "kind": "named", "address": proxy.url() } }),
+        )
+        .await;
+        assert_eq!(changed.proxy, named(false));
+        assert_eq!(
+            keeper.taken(),
+            0,
+            "no key is made before there is a secret to seal"
+        );
+
+        // Two downloads go through it, and the proxy asks each for a sign-in: both wait.
+        let first = session.add(&lab, &server.url("/first.bin"), json!({})).await.id;
+        let second = session
+            .add(&lab, &server.url("/second.bin"), json!({ "priority": "high" }))
+            .await
+            .id;
+        session
+            .until_each(&[
+                (first, DownloadState::NeedsAttention),
+                (second, DownloadState::NeedsAttention),
+            ])
+            .await;
+        for id in [first, second] {
+            let row = session.get(id).await.download;
+            assert_eq!(
+                (row.error, row.attention),
+                (
+                    Some(ErrorCode::ProxyAuthRequired),
+                    Some(AttentionKind::Credentials)
+                )
+            );
+        }
+        assert_eq!(server.connections(), 0, "the proxy let nothing through");
+        // What a proxy asks for is no answer to one download: it is refused as before.
+        let error = session
+            .refused(
+                method::DOWNLOADS_RESOLVE,
+                json!({
+                    "id": first,
+                    "answer": { "kind": "credentials", "user": USER, "password": PASSWORD }
+                }),
+            )
+            .await;
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert!(
+            error.message.contains("a setting of the engine"),
+            "{}",
+            error.message
+        );
+        session.told_so_far();
+
+        // The sign-in is given where it belongs: with the proxy, through the settings.
+        let changed: Settings = session
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "engine": { "proxy": {
+                    "kind": "named",
+                    "address": proxy.url(),
+                    "credentials": { "user": USER, "password": PASSWORD }
+                } } }),
+            )
+            .await;
+        assert_eq!(changed.engine.as_ref().unwrap().proxy, named(true));
+        assert_eq!(keeper.taken(), 1, "the key was made for it, and kept");
+
+        // Both downloads that waited for it go on without another word, each from the line.
+        let heard = session
+            .until_all(&[first, second], DownloadState::Completed)
+            .await;
+        for id in [first, second] {
+            assert_eq!(states_of(&heard, id)[0], DownloadState::Queued, "download {id}");
+        }
+        assert!(
+            heard.contains(&Heard::Settings(changed.clone())),
+            "whoever follows the settings is told that a sign-in is stored: {heard:#?}"
+        );
+        assert_file_is(&lab.downloads().join("first.bin"), content);
+        assert_file_is(&lab.downloads().join("second.bin"), content);
+        // The history of each says that it was answered, and with what kind of answer.
+        for id in [first, second] {
+            assert_eq!(
+                answers_in(&session.get(id).await),
+                [(AttentionKind::Credentials, AnswerKind::Credentials)]
+            );
+        }
+        // The one that waits for its server waits still: nobody answered it.
+        assert_eq!(
+            session.states().await[&of_the_server],
+            DownloadState::NeedsAttention
+        );
+        assert_eq!(answers_in(&session.get(of_the_server).await), []);
+
+        // The proxy was given the sign-in with everything it let through, and the source was
+        // given nothing of it.
+        let passages = proxy.passages();
+        let let_through: Vec<_> = passages
+            .iter()
+            .filter(|passage| matches!(passage.outcome, test_support::Outcome::Reached(_)))
+            .collect();
+        assert!(!let_through.is_empty());
+        for passage in let_through {
+            assert_eq!(
+                passage.asked.offered,
+                Offered::Account {
+                    user: USER.to_owned(),
+                    password: PASSWORD.to_owned()
+                }
+            );
+        }
+        assert_eq!(proxy.account().not_signed_in, 2);
+        for request in server.requests() {
+            assert_eq!(request.header("proxy-authorization"), None);
+            for (name, value) in &request.headers {
+                assert!(
+                    !value.contains(PASSWORD) && !value.contains(&secrets[2]),
+                    "{name} carries the sign-in of the proxy to the source"
+                );
+            }
+        }
+
+        // `settings.get` says that the sign-in is stored. While the engine runs, with the log
+        // of the database beside it, neither file holds anything of it.
+        assert_eq!(settings_of(&session).await, changed);
+        for secret in &secrets {
+            assert!(!lab.the_database_or_its_log_holds(secret));
+        }
+        // What is searched is there to be searched: the address of the proxy is a setting.
+        assert!(lab.the_database_or_its_log_holds(&proxy.url()));
+        session.given()
+    });
+    host.shutdown();
+
+    // Nothing the session was answered or told, no line of the log and no file of the
+    // application holds the user, the password or the key. What is stored opens under the key
+    // that is kept, and is the sign-in.
+    let key = keeper.key().expect("a key is kept");
+    assert_they_are_nowhere(&lab, &[said], &secrets, &[key]);
+    assert_eq!(
+        sign_in_of_the_proxy_stored_under(&lab, &key),
+        Some((USER.to_owned(), PASSWORD.to_owned()))
+    );
+
+    // The next engine opens it and signs in from its first download on, without a word.
+    let turned_away = proxy.account().not_signed_in;
+    let host = lab.start_with(keeper.clone());
+    let said = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        assert_eq!(settings_of(&session).await.engine.unwrap().proxy, named(true));
+        let (_, row) = fetch_the_next(&mut session, &lab, &server).await;
+        assert_eq!(row.state, DownloadState::Completed);
+        assert_file_is(&lab.downloads().join(row.file_name.as_deref().unwrap()), content);
+        assert_eq!(proxy.account().not_signed_in, turned_away);
+        session.given()
+    });
+    host.shutdown();
+    assert_eq!(keeper.taken(), 1);
+    assert_they_are_nowhere(&lab, &[said], &secrets, &[key]);
+    proxy.assert_downloads_only();
+}
+
+#[test]
+fn the_sign_in_of_a_proxy_stays_with_its_proxy_and_goes_when_the_proxy_is_changed_or_removed() {
+    // Values that only this test uses.
+    const USER: &str = "canary-user-27c5";
+    const PASSWORD: &str = "canary-password-f4b8";
+    const NOT_THE_PASSWORD: &str = "canary-not-it-9e70";
+    Log::of_this_program();
+    let content = Content::new(9370, 100 * KIB);
+    let server = server(content);
+    let wants = TestProxy::start(ProxyOptions::http().wanting(USER, PASSWORD));
+    let open = TestProxy::start(ProxyOptions::http());
+    let lab = Lab::new();
+    let keeper = Arc::new(MemoryKeeper::default());
+    let mut secrets = written_forms(USER, PASSWORD);
+    secrets.push(NOT_THE_PASSWORD.to_owned());
+    let mut said = Vec::new();
+    let waits_for_the_proxy = |row: &DownloadSummary| {
+        (row.state, row.error, row.attention)
+            == (
+                DownloadState::NeedsAttention,
+                Some(ErrorCode::ProxyAuthRequired),
+                Some(AttentionKind::Credentials),
+            )
+    };
+
+    // --- The first run: given, kept with its proxy, and taken away by name ----------------------
+    let host = lab.start_with(keeper.clone());
+    let waiting = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        // Written into the address of the proxy, as into the address of a download: the user
+        // and the password are taken out of it, and the setting holds the proxy alone.
+        let written_into_it = wants.url().replace("://", &format!("://{USER}:{PASSWORD}@"));
+        let given = set(
+            &session,
+            json!({ "proxy": { "kind": "named", "address": written_into_it } }),
+        )
+        .await;
+        assert_eq!(
+            given.proxy,
+            ProxyChoice::Named {
+                address: wants.url(),
+                exceptions: String::new(),
+                credentials_stored: true,
+            }
+        );
+        let (_, row) = fetch_the_next(&mut session, &lab, &server).await;
+        assert_eq!(row.state, DownloadState::Completed);
+
+        // The same proxy is named again, with a list and without a word of a sign-in: the
+        // sign-in stays, in what is stored and in what the engine asks with.
+        let same = set(
+            &session,
+            json!({ "proxy": { "kind": "named", "address": wants.url(), "exceptions": "files.example" } }),
+        )
+        .await;
+        assert!(says_a_sign_in_is_stored(&same));
+        let (_, row) = fetch_the_next(&mut session, &lab, &server).await;
+        assert_eq!(row.state, DownloadState::Completed);
+        // A change that says nothing of the proxy leaves it too.
+        let other_setting = set(&session, json!({ "max_active_downloads": 2 })).await;
+        assert!(says_a_sign_in_is_stored(&other_setting));
+        let (_, row) = fetch_the_next(&mut session, &lab, &server).await;
+        assert_eq!(row.state, DownloadState::Completed);
+        assert_eq!(wants.account().not_signed_in, 0);
+
+        // Taken away by name: the proxy stays the way, and its sign-in goes from what is stored
+        // and from what the engine asks with.
+        let taken_away = set(&session, json!({ "clear": ["proxy_credentials"] })).await;
+        assert_eq!(
+            taken_away.proxy,
+            ProxyChoice::Named {
+                address: wants.url(),
+                exceptions: "files.example".to_owned(),
+                credentials_stored: false,
+            }
+        );
+        let (waiting, row) = fetch_the_next(&mut session, &lab, &server).await;
+        assert!(waits_for_the_proxy(&row), "{row:?}");
+        said.push(session.given());
+        waiting
+    });
+    host.shutdown();
+    let key = keeper.key().expect("a key is kept");
+    assert_eq!(sign_in_of_the_proxy_stored_under(&lab, &key), None);
+
+    // --- The second run: given again, and gone with its proxy ----------------------------------
+    let host = lab.start_with(keeper.clone());
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        // The download that waited when the run before ended waits still.
+        let row = comes_to(&session, waiting, DownloadState::NeedsAttention).await;
+        assert!(waits_for_the_proxy(&row), "{row:?}");
+
+        // Given again, the download goes on. What the request gives goes before what is
+        // written into the address.
+        let not_it = wants
+            .url()
+            .replace("://", &format!("://{USER}:{NOT_THE_PASSWORD}@"));
+        let given = set(
+            &session,
+            json!({ "proxy": {
+                "kind": "named",
+                "address": not_it,
+                "credentials": { "user": USER, "password": PASSWORD }
+            } }),
+        )
+        .await;
+        assert!(says_a_sign_in_is_stored(&given));
+        session.until_state(waiting, DownloadState::Completed).await;
+
+        // A proxy at another address is another proxy: what was given for the first is not
+        // for it, and goes.
+        let another = set(
+            &session,
+            json!({ "proxy": { "kind": "named", "address": open.url() } }),
+        )
+        .await;
+        assert_eq!(
+            another.proxy,
+            ProxyChoice::Named {
+                address: open.url(),
+                exceptions: String::new(),
+                credentials_stored: false,
+            }
+        );
+        let (_, row) = fetch_the_next(&mut session, &lab, &server).await;
+        assert_eq!(row.state, DownloadState::Completed);
+        let passages = open.passages();
+        assert!(!passages.is_empty());
+        assert!(
+            passages
+                .iter()
+                .all(|passage| passage.asked.offered == Offered::Nothing),
+            "the second proxy was offered the sign-in of the first: {passages:?}"
+        );
+        said.push(session.given());
+    });
+    host.shutdown();
+    assert_eq!(keeper.key(), Some(key));
+    assert_eq!(sign_in_of_the_proxy_stored_under(&lab, &key), None);
+
+    // --- The third run: what went does not come back ------------------------------------------
+    let host = lab.start_with(keeper.clone());
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        // The first proxy is named again: it is asked without a sign-in, and asks for one.
+        let back = set(
+            &session,
+            json!({ "proxy": { "kind": "named", "address": wants.url() } }),
+        )
+        .await;
+        assert!(!says_a_sign_in_is_stored(&back));
+        let (waiting, row) = fetch_the_next(&mut session, &lab, &server).await;
+        assert!(waits_for_the_proxy(&row), "{row:?}");
+
+        // No proxy is another way, and the download that waited for the proxy goes it.
+        let none = set(&session, json!({ "proxy": { "kind": "none" } })).await;
+        assert_eq!(none.proxy, ProxyChoice::None);
+        session.until_state(waiting, DownloadState::Completed).await;
+        assert_eq!(
+            answers_in(&session.get(waiting).await),
+            [(AttentionKind::Credentials, AnswerKind::Credentials)]
+        );
+        said.push(session.given());
+    });
+    host.shutdown();
+    assert_eq!(sign_in_of_the_proxy_stored_under(&lab, &key), None);
+    assert_they_are_nowhere(&lab, &said, &secrets, &[key]);
+    for name in lab.files() {
+        assert_file_is(&lab.downloads().join(name), content);
+    }
+    wants.assert_downloads_only();
+    open.assert_downloads_only();
+}
+
+#[test]
+fn where_no_key_is_kept_the_sign_in_of_a_proxy_is_the_engines_for_one_run_and_is_stored_nowhere() {
+    // Values that only this test uses.
+    const USER: &str = "canary-user-c80d";
+    const PASSWORD: &str = "canary-password-1b56";
+    Log::of_this_program();
+    let content = Content::new(9380, 100 * KIB);
+    let secrets = written_forms(USER, PASSWORD);
+    // Nobody keeps a key, as on a system without a store; or there is a place for one and
+    // nothing can be kept in it, as on a disk that is full.
+    let keepers: [(&str, Arc<dyn KeyKeeper>); 2] = [
+        ("no store", Arc::new(NoStore)),
+        ("a store that fails", Arc::new(MemoryKeeper::failing())),
+    ];
+    for (which, keeper) in keepers {
+        let server = server(content);
+        let proxy = TestProxy::start(ProxyOptions::http().wanting(USER, PASSWORD));
+        let lab = Lab::new();
+        let named_without_one = ProxyChoice::Named {
+            address: proxy.url(),
+            exceptions: String::new(),
+            credentials_stored: false,
+        };
+
+        let host = lab.start_with(keeper.clone());
+        let said_in_the_first_run = run(async {
+            let mut session = Session::connect(&host, &["downloads"]).await;
+            let given = set(
+                &session,
+                json!({ "proxy": {
+                    "kind": "named",
+                    "address": proxy.url(),
+                    "credentials": { "user": USER, "password": PASSWORD }
+                } }),
+            )
+            .await;
+            // The settings say what is true: nothing is stored.
+            assert_eq!(given.proxy, named_without_one, "{which}");
+            assert_eq!(credentials_kept(&session).await, Some(false), "{which}");
+
+            // The engine has them all the same, for as long as it runs.
+            let (_, row) = fetch_the_next(&mut session, &lab, &server).await;
+            assert_eq!(row.state, DownloadState::Completed, "{which}");
+            // The same proxy is named again without a word of a sign-in: the engine goes on
+            // asking with the one it holds.
+            let same = set(
+                &session,
+                json!({ "proxy": { "kind": "named", "address": proxy.url(), "exceptions": "files.example" } }),
+            )
+            .await;
+            assert!(!says_a_sign_in_is_stored(&same), "{which}");
+            let (_, row) = fetch_the_next(&mut session, &lab, &server).await;
+            assert_eq!(row.state, DownloadState::Completed, "{which}");
+            assert_eq!(proxy.account().not_signed_in, 0, "{which}");
+            session.given()
+        });
+        host.shutdown();
+        assert_they_are_nowhere(&lab, &[said_in_the_first_run], &secrets, &[]);
+
+        // The next engine is told of the proxy by its settings, and knows no sign-in for it:
+        // the proxy asks, and the download waits.
+        let host = lab.start_with(keeper);
+        run(async {
+            let mut session = Session::connect(&host, &["downloads"]).await;
+            assert_eq!(
+                settings_of(&session).await.engine.unwrap().proxy,
+                ProxyChoice::Named {
+                    address: proxy.url(),
+                    exceptions: "files.example".to_owned(),
+                    credentials_stored: false,
+                },
+                "{which}"
+            );
+            let (_, row) = fetch_the_next(&mut session, &lab, &server).await;
+            assert_eq!(
+                (row.state, row.error),
+                (DownloadState::NeedsAttention, Some(ErrorCode::ProxyAuthRequired)),
+                "{which}"
+            );
+        });
+        host.shutdown();
+        proxy.assert_downloads_only();
+    }
 }
