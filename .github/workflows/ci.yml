@@ -12,6 +12,13 @@
 # Two tests of the engine are ignored everywhere: they write to a second volume that has to be
 # named for them (DLM_SECOND_VOLUME), and are run by hand where there is one.
 #
+# The job `macos` runs only when the workflow is started by hand (docs/roadmap.md, D67): on
+# the page of the workflow, "Run workflow", for the branch that is to be built. A push and a
+# pull request run the Windows and the Linux job. A minute of the macOS runner costs about ten
+# times one of the Linux runner, and the repository is private. What a push changes is
+# therefore built and tested on macOS only when somebody asks for it, and a phase counts as
+# built and tested there only when such a run has passed with it.
+#
 # The job `stress` runs only when the workflow is started by hand with its box ticked.
 
 name: ci
@@ -356,8 +363,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   macos:
-    # Fewer runs: this runner is the expensive one.
-    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+    # Only when the workflow is started by hand: this runner is the expensive one (D67).
+    if: github.event_name == 'workflow_dispatch'
     # macOS 15 on Apple silicon. The image of macOS 14 was retired on 2026-11-02.
     runs-on: macos-15
     timeout-minutes: 60
