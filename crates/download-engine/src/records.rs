@@ -138,7 +138,7 @@ pub struct Record {
     pub final_url: Option<String>,
     pub referrer: Option<String>,
     pub partial_path: Option<String>,
-    /// When the download was completed, in seconds since 1970.
+    /// When the download was completed, in milliseconds since 1970.
     pub completed_at: Option<i64>,
     pub range_support: RangeSupport,
     pub identity: IdentityStrength,
@@ -153,8 +153,8 @@ pub struct Record {
     /// The digest of the finished file, if one was computed.
     pub sha256: Option<Sha256Digest>,
     pub integrity: IntegrityLevel,
-    /// Failures in a row without progress, and when the next attempt is due, in seconds since
-    /// 1970.
+    /// Failures in a row without progress, and when the next attempt is due, in milliseconds
+    /// since 1970.
     pub failures: u32,
     pub next_retry_at: Option<i64>,
     /// The download stopped in order: its file was put on the disk and closed, and
@@ -166,6 +166,10 @@ pub struct Record {
     /// `false` once the volume said that it cannot put a file on the disk on request: what is on
     /// record of the file may then not be there after a power cut.
     pub volume_syncs: bool,
+    /// The user let this one download reach the local network, although its address was found
+    /// on a page. Whoever keeps the records writes it, when the user says so; no download
+    /// allows itself.
+    pub private_allowed: bool,
     /// The parts of the file that are on the disk for sure, each with the gap behind it, in the
     /// order of the file.
     pub parts: Vec<StoredPart>,
@@ -207,9 +211,23 @@ impl Record {
             origin: new.origin,
             size_cap: new.size_cap,
             volume_syncs: true,
+            private_allowed: false,
             parts: Vec::new(),
         }
     }
+}
+
+/// Something that happened to a download and is kept in its history beside its states
+/// (docs/database.md, section 3.4). Words and one number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Happened {
+    /// It was taken up again with this many bytes of its file on the disk.
+    TakenUp { held: u64 },
+    /// Its file was begun again from the first byte. `reason` is the failure that led to it;
+    /// none, where the user said so.
+    StartedOver { reason: Option<ErrorCode> },
+    /// Its finished file was checked, and this is what the check came to.
+    Verified { integrity: IntegrityLevel },
 }
 
 /// One thing a [`Change`] says.
@@ -239,6 +257,7 @@ pub enum Field {
     Attention(Option<AttentionKind>),
     FinalUrl(Option<String>),
     PartialPath(Option<String>),
+    /// When the download was completed, in milliseconds since 1970.
     CompletedAt(Option<i64>),
     RangeSupport(RangeSupport),
     Identity(IdentityStrength),
@@ -246,6 +265,8 @@ pub enum Field {
     Conflict(ConflictPolicy),
     Sha256(Option<Sha256Digest>),
     Integrity(IntegrityLevel),
+    /// Failures in a row without progress, and when the next attempt is due, in milliseconds
+    /// since 1970.
     Retry {
         failures: u32,
         next_at: Option<i64>,
@@ -257,6 +278,12 @@ pub enum Field {
         fingerprint: Option<String>,
     },
     VolumeSyncs(bool),
+    /// Whether the user let this one download reach the local network. No download writes
+    /// this of itself: it is for whoever keeps the records and hears the user's answer.
+    PrivateAllowed(bool),
+    /// Something happened that the history of the download keeps. It changes nothing of the
+    /// record itself, and is written with whatever else the change says, or not at all.
+    Happened(Happened),
 }
 
 /// Changes to the record of one download: what is named is written, everything else stays as it
@@ -349,6 +376,9 @@ impl Change {
                     record.fingerprint = fingerprint;
                 }
                 Field::VolumeSyncs(syncs) => record.volume_syncs = syncs,
+                Field::PrivateAllowed(allowed) => record.private_allowed = allowed,
+                // The history is kept beside the record, by whoever keeps both.
+                Field::Happened(_) => {}
             }
         }
         true
@@ -515,6 +545,26 @@ pub mod memory {
         /// Every record, in the order of the ids.
         pub fn all(&self) -> Vec<Record> {
             self.inner().records.values().cloned().collect()
+        }
+
+        /// Changes the record of `id` as whoever keeps the records can, beside the engine: what
+        /// a download was given, which no [`Change`] names. It is on the disk at once, it is
+        /// not among the writes, and nobody is told of it.
+        ///
+        /// # Panics
+        ///
+        /// If there is none.
+        #[track_caller]
+        pub fn amend(&self, id: DownloadId, amend: impl FnOnce(&mut Record)) {
+            let mut inner = self.inner();
+            let inner = &mut *inner;
+            let record = inner
+                .records
+                .get_mut(&id.get())
+                .unwrap_or_else(|| panic!("there is no record of download {id}"));
+            amend(record);
+            inner.on_disk = inner.records.clone();
+            inner.since.clear();
         }
 
         /// Every write that was made, in order, whether it was applied or not.

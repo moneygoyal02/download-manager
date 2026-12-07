@@ -43,6 +43,9 @@ pub struct DownloadRequest {
     /// The most connections this download may have, where that is fewer than the mode allows.
     /// One is a download as Phase 4A built it.
     pub max_connections: Option<usize>,
+    /// The user let this one download reach the local network although its address was found
+    /// on a page (docs/security.md, section 3). It holds for this download and for no other.
+    pub private_allowed: bool,
 }
 
 impl DownloadRequest {
@@ -58,6 +61,7 @@ impl DownloadRequest {
             referrer: None,
             size_cap: None,
             max_connections: None,
+            private_allowed: false,
         }
     }
 }
@@ -74,6 +78,15 @@ pub struct Resume {
     /// it now. A wait before its next attempt that is on record and not over is waited out; a
     /// download the user resumes asks at once.
     pub by_itself: bool,
+    /// The file is kept although its digest is not the one it should have: the answer to a
+    /// download that waits because of that. It counts only for a download whose record says
+    /// that the check found a mismatch. The file is finished without being compared again, and
+    /// the download is complete with the integrity `mismatch`.
+    pub keep_despite_mismatch: bool,
+    /// The download has been given a new address. If the file there is not shown to be the one
+    /// it holds part of, it does not start over by itself, as a download does whose source has
+    /// changed: it waits, and the user says whether to give up what was fetched.
+    pub ask_before_starting_over: bool,
 }
 
 /// Why a download could not be taken up.

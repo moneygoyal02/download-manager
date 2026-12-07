@@ -173,10 +173,11 @@ async fn a_file_a_little_larger_than_the_smallest_segment_stays_on_one_connectio
     let run = lab.fetch(&server.url("/small.bin")).await;
 
     assert_file_is(&run.completed().path, content);
-    // A second connection has been counted here once, on a runner of the workflow (Linux,
-    // without records, the run of a6f72d2), and never on the development machine. What the
-    // server saw and what the download said are shown, so that the next time says which it was:
-    // a connection that was lost between two spans, a request that failed, or a stranger's.
+    // A second connection was counted here twice on the Linux runner of the workflow (the runs
+    // of a6f72d2 and of b729239) and never on the development machine. What is printed here
+    // showed the second time what it was: the file cut in its middle, before the connection the
+    // download began on had taken its first answer. The test below holds that connection back
+    // on purpose. What the server saw and what the download said stay in the message.
     assert_eq!(
         server.connections(),
         1,
@@ -203,6 +204,69 @@ async fn a_file_a_little_larger_than_the_smallest_segment_stays_on_one_connectio
     assert_file_is(&run.completed().path, content);
     assert_eq!(server.connections(), 2);
     assert!(server.content_coverage(content.len()).is_exact());
+}
+
+/// What the first answer carries is spoken for before the download looks for work for a second
+/// connection, whenever the task of the first connection gets to run.
+///
+/// That task is held back here before it takes the answer, as it is for a moment on a machine
+/// whose threads are all busy. The download used to declare the first span as asked for in that
+/// task, and looked for further work without waiting for it: it then saw a file of which nothing
+/// was asked for, and cut it in two (docs/roadmap.md, D39).
+#[tokio::test]
+async fn the_first_answer_is_spoken_for_before_the_download_looks_for_more_work() {
+    // The file of the test above: after its first span, one byte short of work for two.
+    let content = Content::new(616, 3 * SPAN - 1);
+    let server = steady_server(content, 512 * KIB);
+    let mut lab = several(4);
+    let (hold, held) = tokio::sync::watch::channel(true);
+    lab.environment.hooks.first_answer_held = Some(held);
+
+    let url = server.url("/held.bin");
+    let fetching = lab.fetch(&url);
+    let watching = async {
+        assert!(eventually(|| !server.requests().is_empty()).await);
+        // The download looks for work as soon as it has its first answer, within a few
+        // milliseconds. It is given a hundred times that.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let while_held = (server.connections(), server.requests().len());
+        hold.send_replace(false);
+        while_held
+    };
+    let (run, while_held) = tokio::join!(fetching, watching);
+
+    // Nothing was asked for beside the first span while its connection could not take it.
+    assert_eq!(
+        while_held,
+        (1, 1),
+        "connections and requests while the first answer was held"
+    );
+    assert_file_is(&run.completed().path, content);
+    assert_eq!(
+        server.connections(),
+        1,
+        "requests, each with its connection: {:?}",
+        server
+            .requests()
+            .iter()
+            .map(|request| (request.connection, request.range()))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(run.report.most_connections, 1);
+    assert_eq!(run.report.one_connection, None);
+    assert_eq!(ranges_of(&server.requests()), spans_of(content.len()));
+    // The download was receiving from its first answer on, and said nothing else until its
+    // file was whole.
+    assert_eq!(
+        run.states(),
+        [
+            DownloadState::Connecting,
+            DownloadState::Downloading,
+            DownloadState::Verifying,
+            DownloadState::Completed
+        ]
+    );
+    assert_private(&run.report, &[&server]);
 }
 
 // ---------------------------------------------------------------------------------------------

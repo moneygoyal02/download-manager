@@ -353,15 +353,9 @@ impl Router {
     /// Hands a request to the download service, which answers it.
     #[cfg(feature = "engine")]
     fn hand_over(&mut self, command: Command, role: Option<Role>, respond: Responder) {
-        // Three methods of the downloads wait for the steps that bring them: the answers to a
-        // download that waits and a new address for one (step 6 of Phase 5A), and the digest
-        // of a completed file on request (step 9).
-        if matches!(
-            command,
-            Command::DownloadsResolve(_)
-                | Command::DownloadsRefreshUrl(_)
-                | Command::DownloadsComputeDigest(_)
-        ) {
+        // One method of the downloads waits for the step that brings it: the digest of a
+        // completed file on request (step 9 of Phase 5A).
+        if matches!(command, Command::DownloadsComputeDigest(_)) {
             respond.answer(Err(ErrorBody::unsupported(command.method())));
             return;
         }
@@ -797,7 +791,7 @@ mod tests {
             assert!(answer.await.is_err(), "the way back is closed");
 
             // What is judged before a request is handed over is judged here: the parameters,
-            // and the three methods whose steps are to come.
+            // and the one method whose step is to come.
             let (reply, answer) = oneshot::channel();
             bench
                 .router
@@ -808,6 +802,28 @@ mod tests {
                 )
                 .await;
             assert_eq!(answer.await.unwrap().error.unwrap().code, ErrorCode::BadRequest);
+            let (reply, answer) = oneshot::channel();
+            bench
+                .router
+                .handle(
+                    1,
+                    request(44, method::DOWNLOADS_COMPUTE_DIGEST, json!({ "id": 1 })),
+                    reply,
+                )
+                .await;
+            let error = answer.await.unwrap().error.unwrap();
+            assert_eq!(error.code, ErrorCode::Unsupported);
+            assert_eq!(
+                error.message,
+                format!(
+                    "this engine build does not serve {}",
+                    method::DOWNLOADS_COMPUTE_DIGEST
+                )
+            );
+            assert_eq!(told(&mut bench), Vec::<String>::new());
+
+            // The answer to a download that waits, and a new address for one, are the
+            // service's to take since step 6 of Phase 5A: both reach it.
             for (method_name, params) in [
                 (
                     method::DOWNLOADS_RESOLVE,
@@ -817,21 +833,17 @@ mod tests {
                     method::DOWNLOADS_REFRESH_URL,
                     json!({ "id": 1, "url": "https://files.example/new" }),
                 ),
-                (method::DOWNLOADS_COMPUTE_DIGEST, json!({ "id": 1 })),
             ] {
-                let (reply, answer) = oneshot::channel();
+                let (reply, _answer) = oneshot::channel();
                 bench
                     .router
-                    .handle(1, request(44, method_name, params), reply)
+                    .handle(1, request(45, method_name, params), reply)
                     .await;
-                let error = answer.await.unwrap().error.unwrap();
-                assert_eq!(error.code, ErrorCode::Unsupported, "{method_name}");
-                assert_eq!(
-                    error.message,
-                    format!("this engine build does not serve {method_name}")
-                );
+                let Ok(ToService::Command { command, .. }) = bench.asked.try_recv() else {
+                    panic!("{method_name} did not reach the service");
+                };
+                assert_eq!(command.method(), method_name);
             }
-            assert_eq!(told(&mut bench), Vec::<String>::new());
         }
 
         #[tokio::test]

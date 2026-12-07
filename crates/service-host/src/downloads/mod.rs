@@ -20,13 +20,18 @@
 //! - **What waits for something else** does not hold this task up: a preflight asks a server,
 //!   and a list or one download is read from the database, beside it, and answers when it is
 //!   done.
+//! - **A download that waits for the user** is answered with `downloads.resolve`, by one of the
+//!   answers its kind of wait takes and by no other, or given a new address with
+//!   `downloads.refresh_url` ([`commands`]; docs/phase-5a-plan.md, section 4.5). An answer
+//!   puts the download back in the line. What the record can hold of an answer is written
+//!   there; the rest waits with the download for its turn ([`waiting::How`]).
 
 mod adding;
 mod commands;
 mod rows;
 mod waiting;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -177,6 +182,11 @@ struct Service {
     report_end: mpsc::UnboundedSender<Ended>,
     ends: mpsc::UnboundedReceiver<Ended>,
     numbers_wanted: bool,
+    /// Downloads that were given a new address and have not asked it yet. Such a download asks
+    /// before it gives up what it holds, if the file there is not shown to be the same one
+    /// (docs/phase-5a-plan.md, section 4.5). Kept in memory: after a start of the engine such
+    /// a download is taken up as any other, and a file that has changed starts over.
+    new_addresses: HashSet<u64>,
     /// What is being answered beside this task: a preflight, a list, one download.
     side_tasks: JoinSet<()>,
     ending: Option<Ending>,
@@ -216,6 +226,7 @@ pub(crate) async fn run(
         report_end,
         ends,
         numbers_wanted: false,
+        new_addresses: HashSet::new(),
         side_tasks: JoinSet::new(),
         ending: None,
         say_ended,
@@ -374,11 +385,17 @@ impl Service {
     /// Has the engine take up the download whose turn it is.
     async fn place(&mut self, next: Next) {
         let how = Resume {
-            start_over: false,
+            // What the user answered, if the download waited for an answer.
+            start_over: next.how.start_over,
+            keep_despite_mismatch: next.how.keep_despite_mismatch,
+            // A policy for a file of the same name that was the user's answer is on record.
             conflict: None,
             // A download the user has asked for asks its server at once. One that the service
             // starts by itself waits out a wait before its next attempt that is on record.
             by_itself: !next.by_user,
+            // The first time it asks an address it was given, and not if what it holds is to
+            // be given up anyway.
+            ask_before_starting_over: self.new_addresses.remove(&next.id) && !next.how.start_over,
         };
         match self.engine.resume(DownloadId::new(number(next.id)), how).await {
             Ok(download) => {
@@ -635,6 +652,14 @@ impl Service {
                 let answer = self.update(params).await;
                 respond.answer(answer);
             }
+            Command::DownloadsResolve(params) => {
+                let answer = self.resolve(params).await;
+                respond.answer(answer);
+            }
+            Command::DownloadsRefreshUrl(params) => {
+                let answer = self.refresh_url(params).await;
+                respond.answer(answer);
+            }
             Command::EngineSetMode(params) => {
                 let answer = self.set_mode(params.mode).await;
                 respond.answer(answer);
@@ -656,8 +681,6 @@ impl Service {
             | Command::SettingsSet(_)
             | Command::EventsSubscribe(_)
             | Command::EventsUnsubscribe(_)
-            | Command::DownloadsResolve(_)
-            | Command::DownloadsRefreshUrl(_)
             | Command::DownloadsComputeDigest(_)) => {
                 respond.answer(Err(ErrorBody::unsupported(other.method())));
             }

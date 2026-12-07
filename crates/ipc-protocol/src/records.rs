@@ -8,8 +8,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode, HistoryKind, IdentityStrength,
-    IntegrityLevel, Priority, RangeSupport,
+    AnswerKind, AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode, HistoryKind,
+    IdentityStrength, IntegrityLevel, Priority, RangeSupport,
 };
 
 /// A download as a list shows it: a row of `downloads.list`, what `downloads.add`,
@@ -81,6 +81,11 @@ pub struct ReferenceDigest {
 
 /// Something that happened to a download, as its history has it. The history holds words and
 /// numbers only: no address, no text of a failure, no secret (docs/database.md, section 3.4).
+///
+/// Beside the moment and the kind, an entry says what its kind has to say: a change of state the
+/// state, and why and what for where those were named; a file that was begun again why, in
+/// `error`, where a failure was the reason; an answer what was answered, in `attention`, and
+/// with what; a check what it came to; and a download that was taken up again how much it held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
 pub struct HistoryEntry {
@@ -93,9 +98,19 @@ pub struct HistoryEntry {
     /// Why, where the change of state named a reason.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<ErrorCode>,
-    /// The decision that is waited for, where the change of state named one.
+    /// The decision that is waited for, where the change of state named one; for an answer,
+    /// the decision that was answered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<AttentionKind>,
+    /// What the user answered, for an answer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<AnswerKind>,
+    /// What the check of the finished file came to, for a check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrity: Option<IntegrityLevel>,
+    /// How many bytes of its file the download held, where it was taken up again with them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
 }
 
 /// Everything that is on record of one download (`downloads.get`).

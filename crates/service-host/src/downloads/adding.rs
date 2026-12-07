@@ -157,6 +157,8 @@ impl Given {
             referrer: self.referrer.clone(),
             size_cap: self.size_cap,
             max_connections: self.max_connections,
+            // A download that is added has been allowed nothing yet.
+            private_allowed: false,
         }
     }
 }

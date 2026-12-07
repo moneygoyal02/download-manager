@@ -555,7 +555,7 @@ async fn a_file_that_is_under_neither_name_waits_for_the_user() {
     let (kind, failure) = run.attention();
     assert_eq!(
         (kind, failure.code),
-        (AttentionKind::SourceChanged, ErrorCode::PartMissing)
+        (AttentionKind::CannotContinue, ErrorCode::PartMissing)
     );
     assert_eq!(records.get(id).bytes, content.len());
     assert!(lab.files().is_empty());

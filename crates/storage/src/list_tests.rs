@@ -1661,7 +1661,7 @@ fn log_bytes_for_the_life_of_a_download(path: &Path) -> u64 {
         let name = format!("{}-{life}.iso", numbers.one_of(&WORDS));
         let address = format!("https://{}/pub/{life}/{name}?token=abc", numbers.one_of(&HOSTS));
         let bytes = numbers.below(10_000_000_000) + 3;
-        let id = downloads::add(&mut connection, &[wanted(&address, None)], 0, now).unwrap()[0].id;
+        let id = downloads::add(&mut connection, &[wanted(&address, None)], now).unwrap()[0].id;
         let write = |connection: &mut Connection, patch: DownloadPatch| {
             let written = downloads::update(connection, &[(id, patch)], Durability::Normal, now).unwrap();
             assert!(written[0].is_some());

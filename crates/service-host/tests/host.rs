@@ -295,11 +295,11 @@ fn a_method_this_build_does_not_serve_is_refused_as_unsupported_and_changes_noth
     host.shutdown();
 }
 
-/// With the download engine inside, three methods of the downloads still wait for the steps
-/// that bring them: the answers to a download that waits and a new address for one (step 6 of
-/// Phase 5A), and the digest of a completed file on request (step 9). Each is refused in the
-/// word for that, after its parameters and the role have been judged; every other method is
-/// served.
+/// With the download engine inside, one method of the downloads still waits for the step that
+/// brings it: the digest of a completed file on request (step 9 of Phase 5A). It is refused in
+/// the word for that, after its parameters and the role have been judged; every other method is
+/// served. Until step 6 the answers to a download that waits and a new address for one were
+/// refused beside it.
 #[cfg(feature = "engine")]
 #[test]
 fn the_methods_whose_steps_are_to_come_are_refused_as_unsupported() {
@@ -307,17 +307,7 @@ fn the_methods_whose_steps_are_to_come_are_refused_as_unsupported() {
     let host = start_in(folder.path());
     let client = host.connect();
     let browser = host.connect();
-    let to_come = [
-        (
-            method::DOWNLOADS_RESOLVE,
-            json!({ "id": 1, "answer": { "kind": "try_again" } }),
-        ),
-        (
-            method::DOWNLOADS_REFRESH_URL,
-            json!({ "id": 1, "url": "https://example.org/new" }),
-        ),
-        (method::DOWNLOADS_COMPUTE_DIGEST, json!({ "id": 1 })),
-    ];
+    let to_come = [(method::DOWNLOADS_COMPUTE_DIGEST, json!({ "id": 1 }))];
 
     run(async {
         let hello: HelloResult = result_of(hello_as(&client, "ui").await);

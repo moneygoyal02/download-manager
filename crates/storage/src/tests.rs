@@ -179,6 +179,7 @@ fn the_schema_contains_only_the_expected_tables_and_binary_columns_only_for_seal
             "downloads",
             "engine_secrets",
             "events",
+            "numbers_given",
             "segments",
             "settings"
         ]

@@ -707,7 +707,7 @@ async fn a_server_that_honours_ranges_no_more_is_asked_twice_again_and_then_the_
     let run = resumed(&lab, &lab.engine(), id, Resume::default()).await;
 
     let (kind, failure) = run.attention();
-    assert_eq!(kind, AttentionKind::SourceChanged);
+    assert_eq!(kind, AttentionKind::CannotContinue);
     assert_eq!(failure.code, ErrorCode::RangeInvalid);
     // Asked once, and twice more.
     assert_eq!(stage.server.requests().len() - asked_before, 3);
@@ -922,7 +922,7 @@ async fn a_partial_file_that_is_gone_waits_for_the_user_and_starting_over_works(
 
     // Nothing is asked of the server: the user decides first.
     let (kind, failure) = run.attention();
-    assert_eq!(kind, AttentionKind::SourceChanged);
+    assert_eq!(kind, AttentionKind::CannotContinue);
     assert_eq!(failure.code, ErrorCode::PartMissing);
     assert!(failure.detail.contains(&on_record.bytes.to_string()), "{failure}");
     assert_eq!(stage.server.requests().len(), asked_before);

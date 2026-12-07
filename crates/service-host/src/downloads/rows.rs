@@ -82,24 +82,28 @@ pub(crate) fn detail(record: &DownloadRecord, history: &[EventRow]) -> DownloadD
     }
 }
 
-/// One entry of the history. A change of state says the state and what was named with it; an
-/// entry whose details this build cannot read says when and what kind, and no more.
+/// One entry of the history: when, what kind, and what a row of that kind says beside it
+/// (docs/api.md, section 1.9). An entry whose details this build cannot read says when and
+/// what kind, and no more.
 fn entry(event: &EventRow) -> HistoryEntry {
-    let change = event.state_change().ok().flatten();
+    let said = event.said().unwrap_or_default();
     HistoryEntry {
         at: unsigned(event.at),
         kind: event.kind,
-        state: change.map(|change| change.state),
-        error: change.and_then(|change| change.error),
-        attention: change.and_then(|change| change.attention),
+        state: said.state,
+        error: said.error,
+        attention: said.attention,
+        answer: said.answer,
+        integrity: said.integrity,
+        bytes: said.bytes.map(exact),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use ipc_protocol::{
-        AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode, HistoryKind, IdentityStrength,
-        IntegrityLevel, Priority, RangeSupport,
+        AnswerKind, AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode, HistoryKind,
+        IdentityStrength, IntegrityLevel, Priority, RangeSupport,
     };
     use storage::{RequestedBy, SegmentRow};
 
@@ -373,5 +377,84 @@ mod tests {
             })
         );
         assert_eq!(said.computed_digest, None);
+    }
+
+    #[test]
+    fn an_entry_of_the_history_says_what_its_kind_has_to_say_and_nothing_else() {
+        let record = DownloadRecord {
+            row: row(),
+            segments: Vec::new(),
+        };
+        let event = |id: i64, kind: HistoryKind, details: Option<&str>| EventRow {
+            id,
+            download_id: Some(17),
+            kind,
+            at: 1_796_556_000_000 + id,
+            details: details.map(str::to_owned),
+        };
+        // The rows as they are stored (docs/database.md, section 3.4).
+        let history = [
+            event(1, HistoryKind::TakenUp, Some(r#"{"bytes":1500}"#)),
+            event(
+                2,
+                HistoryKind::Answered,
+                Some(r#"{"attention":"source_changed","answer":"start_over"}"#),
+            ),
+            // Begun again because the user said so, and because of a failure.
+            event(3, HistoryKind::StartedOver, None),
+            event(4, HistoryKind::StartedOver, Some(r#"{"error":"source_changed"}"#)),
+            event(5, HistoryKind::NewAddress, None),
+            event(6, HistoryKind::Verified, Some(r#"{"integrity":"mismatch"}"#)),
+            // What no engine writes: more bytes than the protocol can carry, and an answer in
+            // a word this build does not know.
+            event(7, HistoryKind::TakenUp, Some(r#"{"bytes":18446744073709551615}"#)),
+            event(
+                8,
+                HistoryKind::Answered,
+                Some(r#"{"attention":"file_exists","answer":"shrug"}"#),
+            ),
+        ];
+
+        let said = detail(&record, &history).history;
+        let nothing = |id: u64, kind: HistoryKind| HistoryEntry {
+            at: 1_796_556_000_000 + id,
+            kind,
+            state: None,
+            error: None,
+            attention: None,
+            answer: None,
+            integrity: None,
+            bytes: None,
+        };
+        assert_eq!(
+            said,
+            [
+                HistoryEntry {
+                    bytes: Some(1_500),
+                    ..nothing(1, HistoryKind::TakenUp)
+                },
+                HistoryEntry {
+                    attention: Some(AttentionKind::SourceChanged),
+                    answer: Some(AnswerKind::StartOver),
+                    ..nothing(2, HistoryKind::Answered)
+                },
+                nothing(3, HistoryKind::StartedOver),
+                HistoryEntry {
+                    error: Some(ErrorCode::SourceChanged),
+                    ..nothing(4, HistoryKind::StartedOver)
+                },
+                nothing(5, HistoryKind::NewAddress),
+                HistoryEntry {
+                    integrity: Some(IntegrityLevel::Mismatch),
+                    ..nothing(6, HistoryKind::Verified)
+                },
+                HistoryEntry {
+                    bytes: Some(MAX_SAFE_INTEGER),
+                    ..nothing(7, HistoryKind::TakenUp)
+                },
+                // An entry that cannot be read says when and what kind, and no half of the rest.
+                nothing(8, HistoryKind::Answered),
+            ]
+        );
     }
 }

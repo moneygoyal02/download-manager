@@ -186,7 +186,12 @@ async fn a_download_is_on_record_from_before_its_first_request_to_its_end() {
     // Where it stands.
     assert_eq!(record.state, DownloadState::Completed);
     assert_eq!(record.integrity, IntegrityLevel::SizeVerified);
-    assert!(record.completed_at.is_some_and(|moment| moment > 1_700_000_000));
+    // A moment of this decade, in milliseconds (docs/roadmap.md, D62).
+    assert!(
+        record
+            .completed_at
+            .is_some_and(|moment| (1_700_000_000_000..4_000_000_000_000).contains(&moment))
+    );
     assert!(record.clean_stop && record.volume_syncs);
     assert_eq!((record.failures, record.next_retry_at), (0, None));
 
@@ -749,17 +754,25 @@ async fn a_wait_before_the_next_attempt_is_on_record_with_the_moment_it_ends() {
         }
     }
     let id = download.id().unwrap();
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs() as i64;
+    // In milliseconds, as every moment of a record is (docs/roadmap.md, D62).
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis(),
+    )
+    .unwrap();
 
     // The wait was on record before the download said that it waits.
     let record = records.get(id);
     assert_eq!(record.state, DownloadState::WaitingRetry);
     assert_eq!(record.failures, 1);
     let due = record.next_retry_at.expect("a moment for the next attempt");
-    assert!((now + 110..=now + 125).contains(&due), "due in {} s", due - now);
+    assert!(
+        (now + 110_000..=now + 125_000).contains(&due),
+        "due in {} ms",
+        due - now
+    );
     assert_eq!(
         record.error.as_ref().map(|(code, _)| *code),
         Some(ErrorCode::Http503)

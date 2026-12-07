@@ -604,10 +604,13 @@ fn a_download_that_is_added_runs_to_its_end_and_its_file_is_the_servers() {
                 ..added.clone()
             }
         );
-        // The engine notes the moment a download ends in whole seconds.
+        // The moment it ended is noted in milliseconds, as the moment it was added is.
         assert!(
             done.completed_at
-                .is_some_and(|at| at % 1000 == 0 && at / 1000 >= added.added_at / 1000)
+                .is_some_and(|at| at >= added.added_at && at <= now_in_milliseconds()),
+            "added at {}, completed at {:?}",
+            added.added_at,
+            done.completed_at
         );
 
         // The file is the server's, under the name the address gave it, and nothing else is
@@ -637,11 +640,28 @@ fn a_download_that_is_added_runs_to_its_end_and_its_file_is_the_servers() {
                 (HistoryKind::Added, None),
                 (HistoryKind::State, Some(DownloadState::Connecting)),
                 (HistoryKind::State, Some(DownloadState::Downloading)),
+                (HistoryKind::Verified, None),
                 (HistoryKind::State, Some(DownloadState::Verifying)),
                 (HistoryKind::State, Some(DownloadState::Completed)),
             ]
         );
         assert!(detail.history.windows(2).all(|pair| pair[0].at <= pair[1].at));
+        // What the check of the whole file came to, in full: the size was all there was to
+        // check, and it is noted in the same write that says the file is being finished.
+        let checked = detail.history[3];
+        assert_eq!(
+            checked,
+            HistoryEntry {
+                at: detail.history[4].at,
+                kind: HistoryKind::Verified,
+                state: None,
+                error: None,
+                attention: None,
+                answer: None,
+                integrity: Some(IntegrityLevel::SizeVerified),
+                bytes: None,
+            }
+        );
         // The address the file came from is on record without its query: that it had one is
         // all that is said of it.
         assert_eq!(
@@ -728,8 +748,9 @@ fn what_a_download_is_given_is_what_it_is_held_to() {
                 .all(|request| request.header("referer").is_none())
         );
 
-        // A digest the file does not have: the download fails, and the file is not given its
-        // name.
+        // A digest the file does not have: the file is not given its name, and the download
+        // waits for the user, who may fetch it again or keep it all the same (since step 6;
+        // until then it ended as failed).
         let wrong = session
             .add(
                 &lab,
@@ -737,10 +758,14 @@ fn what_a_download_is_given_is_what_it_is_held_to() {
                 json!({ "digest": digest_of(other) }),
             )
             .await;
-        let failed = last_row(&session.until_state(wrong.id, DownloadState::Failed).await);
+        let waiting = last_row(&session.until_state(wrong.id, DownloadState::NeedsAttention).await);
         assert_eq!(
-            (failed.error, failed.integrity),
-            (Some(ErrorCode::HashMismatch), IntegrityLevel::Mismatch)
+            (waiting.error, waiting.attention, waiting.integrity),
+            (
+                Some(ErrorCode::HashMismatch),
+                Some(AttentionKind::DigestMismatch),
+                IntegrityLevel::Mismatch
+            )
         );
         assert!(!lab.downloads().join("wrong.bin").exists());
 
@@ -1205,32 +1230,57 @@ fn a_download_is_paused_resumed_stopped_and_started_and_its_file_is_whole_in_the
         assert!(asked[1..].iter().all(|from| *from >= SPAN), "{asked:?}");
         assert!(asked.windows(2).all(|pair| pair[0] <= pair[1]), "{asked:?}");
 
-        // Everything that happened to it is in its history, in order.
-        let history: Vec<Option<DownloadState>> = session
-            .get(1)
-            .await
-            .history
-            .iter()
-            .map(|entry| entry.state)
-            .collect();
+        // Everything that happened to it is in its history, in order: every change of state,
+        // that it was taken up again with what it held, both times, and what the check of the
+        // whole file came to.
+        let history = session.get(1).await.history;
+        let told: Vec<(HistoryKind, Option<DownloadState>)> =
+            history.iter().map(|entry| (entry.kind, entry.state)).collect();
         assert_eq!(
-            history,
+            told,
             [
-                None,
-                Some(DownloadState::Connecting),
-                Some(DownloadState::Downloading),
-                Some(DownloadState::Paused),
-                Some(DownloadState::Queued),
-                Some(DownloadState::Connecting),
-                Some(DownloadState::Downloading),
-                Some(DownloadState::Stopped),
-                Some(DownloadState::Queued),
-                Some(DownloadState::Connecting),
-                Some(DownloadState::Downloading),
-                Some(DownloadState::Verifying),
-                Some(DownloadState::Completed),
+                (HistoryKind::Added, None),
+                (HistoryKind::State, Some(DownloadState::Connecting)),
+                (HistoryKind::State, Some(DownloadState::Downloading)),
+                (HistoryKind::State, Some(DownloadState::Paused)),
+                (HistoryKind::State, Some(DownloadState::Queued)),
+                (HistoryKind::State, Some(DownloadState::Connecting)),
+                (HistoryKind::TakenUp, None),
+                (HistoryKind::State, Some(DownloadState::Downloading)),
+                (HistoryKind::State, Some(DownloadState::Stopped)),
+                (HistoryKind::State, Some(DownloadState::Queued)),
+                (HistoryKind::State, Some(DownloadState::Connecting)),
+                (HistoryKind::TakenUp, None),
+                (HistoryKind::State, Some(DownloadState::Downloading)),
+                (HistoryKind::Verified, None),
+                (HistoryKind::State, Some(DownloadState::Verifying)),
+                (HistoryKind::State, Some(DownloadState::Completed)),
             ]
         );
+        // After the pause it went on with what it held then, and after the stop with no less.
+        let taken_up: Vec<Option<u64>> = history
+            .iter()
+            .filter(|entry| entry.kind == HistoryKind::TakenUp)
+            .map(|entry| entry.bytes)
+            .collect();
+        assert_eq!(taken_up[0], Some(held));
+        assert!(
+            taken_up[1].is_some_and(|bytes| (held..content.len()).contains(&bytes)),
+            "{taken_up:?}"
+        );
+        // No digest was given to compare with: the size is what was checked.
+        let checked: Vec<Option<IntegrityLevel>> = history
+            .iter()
+            .filter(|entry| entry.kind == HistoryKind::Verified)
+            .map(|entry| entry.integrity)
+            .collect();
+        assert_eq!(checked, [Some(IntegrityLevel::SizeVerified)]);
+        // Each entry says what its kind has to say, and nothing else.
+        assert!(history.iter().all(|entry| {
+            (entry.kind == HistoryKind::TakenUp) == entry.bytes.is_some()
+                && (entry.kind == HistoryKind::Verified) == entry.integrity.is_some()
+                && entry.answer.is_none()
+        }));
 
         // A download that is complete takes none of the four.
         for method_name in [
@@ -2313,14 +2363,20 @@ fn a_download_that_waits_for_the_user_says_what_for_and_what_it_can_be_answered(
                 "{method_name}"
             );
         }
-        // The answers themselves arrive with the next step.
+        // Nor is an answer that belongs to another question. (What each answer does has its
+        // tests at the end of this file.)
         let error = session
             .refused(
                 method::DOWNLOADS_RESOLVE,
-                json!({ "id": id, "answer": { "kind": "rename" } }),
+                json!({ "id": id, "answer": { "kind": "try_again" } }),
             )
             .await;
-        assert_eq!(error.code, ErrorCode::Unsupported);
+        assert_eq!(
+            error,
+            ErrorBody::conflict(format!(
+                "download {id} waits under `file_exists`, which does not take the answer `try_again`"
+            ))
+        );
 
         // It can always be removed. The file that was there is not the download's.
         let removed: IdsResult = session
@@ -2683,8 +2739,8 @@ fn after_a_start_the_downloads_of_the_run_before_are_taken_up_in_their_order() {
         // 1 will have been at work when the run ended in order: queued again, with part of
         // its file.
         let requeued = session.add(&lab, &slow.url("/requeued.bin"), json!({})).await;
-        // 2 holds its whole file, and failed its check against a digest that was not the
-        // file's.
+        // 2 holds its whole file, which was checked against a digest that was not the file's:
+        // it waits for the user to say what is to be done with it.
         let whole = session
             .add(
                 &lab,
@@ -2692,7 +2748,16 @@ fn after_a_start_the_downloads_of_the_run_before_are_taken_up_in_their_order() {
                 json!({ "digest": digest_of(other) }),
             )
             .await;
-        session.until_state(whole.id, DownloadState::Failed).await;
+        let heard = session.until_state(whole.id, DownloadState::NeedsAttention).await;
+        let waiting = last_row(&heard);
+        assert_eq!(
+            (waiting.error, waiting.attention, waiting.downloaded_size),
+            (
+                Some(ErrorCode::HashMismatch),
+                Some(AttentionKind::DigestMismatch),
+                content.len()
+            )
+        );
         // 3 is paused with part of its file.
         let interrupted = session.add(&lab, &slow.url("/interrupted.bin"), json!({})).await;
         session
@@ -2724,7 +2789,7 @@ fn after_a_start_the_downloads_of_the_run_before_are_taken_up_in_their_order() {
             session.states().await,
             BTreeMap::from([
                 (1, DownloadState::Downloading),
-                (2, DownloadState::Failed),
+                (2, DownloadState::NeedsAttention),
                 (3, DownloadState::Paused),
                 (4, DownloadState::Queued),
                 (5, DownloadState::Queued),
@@ -2737,7 +2802,7 @@ fn after_a_start_the_downloads_of_the_run_before_are_taken_up_in_their_order() {
 
     // What a run that ended without warning would have left of two of them: 3 was fetching,
     // and its record says so, with nothing about a stop in order; 2 was finishing its file,
-    // against the digest the file has.
+    // against the digest the file has, and nothing had come of the check yet.
     let right = digest_of(content);
     between_runs(
         &lab,
@@ -2753,7 +2818,9 @@ fn after_a_start_the_downloads_of_the_run_before_are_taken_up_in_their_order() {
                 storage::DownloadPatch::new()
                     .status(DownloadState::Verifying)
                     .error(None)
+                    .attention(None)
                     .integrity(IntegrityLevel::Pending)
+                    .actual_digest(None)
                     .expected_digest(Some((right.as_str(), DigestOrigin::User))),
             ),
         ],
@@ -3123,6 +3190,1426 @@ fn a_client_that_does_not_read_its_events_loses_events_and_nothing_else() {
             matches!(&next, Some(Heard::Removed(row)) if row.id == 5000),
             "{next:?}"
         );
+    });
+    host.shutdown();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Waiting for the user: `downloads.resolve` and `downloads.refresh_url`
+// (docs/phase-5a-plan.md, section 4.5, and step 6 of its section 5)
+// ---------------------------------------------------------------------------------------------
+
+/// An answer of `kind` as a request carries it.
+fn answer_of(kind: AnswerKind) -> Value {
+    match kind {
+        AnswerKind::Credentials => {
+            json!({ "kind": "credentials", "user": "carol", "password": "pa55word-7f3a" })
+        }
+        other => json!({ "kind": other.as_str() }),
+    }
+}
+
+/// The failure a download that waits under `kind` has on record, where the engine left it.
+const fn code_of(kind: AttentionKind) -> ErrorCode {
+    match kind {
+        AttentionKind::UrlExpired => ErrorCode::UrlExpired,
+        AttentionKind::Credentials => ErrorCode::AuthRequired,
+        AttentionKind::FileExists => ErrorCode::FsExists,
+        AttentionKind::DiskFull => ErrorCode::DiskFull,
+        AttentionKind::SourceChanged => ErrorCode::SourceChanged,
+        AttentionKind::PrivateTarget => ErrorCode::UrlBlocked,
+        AttentionKind::ProxySetting => ErrorCode::ProxySetting,
+        AttentionKind::CannotContinue => ErrorCode::PartMissing,
+        AttentionKind::DigestMismatch => ErrorCode::HashMismatch,
+    }
+}
+
+/// A record as a download leaves it that waits under `kind`.
+fn waiting_under(kind: AttentionKind) -> storage::DownloadPatch {
+    storage::DownloadPatch::new()
+        .status(DownloadState::NeedsAttention)
+        .attention(Some(kind))
+        .error(Some((code_of(kind), "left by the run before")))
+}
+
+/// What the history of a download says of the answers it was given: what it waited for, and
+/// the answer.
+fn answers_in(detail: &DownloadDetail) -> Vec<(AttentionKind, AnswerKind)> {
+    detail
+        .history
+        .iter()
+        .filter(|entry| entry.kind == HistoryKind::Answered)
+        .map(|entry| (entry.attention.unwrap(), entry.answer.unwrap()))
+        .collect()
+}
+
+/// The kinds of the entries of a history, without the changes of state.
+fn occasions_in(detail: &DownloadDetail) -> Vec<HistoryKind> {
+    detail
+        .history
+        .iter()
+        .map(|entry| entry.kind)
+        .filter(|kind| *kind != HistoryKind::State)
+        .collect()
+}
+
+#[test]
+fn an_answer_that_does_not_belong_to_what_a_download_waits_for_is_refused_and_changes_nothing() {
+    let lab = Lab::new();
+    // Nothing listens there, and nothing is asked: every download here is at rest.
+    let url = |name: &str| format!("http://127.0.0.1:9/{name}.bin");
+
+    // One download for each kind of wait, and three that wait for nothing. They are put on
+    // record paused, and the record of each is then written as a run leaves a download that
+    // waits under its kind.
+    let host = lab.start();
+    let (ids, paused, proxied) = run(async {
+        let session = Session::connect(&host, &[]).await;
+        let mut ids = Vec::new();
+        for kind in AttentionKind::ALL {
+            let added = session
+                .add(&lab, &url(kind.as_str()), json!({ "start_paused": true }))
+                .await;
+            ids.push((*kind, added.id));
+        }
+        let paused = session
+            .add(&lab, &url("paused"), json!({ "start_paused": true }))
+            .await;
+        let proxied = session
+            .add(&lab, &url("proxied"), json!({ "start_paused": true }))
+            .await;
+        (ids, paused.id, proxied.id)
+    });
+    host.shutdown();
+    let mut patches: Vec<(i64, storage::DownloadPatch)> = ids
+        .iter()
+        .map(|(kind, id)| (i64::try_from(*id).unwrap(), waiting_under(*kind)))
+        .collect();
+    // A proxy on the way asked for a sign-in: the same kind of wait, for another party.
+    patches.push((
+        i64::try_from(proxied).unwrap(),
+        storage::DownloadPatch::new()
+            .status(DownloadState::NeedsAttention)
+            .attention(Some(AttentionKind::Credentials))
+            .error(Some((
+                ErrorCode::ProxyAuthRequired,
+                "the proxy asks for a sign-in",
+            ))),
+    ));
+    between_runs(&lab, patches);
+
+    let host = lab.start();
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let before = session.list().await;
+        assert_eq!(before.len(), AttentionKind::ALL.len() + 2);
+
+        // Every answer the vocabulary has, to every kind of wait: the ones that do not belong
+        // are refused, each as a conflict that says what the download waits for.
+        let mut refused = 0;
+        for (kind, id) in &ids {
+            for answer in AnswerKind::ALL {
+                if kind.takes(*answer) {
+                    continue;
+                }
+                let error = session
+                    .refused(
+                        method::DOWNLOADS_RESOLVE,
+                        json!({ "id": id, "answer": answer_of(*answer) }),
+                    )
+                    .await;
+                assert_eq!(
+                    error,
+                    ErrorBody::conflict(format!(
+                        "download {id} waits under `{kind}`, which does not take the answer `{answer}`"
+                    )),
+                    "{kind} answered with {answer}"
+                );
+                refused += 1;
+            }
+        }
+        // Nine kinds, eight answers, and twelve places where an answer belongs.
+        assert_eq!(refused, 9 * 8 - 12);
+
+        // A download that waits for nothing has nothing to be answered, whatever is said.
+        for answer in AnswerKind::ALL {
+            let error = session
+                .refused(
+                    method::DOWNLOADS_RESOLVE,
+                    json!({ "id": paused, "answer": answer_of(*answer) }),
+                )
+                .await;
+            assert_eq!(
+                error,
+                ErrorBody::conflict(format!("download {paused} waits for no answer")),
+                "{answer}"
+            );
+        }
+        // One that is not on record is not found.
+        let error = session
+            .refused(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": 999, "answer": { "kind": "try_again" } }),
+            )
+            .await;
+        assert_eq!(error, ErrorBody::not_found(999));
+        // What a proxy asks for is asked of every download that goes through it: it is a
+        // setting of the engine, and no answer to one download.
+        let error = session
+            .refused(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": proxied, "answer": answer_of(AnswerKind::Credentials) }),
+            )
+            .await;
+        assert_eq!(
+            error,
+            ErrorBody::conflict(format!(
+                "download {proxied} waits for the sign-in of a proxy, which is a setting of the engine \
+                 and no answer to one download"
+            ))
+        );
+
+        // An answer that is no answer of the protocol, or says more than its kind takes, is
+        // refused before anybody looks at the download; nothing of it is repeated.
+        for answer in [
+            json!({ "kind": "shrug" }),
+            json!({ "kind": "try_again", "password": "pa55word-7f3a" }),
+            json!({ "kind": "credentials", "user": "carol" }),
+            json!({ "kind": "rename", "to": "other.bin" }),
+        ] {
+            let error = session
+                .refused(
+                    method::DOWNLOADS_RESOLVE,
+                    json!({ "id": ids[0].1, "answer": answer }),
+                )
+                .await;
+            assert_eq!(error.code, ErrorCode::BadRequest, "{answer}");
+            assert!(!error.message.contains("pa55word") && !error.message.contains("carol"));
+        }
+
+        // Nothing was changed by any of it, and nobody was told anything.
+        assert_eq!(session.list().await, before);
+        assert_eq!(session.hear_for(Duration::from_millis(200)).await, []);
+        for (_, id) in &ids {
+            assert_eq!(answers_in(&session.get(*id).await), []);
+        }
+    });
+    host.shutdown();
+    assert!(!lab.anything_on_the_disk_holds("pa55word"));
+}
+
+#[test]
+fn a_download_that_is_told_to_try_again_asks_again_with_what_it_holds() {
+    let content = Content::new(9200, 400 * KIB);
+    let file = FileResource::new(content);
+    let renewed = Arc::new(AtomicBool::new(false));
+    let is_renewed = Arc::clone(&renewed);
+    // The address of one file works for two requests. Then it has expired, until it is renewed.
+    let server = TestServer::start(move |request| {
+        if request.path() == "/signed.bin" && request.index >= 2 && !is_renewed.load(Ordering::SeqCst) {
+            return Reply::web_page(403, "This link has expired.");
+        }
+        file.respond(request)
+    });
+    let lab = Lab::new();
+
+    // Two downloads that a run before left waiting: for room on the disk, and for a proxy
+    // setting that could be followed. Nothing of their files was fetched.
+    let host = lab.start();
+    let (no_room, no_way) = run(async {
+        let session = Session::connect(&host, &[]).await;
+        let no_room = session
+            .add(&lab, &server.url("/no-room.bin"), json!({ "start_paused": true }))
+            .await;
+        let no_way = session
+            .add(&lab, &server.url("/no-way.bin"), json!({ "start_paused": true }))
+            .await;
+        (no_room.id, no_way.id)
+    });
+    host.shutdown();
+    between_runs(
+        &lab,
+        vec![
+            (
+                i64::try_from(no_room).unwrap(),
+                waiting_under(AttentionKind::DiskFull),
+            ),
+            (
+                i64::try_from(no_way).unwrap(),
+                waiting_under(AttentionKind::ProxySetting),
+            ),
+        ],
+    );
+
+    let host = lab.start();
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        // A third whose address expires while it is fetched.
+        let signed = session.add(&lab, &server.url("/signed.bin"), json!({})).await.id;
+        session.until_state(signed, DownloadState::NeedsAttention).await;
+        assert_eq!(session.get(signed).await.download.downloaded_size, 2 * SPAN);
+        session.told_so_far();
+        let asked_before = requests_for(&server, "/signed.bin").len();
+        renewed.store(true, Ordering::SeqCst);
+
+        for (id, kind) in [
+            (signed, AttentionKind::UrlExpired),
+            (no_room, AttentionKind::DiskFull),
+            (no_way, AttentionKind::ProxySetting),
+        ] {
+            let row: DownloadSummary = session
+                .ok(
+                    method::DOWNLOADS_RESOLVE,
+                    json!({ "id": id, "answer": { "kind": "try_again" } }),
+                )
+                .await;
+            // The answer is the row as the answer left it: it waits for a place, and for
+            // nothing else.
+            assert_eq!(
+                (row.id, row.state, row.error, row.attention),
+                (id, DownloadState::Queued, None, None),
+                "{kind}"
+            );
+        }
+        session
+            .until_all(&[signed, no_room, no_way], DownloadState::Completed)
+            .await;
+        for name in ["signed.bin", "no-room.bin", "no-way.bin"] {
+            assert_file_is(&lab.downloads().join(name), content);
+        }
+        // The one that held part of its file went on from it.
+        let asked: Vec<u64> = requests_for(&server, "/signed.bin")[asked_before..]
+            .iter()
+            .map(|request| request.range().unwrap().0)
+            .collect();
+        assert!(
+            !asked.is_empty() && asked.iter().all(|from| *from >= 2 * SPAN),
+            "{asked:?}"
+        );
+
+        // The history of each says what it waited for and what it was answered.
+        for (id, kind) in [
+            (signed, AttentionKind::UrlExpired),
+            (no_room, AttentionKind::DiskFull),
+            (no_way, AttentionKind::ProxySetting),
+        ] {
+            let detail = session.get(id).await;
+            assert_eq!(answers_in(&detail), [(kind, AnswerKind::TryAgain)], "{kind}");
+        }
+        // Of the one that went on from what it held it also says that, and how much; and of
+        // each that its file was checked when it was whole.
+        let detail = session.get(signed).await;
+        assert_eq!(
+            occasions_in(&detail),
+            [
+                HistoryKind::Added,
+                HistoryKind::Answered,
+                HistoryKind::TakenUp,
+                HistoryKind::Verified
+            ]
+        );
+        let taken_up = detail
+            .history
+            .iter()
+            .find(|entry| entry.kind == HistoryKind::TakenUp)
+            .unwrap();
+        assert_eq!(taken_up.bytes, Some(2 * SPAN));
+        let verified = detail
+            .history
+            .iter()
+            .rev()
+            .find(|entry| entry.kind == HistoryKind::Verified);
+        assert_eq!(verified.unwrap().integrity, Some(IntegrityLevel::SizeVerified));
+        // An answer comes before the state it leads to.
+        let answered = detail
+            .history
+            .iter()
+            .position(|entry| entry.kind == HistoryKind::Answered)
+            .unwrap();
+        assert_eq!(detail.history[answered + 1].state, Some(DownloadState::Queued));
+        // A download that is complete waits for nothing any more.
+        let error = session
+            .refused(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": signed, "answer": { "kind": "try_again" } }),
+            )
+            .await;
+        assert_eq!(
+            error,
+            ErrorBody::conflict(format!("download {signed} waits for no answer"))
+        );
+    });
+    host.shutdown();
+}
+
+#[test]
+fn a_user_and_a_password_are_the_answer_to_a_server_that_asks_for_them() {
+    let content = Content::new(9201, 150 * KIB);
+    let server = private_server(content, CAROL);
+    let lab = Lab::new();
+    let host = lab.start();
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let id = session.add(&lab, &server.url("/locked.bin"), json!({})).await.id;
+        let mut heard = session.until_state(id, DownloadState::NeedsAttention).await;
+        assert_eq!(last_row(&heard).attention, Some(AttentionKind::Credentials));
+
+        // A password that is not the server's: the download asks with it, is turned away, and
+        // waits again.
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": id, "answer": { "kind": "credentials", "user": "carol", "password": "not-the-password" } }),
+            )
+            .await;
+        assert_eq!((row.state, row.attention), (DownloadState::Queued, None));
+        heard.extend(session.until_state(id, DownloadState::NeedsAttention).await);
+        assert_eq!(last_row(&heard).error, Some(ErrorCode::AuthRequired));
+        // It is asked again, as every time a download begins to wait.
+        let asked = session
+            .until("the question", |heard| matches!(heard, Heard::Attention(_)))
+            .await;
+        assert_eq!(
+            asked.last(),
+            Some(&Heard::Attention(AttentionRequired {
+                id,
+                kind: AttentionKind::Credentials,
+                answers: vec![AnswerKind::Credentials],
+            }))
+        );
+
+        // The right ones.
+        let _: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": id, "answer": answer_of(AnswerKind::Credentials) }),
+            )
+            .await;
+        heard.extend(session.until_state(id, DownloadState::Completed).await);
+        assert_file_is(&lab.downloads().join("locked.bin"), content);
+        // The server was sent what the user gave, last of all the user's second answer.
+        let requests = requests_for(&server, "/locked.bin");
+        assert_eq!(requests.last().unwrap().header("authorization"), Some(CAROL));
+        assert_eq!(requests[0].header("authorization"), None);
+
+        // Nothing that was answered or told says who, or with what; the history says that an
+        // answer was given, twice, and no more.
+        let detail = session.get(id).await;
+        assert_eq!(
+            answers_in(&detail),
+            [(AttentionKind::Credentials, AnswerKind::Credentials); 2]
+        );
+        let said = format!("{heard:?} {detail:?} {:?}", session.list().await);
+        for secret in ["carol", "pa55word", "not-the-password", "Y2Fyb2w6"] {
+            assert!(!said.contains(secret), "{secret} was said: {said}");
+        }
+    });
+    host.shutdown();
+    for secret in [
+        "carol",
+        "pa55word-7f3a",
+        "not-the-password",
+        "Y2Fyb2w6cGE1NXdvcmQtN2YzYQ",
+    ] {
+        assert!(!lab.anything_on_the_disk_holds(secret), "{secret} is on the disk");
+    }
+}
+
+#[test]
+fn a_file_of_the_same_name_is_answered_by_rename_overwrite_or_skip() {
+    let content = Content::new(9202, 100 * KIB);
+    let server = server(content);
+    let lab = Lab::new();
+    let host = lab.start();
+    for name in ["renamed.bin", "replaced.bin", "left.bin"] {
+        std::fs::write(lab.downloads().join(name), b"here before").unwrap();
+    }
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let mut ids = Vec::new();
+        for name in ["renamed.bin", "replaced.bin", "left.bin"] {
+            let id = session
+                .add(&lab, &server.url(&format!("/{name}")), json!({}))
+                .await
+                .id;
+            let heard = session.until_state(id, DownloadState::NeedsAttention).await;
+            assert_eq!(
+                last_row(&heard).attention,
+                Some(AttentionKind::FileExists),
+                "{name}"
+            );
+            ids.push(id);
+        }
+        let [renamed, replaced, left] = ids[..] else {
+            panic!("three downloads");
+        };
+        session.told_so_far();
+        let asked_before = server.requests().len();
+
+        // Rename: the file that was there stays, and the download's gets a free name.
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": renamed, "answer": { "kind": "rename" } }),
+            )
+            .await;
+        assert_eq!((row.state, row.attention), (DownloadState::Queued, None));
+        let done = last_row(&session.until_state(renamed, DownloadState::Completed).await);
+        let new_name = done.file_name.unwrap();
+        assert_ne!(new_name, "renamed.bin");
+        assert_file_is(&lab.downloads().join(&new_name), content);
+        assert_eq!(
+            std::fs::read(lab.downloads().join("renamed.bin")).unwrap(),
+            b"here before"
+        );
+        assert_eq!(session.get(renamed).await.conflict_policy, ConflictPolicy::Rename);
+
+        // Overwrite: the download's file takes the place of the one that was there.
+        let _: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": replaced, "answer": { "kind": "overwrite" } }),
+            )
+            .await;
+        session.until_state(replaced, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("replaced.bin"), content);
+        assert_eq!(
+            session.get(replaced).await.conflict_policy,
+            ConflictPolicy::Overwrite
+        );
+
+        // Skip: the file that was there is left, and the download is at rest. Nothing is asked
+        // of the server for it.
+        let asked_for_the_two = server.requests().len();
+        assert!(asked_for_the_two > asked_before);
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": left, "answer": { "kind": "skip" } }),
+            )
+            .await;
+        assert_eq!(
+            (row.state, row.error, row.attention),
+            (DownloadState::Stopped, None, None)
+        );
+        let heard = session.until_state(left, DownloadState::Stopped).await;
+        assert_eq!(states_of(&heard, left), [DownloadState::Stopped]);
+        assert_eq!(session.hear_for(Duration::from_millis(300)).await, []);
+        assert_eq!(server.requests().len(), asked_for_the_two);
+        assert_eq!(
+            std::fs::read(lab.downloads().join("left.bin")).unwrap(),
+            b"here before"
+        );
+        assert_eq!(session.get(left).await.conflict_policy, ConflictPolicy::Skip);
+
+        let mut files = vec![
+            "left.bin".to_owned(),
+            new_name,
+            "renamed.bin".to_owned(),
+            "replaced.bin".to_owned(),
+        ];
+        files.sort();
+        assert_eq!(lab.files(), files);
+        for (id, answer) in [
+            (renamed, AnswerKind::Rename),
+            (replaced, AnswerKind::Overwrite),
+            (left, AnswerKind::Skip),
+        ] {
+            assert_eq!(
+                answers_in(&session.get(id).await),
+                [(AttentionKind::FileExists, answer)]
+            );
+        }
+    });
+    host.shutdown();
+}
+
+#[test]
+fn a_download_that_cannot_go_on_with_what_it_has_starts_over_when_it_is_told_to() {
+    let first = Content::new(9203, 6 * SPAN);
+    let second = Content::new(9204, 6 * SPAN);
+    let changed = Arc::new(AtomicBool::new(false));
+    let has_changed = Arc::clone(&changed);
+    let old = FileResource::new(first);
+    // The file that takes its place has other bytes, another tag and a later date. (Another tag
+    // alone, with the size and the date as they were, is what a second machine of the same
+    // server sends for the same file, and the engine does not read it as a change:
+    // docs/download-engine.md, section 7.)
+    let mut new = FileResource::new(second);
+    new.last_modified = Some("Wed, 02 Dec 2026 08:30:00 GMT".to_owned());
+    // One file is replaced by the other after its third piece has been asked for. A second file
+    // is sent slowly, and stays what it is.
+    let server = TestServer::start(move |request| {
+        if request.path() == "/replaced.bin" {
+            if request.index >= 3 {
+                has_changed.store(true, Ordering::SeqCst);
+            }
+            return if has_changed.load(Ordering::SeqCst) {
+                new.respond(request)
+            } else {
+                old.respond(request)
+            };
+        }
+        old.respond(request).throttled(SLOW)
+    });
+    let lab = Lab::new();
+    // A file that has changed is not begun again by this engine: it asks at once.
+    let mut config = lab.config();
+    config.engine.max_restarts = 0;
+    let host = ServiceHost::start(config).unwrap();
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+
+        // --- The file on the server is another one ----------------------------------------------
+        let replaced = session
+            .add(
+                &lab,
+                &server.url("/replaced.bin"),
+                json!({ "max_connections": 1 }),
+            )
+            .await
+            .id;
+        let heard = session.until_state(replaced, DownloadState::NeedsAttention).await;
+        let row = last_row(&heard);
+        assert_eq!(
+            (row.error, row.attention),
+            (Some(ErrorCode::SourceChanged), Some(AttentionKind::SourceChanged))
+        );
+        assert!(row.downloaded_size > 0);
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": replaced, "answer": { "kind": "start_over" } }),
+            )
+            .await;
+        assert_eq!((row.state, row.attention), (DownloadState::Queued, None));
+        session.until_state(replaced, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("replaced.bin"), second);
+        let detail = session.get(replaced).await;
+        assert_eq!(detail.generation, 1);
+        assert_eq!(
+            answers_in(&detail),
+            [(AttentionKind::SourceChanged, AnswerKind::StartOver)]
+        );
+        // Begun again because the user said so: the entry names no failure.
+        let begun_again: Vec<Option<ErrorCode>> = detail
+            .history
+            .iter()
+            .filter(|entry| entry.kind == HistoryKind::StartedOver)
+            .map(|entry| entry.error)
+            .collect();
+        assert_eq!(begun_again, [None]);
+
+        // --- The partial file is gone ----------------------------------------------------------
+        let gone = session.add(&lab, &server.url("/gone.bin"), json!({})).await.id;
+        session.until_state(gone, DownloadState::Downloading).await;
+        eventually("a piece of the file", || {
+            requests_for(&server, "/gone.bin").len() >= 2
+        })
+        .await;
+        let _: IdsResult = session
+            .ok(method::DOWNLOADS_PAUSE, json!({ "ids": [gone] }))
+            .await;
+        session.until_state(gone, DownloadState::Paused).await;
+        let partial = session.get(gone).await.partial_path.unwrap();
+        std::fs::remove_file(&partial).unwrap();
+        let _: IdsResult = session
+            .ok(method::DOWNLOADS_RESUME, json!({ "ids": [gone] }))
+            .await;
+        let heard = session.until_state(gone, DownloadState::NeedsAttention).await;
+        let row = last_row(&heard);
+        assert_eq!(
+            (row.error, row.attention),
+            (Some(ErrorCode::PartMissing), Some(AttentionKind::CannotContinue))
+        );
+        assert_eq!(
+            session
+                .until("the question", |heard| matches!(heard, Heard::Attention(_)))
+                .await
+                .last(),
+            Some(&Heard::Attention(AttentionRequired {
+                id: gone,
+                kind: AttentionKind::CannotContinue,
+                answers: vec![AnswerKind::StartOver],
+            }))
+        );
+        // Starting it is no answer to that: it would find the same.
+        let started: IdsResult = session
+            .ok(method::DOWNLOADS_START, json!({ "ids": [gone] }))
+            .await;
+        assert_eq!(
+            taken_and_refused(&started),
+            (vec![], vec![(gone, ErrorCode::Conflict)])
+        );
+        let _: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": gone, "answer": { "kind": "start_over" } }),
+            )
+            .await;
+        session.until_state(gone, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("gone.bin"), first);
+        let detail = session.get(gone).await;
+        assert_eq!(
+            answers_in(&detail),
+            [(AttentionKind::CannotContinue, AnswerKind::StartOver)]
+        );
+        assert_eq!(lab.files(), ["gone.bin", "replaced.bin"]);
+    });
+    host.shutdown();
+}
+
+#[test]
+fn a_download_from_a_page_reaches_the_local_network_only_when_the_user_allows_it() {
+    let content = Content::new(9205, 100 * KIB);
+    let server = server(content);
+    let lab = Lab::new();
+    // Two downloads as the browser's bridge will hand them over (Phase 7): their addresses were
+    // found on pages. Until then such a record is written by nobody but a test.
+    lab.start().shutdown();
+    let database = storage::Database::open(&lab.paths().database_file()).unwrap();
+    let ids = run(async {
+        let captured = |name: &str| storage::NewDownload {
+            url: server.url(&format!("/{name}")),
+            wanted_name: None,
+            destination: lab.folder(),
+            requested_by: storage::RequestedBy::Captured,
+            referrer: None,
+            conflict_policy: ConflictPolicy::Ask,
+            expected_digest: None,
+            size_cap: None,
+            max_connections: None,
+            priority: Priority::Normal,
+            paused: false,
+        };
+        let rows = database
+            .add_downloads(vec![captured("allowed.bin"), captured("not-allowed.bin")])
+            .await
+            .unwrap();
+        [rows[0].id, rows[1].id].map(|id| u64::try_from(id).unwrap())
+    });
+    database.close();
+    let [allowed, not_allowed] = ids;
+
+    let host = lab.start();
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        // Both were taken up at the start, and neither was let through.
+        let deadline = Instant::now() + PATIENCE;
+        loop {
+            let states = session.states().await;
+            if ids
+                .iter()
+                .all(|id| states.get(id) == Some(&DownloadState::NeedsAttention))
+            {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the two never waited: {states:?}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        for id in ids {
+            let detail = session.get(id).await;
+            assert_eq!(
+                (detail.download.error, detail.download.attention),
+                (Some(ErrorCode::UrlBlocked), Some(AttentionKind::PrivateTarget))
+            );
+            assert!(!detail.private_allowed);
+        }
+        assert!(server.requests().is_empty());
+
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": allowed, "answer": { "kind": "allow_private" } }),
+            )
+            .await;
+        assert_eq!((row.state, row.attention), (DownloadState::Queued, None));
+        session.until_state(allowed, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("allowed.bin"), content);
+        let detail = session.get(allowed).await;
+        assert!(detail.private_allowed);
+        assert_eq!(
+            answers_in(&detail),
+            [(AttentionKind::PrivateTarget, AnswerKind::AllowPrivate)]
+        );
+
+        // The word was for that one download. The other still waits, and was sent nowhere.
+        let other = session.get(not_allowed).await;
+        assert_eq!(other.download.state, DownloadState::NeedsAttention);
+        assert!(!other.private_allowed);
+        assert!(
+            server
+                .requests()
+                .iter()
+                .all(|request| request.path() == "/allowed.bin")
+        );
+    });
+    host.shutdown();
+}
+
+#[test]
+fn a_file_whose_digest_does_not_match_is_downloaded_again_or_kept_as_the_user_says() {
+    let wrong = Content::new(9206, 200 * KIB);
+    let right = Content::new(9207, 200 * KIB);
+    let published = Arc::new(AtomicBool::new(false));
+    let is_published = Arc::clone(&published);
+    let (first, second) = (FileResource::new(wrong), FileResource::new(right));
+    // The file the digest is of is put there later.
+    let server = TestServer::start(move |request| {
+        if is_published.load(Ordering::SeqCst) {
+            second.respond(request)
+        } else {
+            first.respond(request)
+        }
+    });
+    let lab = Lab::new();
+    let host = lab.start();
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let mut ids = Vec::new();
+        for name in ["kept.iso", "again.iso", "mistyped.iso"] {
+            let id = session
+                .add(
+                    &lab,
+                    &server.url(&format!("/{name}")),
+                    json!({ "digest": digest_of(right) }),
+                )
+                .await
+                .id;
+            let heard = session.until_state(id, DownloadState::NeedsAttention).await;
+            let row = last_row(&heard);
+            assert_eq!(
+                (row.error, row.attention, row.integrity),
+                (
+                    Some(ErrorCode::HashMismatch),
+                    Some(AttentionKind::DigestMismatch),
+                    IntegrityLevel::Mismatch
+                ),
+                "{name}"
+            );
+            assert_eq!(row.downloaded_size, wrong.len());
+            ids.push(id);
+        }
+        let [kept, again, mistyped] = ids[..] else {
+            panic!("three downloads");
+        };
+        // None of the files has its name: they are partial files, each with every byte.
+        assert!(
+            lab.files().iter().all(|name| name.ends_with(".dlmpart")),
+            "{:?}",
+            lab.files()
+        );
+        let detail = session.get(kept).await;
+        assert_eq!(detail.computed_digest, Some(digest_of(wrong)));
+        assert_eq!(detail.reference_digest.unwrap().digest, digest_of(right));
+        session.told_so_far();
+        let asked_before = server.requests().len();
+
+        // Kept anyway: the file gets its name as it is, no server is asked anything, and the
+        // download is complete and on record as kept against a mismatch.
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": kept, "answer": { "kind": "keep_anyway" } }),
+            )
+            .await;
+        assert_eq!((row.state, row.attention), (DownloadState::Queued, None));
+        let done = last_row(&session.until_state(kept, DownloadState::Completed).await);
+        assert_eq!(
+            (done.integrity, done.error, done.attention),
+            (IntegrityLevel::Mismatch, None, None)
+        );
+        assert_file_is(&lab.downloads().join("kept.iso"), wrong);
+        assert_eq!(server.requests().len(), asked_before);
+        let detail = session.get(kept).await;
+        assert_eq!(detail.computed_digest, Some(digest_of(wrong)));
+        assert_eq!(detail.reference_digest.as_ref().unwrap().digest, digest_of(right));
+        assert_eq!(
+            answers_in(&detail),
+            [(AttentionKind::DigestMismatch, AnswerKind::KeepAnyway)]
+        );
+        // Checked once, and found not to match; it was not checked again to be kept.
+        let checks: Vec<Option<IntegrityLevel>> = detail
+            .history
+            .iter()
+            .filter(|entry| entry.kind == HistoryKind::Verified)
+            .map(|entry| entry.integrity)
+            .collect();
+        assert_eq!(checks, [Some(IntegrityLevel::Mismatch)]);
+
+        // A digest that was typed wrongly, and is corrected while the download waits: the file
+        // is to have the digest it has. The download still waits, and is still answered. Told
+        // to keep the file, the engine finds nothing to keep it against: the file is read
+        // again, and is complete as the file that was asked for. Nothing on record says of two
+        // equal digests that they differ.
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": mistyped, "digest": digest_of(wrong) }),
+            )
+            .await;
+        assert_eq!(
+            (row.state, row.attention),
+            (DownloadState::NeedsAttention, Some(AttentionKind::DigestMismatch))
+        );
+        let _: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": mistyped, "answer": { "kind": "keep_anyway" } }),
+            )
+            .await;
+        let done = last_row(&session.until_state(mistyped, DownloadState::Completed).await);
+        assert_eq!(done.integrity, IntegrityLevel::HashVerified);
+        assert_file_is(&lab.downloads().join("mistyped.iso"), wrong);
+        assert_eq!(server.requests().len(), asked_before);
+        let detail = session.get(mistyped).await;
+        assert_eq!(detail.computed_digest, Some(digest_of(wrong)));
+        assert_eq!(detail.reference_digest.as_ref().unwrap().digest, digest_of(wrong));
+        let checks: Vec<Option<IntegrityLevel>> = detail
+            .history
+            .iter()
+            .filter(|entry| entry.kind == HistoryKind::Verified)
+            .map(|entry| entry.integrity)
+            .collect();
+        assert_eq!(
+            checks,
+            [Some(IntegrityLevel::Mismatch), Some(IntegrityLevel::HashVerified)]
+        );
+
+        // Downloaded again, now that the publisher has put the right file there.
+        published.store(true, Ordering::SeqCst);
+        let _: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": again, "answer": { "kind": "start_over" } }),
+            )
+            .await;
+        let done = last_row(&session.until_state(again, DownloadState::Completed).await);
+        assert_eq!(done.integrity, IntegrityLevel::HashVerified);
+        assert_file_is(&lab.downloads().join("again.iso"), right);
+        let detail = session.get(again).await;
+        assert_eq!(detail.computed_digest, Some(digest_of(right)));
+        assert_eq!(detail.generation, 1);
+        let checks: Vec<Option<IntegrityLevel>> = detail
+            .history
+            .iter()
+            .filter(|entry| entry.kind == HistoryKind::Verified)
+            .map(|entry| entry.integrity)
+            .collect();
+        assert_eq!(
+            checks,
+            [Some(IntegrityLevel::Mismatch), Some(IntegrityLevel::HashVerified)]
+        );
+        assert_eq!(lab.files(), ["again.iso", "kept.iso", "mistyped.iso"]);
+    });
+    host.shutdown();
+}
+
+#[test]
+fn a_download_whose_address_has_expired_goes_on_from_a_new_one_with_what_it_holds() {
+    let content = Content::new(9210, 6 * SPAN);
+    let other = Content::new(9211, 6 * SPAN);
+    let (same, another) = (FileResource::new(content), FileResource::new(other));
+    // Every address under `/old/` works for two requests and has expired then. `/new/` has the
+    // same file; `/other/` has another one.
+    let asked_of_old = Arc::new(std::sync::Mutex::new(BTreeMap::<String, u32>::new()));
+    let counts = Arc::clone(&asked_of_old);
+    let server = TestServer::start(move |request| {
+        let path = request.path().to_owned();
+        if path.starts_with("/old/") {
+            let mut counts = counts.lock().unwrap();
+            let count = counts.entry(path).or_insert(0);
+            *count += 1;
+            if *count > 2 {
+                return Reply::web_page(403, "This link has expired.");
+            }
+            return same.respond(request);
+        }
+        if path.starts_with("/other/") {
+            return another.respond(request);
+        }
+        same.respond(request)
+    });
+    let lab = Lab::new();
+    let host = lab.start();
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let mut ids = Vec::new();
+        for name in ["same.bin", "another.bin"] {
+            let id = session
+                .add(
+                    &lab,
+                    &server.url(&format!("/old/{name}?signature=old")),
+                    json!({}),
+                )
+                .await
+                .id;
+            let heard = session.until_state(id, DownloadState::NeedsAttention).await;
+            assert_eq!(
+                last_row(&heard).attention,
+                Some(AttentionKind::UrlExpired),
+                "{name}"
+            );
+            assert_eq!(session.get(id).await.download.downloaded_size, 2 * SPAN);
+            ids.push(id);
+        }
+        let [same_file, another_file] = ids[..] else {
+            panic!("two downloads");
+        };
+        session.told_so_far();
+
+        // --- The new address has the same file -------------------------------------------------
+        let new_url = server.url("/new/same.bin?signature=fresh");
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_REFRESH_URL,
+                json!({ "id": same_file, "url": new_url }),
+            )
+            .await;
+        // The row has the new address, and the download waits for a place and for nothing else.
+        assert_eq!(
+            (row.url.as_str(), row.state, row.error, row.attention),
+            (new_url.as_str(), DownloadState::Queued, None, None)
+        );
+        let heard = session.until_state(same_file, DownloadState::Completed).await;
+        assert!(
+            !heard
+                .iter()
+                .any(|heard| heard.says(same_file, DownloadState::NeedsAttention))
+        );
+        assert_file_is(&lab.downloads().join("same.bin"), content);
+        // It went on from what it held: nothing it had was asked of the new address.
+        let asked: Vec<u64> = requests_for(&server, "/new/same.bin")
+            .iter()
+            .map(|request| request.range().unwrap().0)
+            .collect();
+        assert!(
+            !asked.is_empty() && asked.iter().all(|from| *from >= 2 * SPAN),
+            "{asked:?}"
+        );
+        let detail = session.get(same_file).await;
+        assert_eq!(detail.generation, 0);
+        assert_eq!(detail.download.url, new_url);
+        // Where the file came from in the end, without what follows the question mark.
+        assert_eq!(
+            detail.final_url,
+            Some(format!("{}?…", server.url("/new/same.bin")))
+        );
+        assert_eq!(
+            occasions_in(&detail),
+            [
+                HistoryKind::Added,
+                HistoryKind::NewAddress,
+                HistoryKind::TakenUp,
+                HistoryKind::Verified
+            ]
+        );
+        // The history holds no address.
+        let said = format!("{:?}", detail.history);
+        assert!(
+            !said.contains("signature") && !said.contains("same.bin"),
+            "{said}"
+        );
+        // It is found by the address it has now, and not by the one it had.
+        let again = session
+            .refused(
+                method::DOWNLOADS_ADD,
+                json!({ "url": new_url, "options": lab.options(json!({})) }),
+            )
+            .await;
+        assert_eq!(again.code, ErrorCode::Conflict);
+
+        // --- The new address has another file --------------------------------------------------
+        let other_url = server.url("/other/another.bin");
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_REFRESH_URL,
+                json!({ "id": another_file, "url": other_url }),
+            )
+            .await;
+        assert_eq!(
+            (row.url.as_str(), row.state),
+            (other_url.as_str(), DownloadState::Queued)
+        );
+        // The file there is not shown to be the one it holds part of. It does not start over
+        // by itself: it asks, and holds what it held.
+        let heard = session
+            .until_state(another_file, DownloadState::NeedsAttention)
+            .await;
+        let waiting = last_row(&heard);
+        assert_eq!(
+            (waiting.error, waiting.attention, waiting.downloaded_size),
+            (
+                Some(ErrorCode::SourceChanged),
+                Some(AttentionKind::SourceChanged),
+                2 * SPAN
+            )
+        );
+        assert_eq!(session.get(another_file).await.generation, 0);
+        let _: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": another_file, "answer": { "kind": "start_over" } }),
+            )
+            .await;
+        session.until_state(another_file, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("another.bin"), other);
+        let detail = session.get(another_file).await;
+        assert_eq!(detail.generation, 1);
+        assert_eq!(
+            occasions_in(&detail),
+            [
+                HistoryKind::Added,
+                HistoryKind::NewAddress,
+                HistoryKind::TakenUp,
+                HistoryKind::Answered,
+                HistoryKind::StartedOver,
+                HistoryKind::Verified
+            ]
+        );
+        assert_eq!(lab.files(), ["another.bin", "same.bin"]);
+    });
+    host.shutdown();
+}
+
+#[test]
+fn a_new_address_is_for_a_download_at_rest_and_leaves_it_where_the_user_put_it() {
+    let content = Content::new(9212, 6 * SPAN);
+    let slow = slow_server(content);
+    let quick = server(content);
+    let lab = Lab::new();
+    let host = lab.start();
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let complete = session.add(&lab, &quick.url("/complete.bin"), json!({})).await.id;
+        session.until_state(complete, DownloadState::Completed).await;
+        let at_work = session.add(&lab, &slow.url("/at-work.bin"), json!({})).await.id;
+        session.until_state(at_work, DownloadState::Downloading).await;
+        let paused = session
+            .add(&lab, &slow.url("/paused.bin"), json!({ "start_paused": true }))
+            .await
+            .id;
+        session.told_so_far();
+        let before = session.list().await;
+
+        // Not for a download that is complete, nor for one at work; not for one that is not
+        // on record; and not with what is no address. What refuses an address repeats nothing
+        // of it.
+        for (id, url, code, said) in [
+            (
+                complete,
+                quick.url("/else.bin"),
+                ErrorCode::Conflict,
+                "is complete",
+            ),
+            (at_work, quick.url("/else.bin"), ErrorCode::Conflict, "is at work"),
+            (999, quick.url("/else.bin"), ErrorCode::NotFound, ""),
+            (
+                paused,
+                "ftp://carol:hunter2@files.example/a.bin".to_owned(),
+                ErrorCode::UrlInvalid,
+                "only http and https addresses are accepted",
+            ),
+            (
+                paused,
+                "hunter2".to_owned(),
+                ErrorCode::UrlInvalid,
+                "the address cannot be read",
+            ),
+        ] {
+            let error = session
+                .refused(method::DOWNLOADS_REFRESH_URL, json!({ "id": id, "url": url }))
+                .await;
+            assert_eq!(error.code, code, "{id}: {}", error.message);
+            assert!(error.message.contains(said), "{}", error.message);
+            assert!(!error.message.contains("hunter2"), "{}", error.message);
+        }
+        assert_eq!(session.list().await, before);
+        assert_eq!(session.hear_for(Duration::from_millis(200)).await, []);
+
+        // A paused download takes the address and stays paused: the user put it there.
+        let new_url = quick.url("/moved/paused.bin");
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_REFRESH_URL,
+                json!({ "id": paused, "url": new_url }),
+            )
+            .await;
+        assert_eq!(
+            (row.url.as_str(), row.state),
+            (new_url.as_str(), DownloadState::Paused)
+        );
+        let heard = session.hear_within(PATIENCE).await;
+        assert!(
+            matches!(&heard, Some(Heard::Updated(row)) if row.id == paused && row.url == new_url),
+            "{heard:?}"
+        );
+        assert_eq!(session.hear_for(Duration::from_millis(200)).await, []);
+        // Resumed, it asks the new address and no other.
+        let _: IdsResult = session
+            .ok(method::DOWNLOADS_RESUME, json!({ "ids": [paused] }))
+            .await;
+        session.until_state(paused, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("paused.bin"), content);
+        assert!(requests_for(&slow, "/paused.bin").is_empty());
+        assert!(!requests_for(&quick, "/moved/paused.bin").is_empty());
+
+        // The one at work is given a new address once it is at rest: stopped, it stays stopped.
+        let _: IdsResult = session
+            .ok(method::DOWNLOADS_STOP, json!({ "ids": [at_work] }))
+            .await;
+        session.until_state(at_work, DownloadState::Stopped).await;
+        let held = session.get(at_work).await.download.downloaded_size;
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_REFRESH_URL,
+                json!({ "id": at_work, "url": quick.url("/moved/at-work.bin") }),
+            )
+            .await;
+        assert_eq!(row.state, DownloadState::Stopped);
+        let _: IdsResult = session
+            .ok(method::DOWNLOADS_START, json!({ "ids": [at_work] }))
+            .await;
+        session.until_state(at_work, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("at-work.bin"), content);
+        // The same file is there, so what was fetched was kept.
+        let asked: Vec<u64> = requests_for(&quick, "/moved/at-work.bin")
+            .iter()
+            .map(|request| request.range().unwrap().0)
+            .collect();
+        assert!(
+            asked.iter().all(|from| *from >= held.min(SPAN)),
+            "{asked:?}, held {held}"
+        );
+        assert_eq!(session.get(at_work).await.generation, 0);
+    });
+    host.shutdown();
+    assert!(!lab.anything_on_the_disk_holds("hunter2"));
+}
+
+#[test]
+fn a_user_and_a_password_stay_with_the_party_they_were_given_for() {
+    let content = Content::new(9213, 6 * SPAN);
+    let file = FileResource::new(content);
+    // A server that wants a sign-in, and each of whose addresses expires after it has answered
+    // two requests with the file.
+    let answered = Arc::new(std::sync::Mutex::new(BTreeMap::<String, u32>::new()));
+    let counts = Arc::clone(&answered);
+    let first = TestServer::start(move |request| {
+        if request.header("authorization") != Some(CAROL) {
+            return Reply::empty(401).with_header("WWW-Authenticate", "Basic realm=\"files\"");
+        }
+        let mut counts = counts.lock().unwrap();
+        let count = counts.entry(request.path().to_owned()).or_insert(0);
+        *count += 1;
+        if *count > 2 {
+            return Reply::web_page(403, "This link has expired.");
+        }
+        file.respond(request)
+    });
+    // Another party, which asks for nothing; and a third, which wants the same sign-in.
+    let open = server(content);
+    let locked = private_server(content, CAROL);
+    let lab = Lab::new();
+    let host = lab.start();
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let credentials = json!({ "credentials": { "user": "carol", "password": "pa55word-7f3a" } });
+        let mut ids = Vec::new();
+        for name in ["to-open.bin", "to-locked.bin"] {
+            let id = session
+                .add(&lab, &first.url(&format!("/{name}")), credentials.clone())
+                .await
+                .id;
+            let heard = session.until_state(id, DownloadState::NeedsAttention).await;
+            assert_eq!(
+                last_row(&heard).attention,
+                Some(AttentionKind::UrlExpired),
+                "{name}"
+            );
+            ids.push(id);
+        }
+        let [to_open, to_locked] = ids[..] else {
+            panic!("two downloads");
+        };
+
+        // A new address at another party, with no sign-in in it: what was given for the first
+        // party is not sent there.
+        let _: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_REFRESH_URL,
+                json!({ "id": to_open, "url": open.url("/to-open.bin") }),
+            )
+            .await;
+        session.until_state(to_open, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("to-open.bin"), content);
+        let requests = open.requests();
+        assert!(!requests.is_empty());
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.header("authorization").is_none()),
+            "the sign-in of one party was sent to another"
+        );
+
+        // A new address with a sign-in written into it: it is taken out before the address is
+        // put on record, and goes to the party of that address.
+        let with_sign_in = locked
+            .url("/to-locked.bin")
+            .replace("http://", "http://carol:pa55word-7f3a@");
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_REFRESH_URL,
+                json!({ "id": to_locked, "url": with_sign_in }),
+            )
+            .await;
+        assert_eq!(row.url, locked.url("/to-locked.bin"));
+        session.until_state(to_locked, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("to-locked.bin"), content);
+        assert!(
+            locked
+                .requests()
+                .iter()
+                .all(|request| request.header("authorization") == Some(CAROL))
+        );
+        let said = format!("{:?} {:?}", session.list().await, session.get(to_locked).await);
+        for secret in ["carol", "pa55word", "Y2Fyb2w6"] {
+            assert!(!said.contains(secret), "{secret} was said: {said}");
+        }
+    });
+    host.shutdown();
+    for secret in ["carol", "pa55word-7f3a", "Y2Fyb2w6cGE1NXdvcmQtN2YzYQ"] {
+        assert!(!lab.anything_on_the_disk_holds(secret), "{secret} is on the disk");
+    }
+}
+
+#[test]
+fn an_answer_the_record_holds_outlasts_the_engine_and_one_it_does_not_is_asked_for_again() {
+    let content = Content::new(9214, 100 * KIB);
+    let quick = server(content);
+    let piece_by_piece = Content::new(9215, 8 * SPAN);
+    let slow = slow_server(piece_by_piece);
+    let long = slow_server(Content::new(9216, 60 * SPAN));
+    let lab = Lab::new();
+    std::fs::write(lab.downloads().join("taken.bin"), b"here before").unwrap();
+
+    // The first run. Two downloads wait for the user: one because a file of its name is there,
+    // one because its partial file is gone. Both are answered while the one place of the
+    // engine is taken, so that neither has had its turn when the engine ends.
+    let host = lab.start();
+    let (taken, gone, occupying) = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let taken = session.add(&lab, &quick.url("/taken.bin"), json!({})).await.id;
+        session.until_state(taken, DownloadState::NeedsAttention).await;
+        let gone = session.add(&lab, &slow.url("/gone.bin"), json!({})).await.id;
+        session.until_state(gone, DownloadState::Downloading).await;
+        eventually("a piece of the file", || slow.bytes_served() >= SPAN).await;
+        let _: IdsResult = session
+            .ok(method::DOWNLOADS_PAUSE, json!({ "ids": [gone] }))
+            .await;
+        session.until_state(gone, DownloadState::Paused).await;
+        std::fs::remove_file(session.get(gone).await.partial_path.unwrap()).unwrap();
+        let _: IdsResult = session
+            .ok(method::DOWNLOADS_RESUME, json!({ "ids": [gone] }))
+            .await;
+        session.until_state(gone, DownloadState::NeedsAttention).await;
+
+        // One place, and a long download in it.
+        let _: ModeChanged = session
+            .ok(method::ENGINE_SET_MODE, json!({ "mode": "economy" }))
+            .await;
+        let occupying = session.add(&lab, &long.url("/long.bin"), json!({})).await.id;
+        session.until_state(occupying, DownloadState::Downloading).await;
+        session.told_so_far();
+
+        for (id, answer) in [(taken, "rename"), (gone, "start_over")] {
+            let row: DownloadSummary = session
+                .ok(
+                    method::DOWNLOADS_RESOLVE,
+                    json!({ "id": id, "answer": { "kind": answer } }),
+                )
+                .await;
+            assert_eq!(row.state, DownloadState::Queued, "{answer}");
+        }
+        // Both wait for the place, and neither gets it.
+        let heard = session.hear_for(Duration::from_millis(300)).await;
+        assert_eq!(states_of(&heard, taken), [DownloadState::Queued]);
+        assert_eq!(states_of(&heard, gone), [DownloadState::Queued]);
+        (taken, gone, occupying)
+    });
+    host.shutdown();
+
+    // The second run takes up what waited, with what is on record of it.
+    let host = lab.start();
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let deadline = Instant::now() + PATIENCE;
+        let states = loop {
+            let states = session.states().await;
+            if states.get(&taken) == Some(&DownloadState::Completed)
+                && states.get(&gone) == Some(&DownloadState::NeedsAttention)
+            {
+                break states;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the two never came to rest: {states:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        };
+        assert_eq!(states.len(), 3);
+
+        // The policy for a file of the same name was written when the answer was given: the
+        // download went on under it, and was not asked again.
+        let detail = session.get(taken).await;
+        assert_eq!(detail.conflict_policy, ConflictPolicy::Rename);
+        let name = detail.download.file_name.clone().unwrap();
+        assert_ne!(name, "taken.bin");
+        assert_file_is(&lab.downloads().join(&name), content);
+        assert_eq!(
+            std::fs::read(lab.downloads().join("taken.bin")).unwrap(),
+            b"here before"
+        );
+        assert_eq!(
+            answers_in(&detail),
+            [(AttentionKind::FileExists, AnswerKind::Rename)]
+        );
+
+        // That a file is to start over is in no record: it waits with the download for its
+        // turn, in the engine that was asked. This engine took the download up as any other,
+        // found what the first had found, and asks again. Nothing is given up that the user is
+        // not asked about, and nothing was asked of the server meanwhile.
+        let detail = session.get(gone).await;
+        assert_eq!(
+            (detail.download.error, detail.download.attention),
+            (Some(ErrorCode::PartMissing), Some(AttentionKind::CannotContinue))
+        );
+        let _: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": gone, "answer": { "kind": "start_over" } }),
+            )
+            .await;
+        session.until_state(gone, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("gone.bin"), piece_by_piece);
+        assert_eq!(
+            answers_in(&session.get(gone).await),
+            [(AttentionKind::CannotContinue, AnswerKind::StartOver); 2]
+        );
+
+        let _: IdsResult = session
+            .ok(
+                method::DOWNLOADS_REMOVE,
+                json!({ "ids": [occupying], "delete_file": false }),
+            )
+            .await;
     });
     host.shutdown();
 }

@@ -63,6 +63,14 @@ pub(crate) struct First {
     pub(crate) hop: Hop,
 }
 
+/// The first answer in the hands of the transfer: the span it carries is declared as asked for,
+/// by the worker on the connection it arrived on. Only [`Transfer::begins_with`] makes one, so no
+/// first answer reaches a worker before its span is spoken for.
+pub(crate) struct Begun {
+    first: First,
+    span: Span,
+}
+
 /// What has arrived of the file, and who fetches what.
 pub(crate) enum Ledger {
     /// A file of known size: its segments.
@@ -263,6 +271,8 @@ pub(crate) struct Transfer {
     comparing: tokio::sync::Mutex<()>,
     /// An answer has been accepted in this run.
     answered: watch::Sender<bool>,
+    #[cfg(feature = "testing")]
+    hooks: crate::config::testing::Hooks,
 }
 
 /// What a download's connections went through since the controller last asked.
@@ -296,6 +306,8 @@ pub(crate) struct Parts {
     pub(crate) file_is_a_page: bool,
     /// The file is gzip data.
     pub(crate) gzip_is_the_file: bool,
+    #[cfg(feature = "testing")]
+    pub(crate) hooks: crate::config::testing::Hooks,
 }
 
 impl Transfer {
@@ -396,6 +408,8 @@ impl Transfer {
             failures: AtomicU32::new(0),
             turned_away_and_gone: AtomicU32::new(0),
             waited_for_writer: WaitLedger::new(),
+            #[cfg(feature = "testing")]
+            hooks: parts.hooks,
         }
     }
 
@@ -531,6 +545,42 @@ impl Transfer {
             Ledger::Map(map) => map.next_work(worker, self.config.smallest_segment).ok().flatten(),
             Ledger::Open { .. } => None,
         }
+    }
+
+    /// Takes the answer to the probe into the transfer: the span it carries is asked for from
+    /// this moment on, by the first worker, whose segment `segment` is, and the download is
+    /// receiving on that connection.
+    ///
+    /// To be called when the first worker has been given its segment and before anything else
+    /// looks at the file for work. The bytes of that span are on their way already. Until they
+    /// are declared, the file looks as if nobody had asked for any of it, and whoever looks for
+    /// work for a further connection would be given half of it: a part the file may be too small
+    /// for, and one that can end before the first answer does. So it is not left to the first
+    /// worker's task to declare them, which runs when its turn comes and not before.
+    ///
+    /// # Errors
+    ///
+    /// If the first worker has no segment, or the map refuses the request.
+    pub(crate) fn begins_with(&self, segment: Option<SegmentId>, first: First) -> Result<Begun, Failure> {
+        let length = first.accepted.length();
+        let span = match &mut *self.ledger() {
+            Ledger::Map(map) => {
+                let Some(segment) = segment else {
+                    return Err(Failure::new(
+                        ErrorCode::Internal,
+                        "the first connection was given no part of the file",
+                    ));
+                };
+                map.request(segment, FIRST_WORKER, length)
+                    .map_err(|error| internal(&error))?
+            }
+            Ledger::Open { .. } => Span {
+                first: first.accepted.first,
+                last: first.accepted.last,
+            },
+        };
+        self.board.downloading(FIRST_WORKER);
+        Ok(Begun { first, span })
     }
 
     /// Takes back the work that [`Transfer::work_for`] gave to a worker which was then not
@@ -902,7 +952,7 @@ pub(crate) struct Worker {
 impl Worker {
     /// Fetches until nothing is left for this connection, or until it cannot go on. `first` is
     /// the answer to the probe, for the worker that continues it.
-    pub(crate) async fn run(mut self, first: Option<First>) -> (WorkerId, WorkerEnd) {
+    pub(crate) async fn run(mut self, first: Option<Begun>) -> (WorkerId, WorkerEnd) {
         let end = self.work(first).await;
         self.let_go();
         // Nothing stays open that nobody uses, and no permit is kept that nobody needs.
@@ -997,9 +1047,20 @@ impl Worker {
         }
     }
 
-    async fn work(&mut self, first: Option<First>) -> WorkerEnd {
+    async fn work(&mut self, first: Option<Begun>) -> WorkerEnd {
         let mut step = match first {
-            Some(first) => self.take_first(first).await,
+            Some(first) => {
+                #[cfg(feature = "testing")]
+                {
+                    let hooks = self.transfer.hooks.clone();
+                    tokio::select! {
+                        biased;
+                        () = self.stop.raised() => return WorkerEnd::Halt(Halt::Stopped),
+                        () = hooks.first_answer_may_be_taken() => {}
+                    }
+                }
+                self.take_first(first).await
+            }
             None => self.span().await,
         };
         loop {
@@ -1024,32 +1085,15 @@ impl Worker {
         }
     }
 
-    /// Takes the answer to the probe as the first span of the first segment.
-    async fn take_first(&mut self, first: First) -> Result<bool, Trouble> {
-        let First {
-            response, accepted, ..
-        } = first;
-        let length = accepted.length();
-        let span = {
-            let mut ledger = self.transfer.ledger();
-            match &mut *ledger {
-                Ledger::Map(map) => {
-                    let Some(segment) = self.segment else {
-                        return Err(Failure::new(
-                            ErrorCode::Internal,
-                            "the first connection was given no part of the file",
-                        )
-                        .into());
-                    };
-                    map.request(segment, self.id, length)
-                        .map_err(|error| internal(&error))?
-                }
-                Ledger::Open { .. } => Span {
-                    first: accepted.first,
-                    last: accepted.last,
-                },
-            }
-        };
+    /// Takes the answer to the probe as the first span of the first segment. That span was
+    /// declared as asked for when the transfer took the answer ([`Transfer::begins_with`]).
+    async fn take_first(&mut self, begun: Begun) -> Result<bool, Trouble> {
+        let Begun {
+            first: First {
+                response, accepted, ..
+            },
+            span,
+        } = begun;
         self.take_part(Part {
             response,
             accepted,
@@ -1662,7 +1706,7 @@ impl Worker {
                 plain: true,
             });
         }
-        Halt::Attention(AttentionKind::SourceChanged, failure).into()
+        Halt::Attention(AttentionKind::CannotContinue, failure).into()
     }
 
     /// What a status that is not a success means, with the wait the server asked for.

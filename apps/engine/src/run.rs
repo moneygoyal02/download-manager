@@ -109,7 +109,14 @@ pub async fn run_told(command: Command, out: impl Write, keyboard: Keyboard) -> 
 pub fn exit_code(outcome: &Outcome) -> u8 {
     match outcome {
         Outcome::Completed(_) | Outcome::Skipped { .. } => EXIT_COMPLETED,
-        Outcome::Failed(failure) if failure.code == ErrorCode::HashMismatch => EXIT_CHECKSUM,
+        // A file that is whole and does not have the digest it should have. Since step 6 of
+        // Phase 5A such a download waits for the user, who may fetch it again or keep it; the
+        // code of this program for it is the one it has had since Phase 4A.
+        Outcome::Failed(failure) | Outcome::NeedsAttention { failure, .. }
+            if failure.code == ErrorCode::HashMismatch =>
+        {
+            EXIT_CHECKSUM
+        }
         Outcome::Failed(_) => EXIT_FAILED,
         Outcome::Stopped | Outcome::Paused | Outcome::Requeued => EXIT_INTERRUPTED,
         Outcome::NeedsAttention { .. } => EXIT_DECISION,
@@ -737,7 +744,7 @@ async fn resume(arguments: ResumeArguments, out: impl Write, keyboard: Keyboard)
             Resume {
                 start_over: arguments.start_over,
                 conflict: arguments.on_conflict,
-                by_itself: false,
+                ..Resume::default()
             },
         )],
         Which::All => match store.records.database().downloads().await {
@@ -1029,7 +1036,9 @@ mod tests {
         .await;
         assert_eq!(code, EXIT_CHECKSUM, "{printed}");
         let finished = last_object(&printed);
-        assert_eq!(finished["outcome"], "failed");
+        // The download waits for the user, who may fetch the file again or keep it all the same.
+        assert_eq!(finished["outcome"], "needs_attention");
+        assert_eq!(finished["kind"], "digest_mismatch");
         assert_eq!(finished["code"], "hash_mismatch");
         assert_eq!(finished["exit_code"], 4);
         // The file did not get its name; what arrived is kept as a partial file.
@@ -1598,6 +1607,12 @@ mod tests {
         assert_eq!(exit_code(&failed(ErrorCode::Http404)), EXIT_FAILED);
         assert_eq!(exit_code(&failed(ErrorCode::TlsError)), EXIT_FAILED);
         assert_eq!(exit_code(&failed(ErrorCode::HashMismatch)), EXIT_CHECKSUM);
+        // The same code for the same finding, now that such a download waits for the user.
+        let mismatch = Outcome::NeedsAttention {
+            kind: AttentionKind::DigestMismatch,
+            failure: Failure::new(ErrorCode::HashMismatch, "x"),
+        };
+        assert_eq!(exit_code(&mismatch), EXIT_CHECKSUM);
         // Since Phase 4C a download that was told to end has a code of its own: it can be
         // taken up again.
         for outcome in [Outcome::Stopped, Outcome::Paused, Outcome::Requeued] {

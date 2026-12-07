@@ -450,9 +450,24 @@ pub mod testing {
         /// Asked instead of the system how much room the volume of a folder has, before a file
         /// is given its full length for several connections.
         pub free_space: Option<FreeSpace>,
+        /// While this says `true`, the connection a download began on does not take its first
+        /// answer: its task waits, as it does on a machine whose threads are all busy, and the
+        /// rest of the download goes on. For a test of what a download does before that task
+        /// has run for the first time.
+        pub first_answer_held: Option<tokio::sync::watch::Receiver<bool>>,
     }
 
     impl Hooks {
+        /// Returns at once, unless a test holds the first answer of a download back; then when
+        /// the test lets go of it.
+        pub(crate) async fn first_answer_may_be_taken(&self) {
+            if let Some(held) = &self.first_answer_held {
+                let mut held = held.clone();
+                // A test that has let go of its end of this holds nothing back any more.
+                let _ = held.wait_for(|held| !*held).await;
+            }
+        }
+
         /// Returns at once, unless a test wants the download to stay where it is.
         pub(crate) async fn done(&self, step: Step) {
             if let Some(stays) = &self.stays_at

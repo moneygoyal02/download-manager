@@ -609,11 +609,23 @@ async fn a_digest_that_does_not_match_keeps_the_file_a_partial_file() {
 
     let run = lab.run(request).await;
 
-    let failure = run.failure();
+    // It waits for the user, who may fetch the file again or keep it all the same
+    // (docs/phase-5a-plan.md, section 2.7, item 4). Until Phase 5A it ended as failed.
+    let (kind, failure) = run.attention();
+    assert_eq!(kind, AttentionKind::DigestMismatch);
     assert_eq!(failure.code, ErrorCode::HashMismatch);
     // Both digests are named, so the user can compare them with the publisher's.
     assert!(failure.detail.contains(&content.sha256_hex()), "{failure}");
-    assert_eq!(run.report.state, DownloadState::Failed);
+    assert_eq!(run.report.state, DownloadState::NeedsAttention);
+    // What the check came to is on record, with the digest the file has.
+    if let Some(record) = &run.record {
+        assert_eq!(record.integrity, IntegrityLevel::Mismatch);
+        assert_eq!(
+            record.sha256.map(|digest| digest.to_string()),
+            Some(content.sha256_hex())
+        );
+        assert_eq!(record.attention, Some(AttentionKind::DigestMismatch));
+    }
     // Every byte arrived, and the file still did not get its name.
     assert_eq!(run.report.bytes, 300_000);
     assert_eq!(lab.files().len(), 1);

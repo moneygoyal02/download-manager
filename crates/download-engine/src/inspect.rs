@@ -68,18 +68,19 @@ pub(crate) async fn inspect(
 ) -> Result<Inspection, Failure> {
     let parsed = parse_url(url).map_err(|error| url_refusal(&error))?;
     // A preflight opens a connection like any download, and needs a permit for it like any.
-    let (session, proxy_notes) = match new_session(config, environment, origin, connections.register(1)).await
-    {
-        Ok(made) => made,
-        // A preflight waits for nobody: what a download would wait for is its failure.
-        Err(Halt::Failed(failure) | Halt::Attention(_, failure)) => return Err(failure),
-        Err(Halt::Completed(_) | Halt::Skipped { .. } | Halt::Stopped) => {
-            return Err(Failure::new(
-                ErrorCode::Internal,
-                "making the session of a preflight ended like a download",
-            ));
-        }
-    };
+    // A preflight is nobody's download: nothing was allowed for it.
+    let (session, proxy_notes) =
+        match new_session(config, environment, origin, false, connections.register(1)).await {
+            Ok(made) => made,
+            // A preflight waits for nobody: what a download would wait for is its failure.
+            Err(Halt::Failed(failure) | Halt::Attention(_, failure)) => return Err(failure),
+            Err(Halt::Completed(_) | Halt::Skipped { .. } | Halt::Stopped) => {
+                return Err(Failure::new(
+                    ErrorCode::Internal,
+                    "making the session of a preflight ended like a download",
+                ));
+            }
+        };
 
     let asked_first = fetch(
         &session,

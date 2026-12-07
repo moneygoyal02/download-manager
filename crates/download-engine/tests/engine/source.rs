@@ -269,7 +269,7 @@ async fn a_server_that_answers_a_later_span_with_the_whole_file_is_not_trusted_w
     // Nothing says the file changed, so this is a server that stopped honouring ranges: two more
     // tries, then the user decides whether to give up what is there.
     let (kind, failure) = run.attention();
-    assert_eq!(kind, AttentionKind::SourceChanged);
+    assert_eq!(kind, AttentionKind::CannotContinue);
     assert_eq!(failure.code, ErrorCode::RangeInvalid);
     assert_eq!(run.retries().len(), 2);
     assert_eq!(run.report.generation, 0);

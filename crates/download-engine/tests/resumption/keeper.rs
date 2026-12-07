@@ -34,6 +34,8 @@ const BY_ITSELF: Resume = Resume {
     start_over: false,
     conflict: None,
     by_itself: true,
+    keep_despite_mismatch: false,
+    ask_before_starting_over: false,
 };
 
 #[tokio::test]

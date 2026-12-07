@@ -43,6 +43,14 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0004_history_and_secrets.sql"),
         then: Some(fold_the_names),
     },
+    // Phase 5A, step 6: the number of a download is given once, also across runs
+    // (docs/roadmap.md, D61). One small table that remembers the highest number that was given;
+    // no other table changes.
+    Migration {
+        version: 5,
+        sql: include_str!("../migrations/0005_numbers_given_once.sql"),
+        then: None,
+    },
 ];
 
 /// The fourth migration writes every name a second time, in the form the lists compare
@@ -76,7 +84,7 @@ fn fold_the_names(transaction: &Transaction<'_>) -> Result<(), StorageError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: u32 = 4;
+pub const LATEST_SCHEMA_VERSION: u32 = 5;
 
 pub(crate) fn current_version(connection: &Connection) -> Result<u32, StorageError> {
     Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
@@ -331,7 +339,6 @@ mod tests {
 
     #[test]
     fn the_fourth_migration_keeps_every_row_of_a_database_of_each_earlier_version() {
-        assert_eq!(LATEST_SCHEMA_VERSION, 4);
         for version in 1..=3 {
             // A database as a build of that version left it, with every table it had filled.
             let mut connection = database_at(version);
@@ -358,7 +365,7 @@ mod tests {
                 (Vec::new(), Vec::new())
             };
 
-            apply(&mut connection).unwrap();
+            apply_up_to(&mut connection, 4).unwrap();
             assert_eq!(current_version(&connection).unwrap(), 4, "from version {version}");
 
             // Every row is there with every value it had, in its place and under its number.
@@ -613,5 +620,154 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// What a build of the fourth version could have written beside the downloads of [`fill`]:
+    /// the history of two of them and the sealed secret of one.
+    const HISTORY_AND_SECRETS: &str = "
+        INSERT INTO events (id, download_id, event_type, timestamp, details)
+          VALUES (3, 7, 'added', 100, NULL),
+                 (4, 9, 'state', 250, '{\"state\":\"needs_attention\",\"error\":\"url_expired\"}'),
+                 (8, NULL, 'state', 260, NULL);
+        INSERT INTO download_secrets (download_id, nonce, ciphertext) VALUES (9, x'0102', x'030405');
+        INSERT INTO engine_secrets (name, nonce, ciphertext) VALUES ('proxy', x'06', x'0708');";
+
+    /// Every row of every table of the fourth version.
+    const ROWS_OF_THE_FOURTH: [&str; 7] = [
+        "SELECT * FROM settings ORDER BY key",
+        "SELECT * FROM downloads ORDER BY id",
+        "SELECT * FROM segments ORDER BY id",
+        "SELECT * FROM events ORDER BY id",
+        "SELECT * FROM download_secrets ORDER BY download_id",
+        "SELECT * FROM engine_secrets ORDER BY name",
+        "SELECT * FROM attention_kinds ORDER BY word",
+    ];
+
+    #[test]
+    fn the_fifth_migration_keeps_every_row_and_starts_at_the_highest_number_on_record() {
+        assert_eq!(LATEST_SCHEMA_VERSION, 5);
+        for version in 1..=4 {
+            // A database as a build of that version left it, with every table it had filled.
+            // The downloads of a database of the fourth version are written as a build of the
+            // third wrote them and brought up, and what only the fourth can hold is put beside
+            // them: a history and a sealed secret.
+            let mut connection = database_at(version.min(3));
+            connection.execute_batch(SETTINGS).unwrap();
+            if version >= 2 {
+                fill(&connection);
+            }
+            // What the fourth version makes of it is what the fifth has to keep.
+            apply_up_to(&mut connection, 4).unwrap();
+            if version == 4 {
+                connection.execute_batch(HISTORY_AND_SECRETS).unwrap();
+            }
+            let before = ROWS_OF_THE_FOURTH.map(|query| rows(&connection, query));
+            if version == 4 {
+                assert_eq!(
+                    [before[1].len(), before[2].len(), before[3].len(), before[4].len()],
+                    [3, 3, 3, 1]
+                );
+            }
+
+            apply(&mut connection).unwrap();
+            assert_eq!(current_version(&connection).unwrap(), 5, "from version {version}");
+
+            // Every row is there with every value it had: the migration touches none of them.
+            for (query, before) in ROWS_OF_THE_FOURTH.iter().zip(&before) {
+                assert_eq!(
+                    &rows(&connection, query),
+                    before,
+                    "{query}, from version {version}"
+                );
+            }
+            assert!(rows(&connection, "PRAGMA foreign_key_check").is_empty());
+            assert_eq!(rows(&connection, "PRAGMA integrity_check"), [["'ok'"]]);
+            // One table is new, and it is none of SQLite's making.
+            let mut tables: Vec<[&str; 1]> = TABLES_OF_THE_FOURTH.map(|name| [name]).to_vec();
+            tables.push(["'numbers_given'"]);
+            tables.sort_unstable();
+            assert_eq!(
+                rows(
+                    &connection,
+                    "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name"
+                ),
+                tables,
+                "from version {version}"
+            );
+
+            // It starts at the highest number on record: twelve where there were downloads,
+            // nothing where there were none.
+            let highest = if version >= 2 { "12" } else { "0" };
+            assert_eq!(
+                rows(&connection, "SELECT of_what, highest FROM numbers_given"),
+                [["'downloads'", highest]],
+                "from version {version}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_fifth_migration_adds_one_table_of_a_word_and_a_number_and_changes_no_other() {
+        let before = database_at(4);
+        let after = database_at(5);
+        for table in TABLES_OF_THE_FOURTH {
+            // As it was written when the table was made: every column, limit, word and reference.
+            let written = format!("SELECT sql FROM sqlite_schema WHERE name = {table}");
+            assert_eq!(rows(&after, &written), rows(&before, &written), "{table}");
+            let indexes = format!(
+                "SELECT name, \"unique\", origin, partial FROM pragma_index_list({table}) ORDER BY name"
+            );
+            assert_eq!(rows(&after, &indexes), rows(&before, &indexes), "{table}");
+        }
+        let every_index = "SELECT name, sql FROM sqlite_schema WHERE type = 'index' ORDER BY name";
+        assert_eq!(rows(&after, every_index), rows(&before, every_index));
+
+        // The new table: a word and a whole number, and nothing that takes a value of any kind.
+        assert_eq!(
+            rows(
+                &after,
+                "SELECT name, type, \"notnull\", pk FROM pragma_table_info('numbers_given')"
+            ),
+            [
+                ["'of_what'", "'TEXT'", "1", "1"],
+                ["'highest'", "'INTEGER'", "1", "0"]
+            ]
+        );
+        assert_eq!(
+            rows(
+                &after,
+                "SELECT strict, wr FROM pragma_table_list('numbers_given')"
+            ),
+            [["1", "1"]]
+        );
+        // It counts downloads and nothing else, and no count is below nothing.
+        for (statement, taken) in [
+            (
+                "UPDATE numbers_given SET highest = 41 WHERE of_what = 'downloads'",
+                true,
+            ),
+            (
+                "UPDATE numbers_given SET highest = -1 WHERE of_what = 'downloads'",
+                false,
+            ),
+            (
+                "UPDATE numbers_given SET highest = 'many' WHERE of_what = 'downloads'",
+                false,
+            ),
+            (
+                "INSERT INTO numbers_given (of_what, highest) VALUES ('anything', 1)",
+                false,
+            ),
+            (
+                "INSERT INTO numbers_given (of_what, highest) VALUES ('downloads', 1)",
+                false,
+            ),
+        ] {
+            assert_eq!(after.execute(statement, []).is_ok(), taken, "{statement}");
+        }
+        assert_eq!(
+            rows(&after, "SELECT of_what, highest FROM numbers_given"),
+            [["'downloads'", "41"]]
+        );
     }
 }

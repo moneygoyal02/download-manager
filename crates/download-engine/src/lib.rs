@@ -41,7 +41,7 @@ use std::sync::{Arc, OnceLock};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-pub use asking::Checked;
+pub use asking::{Checked, NewAddress};
 pub use clock::{Clock, Sleeping, SystemClock};
 #[cfg(feature = "testing")]
 pub use config::testing;
@@ -364,6 +364,7 @@ impl Engine {
             max_connections: record
                 .max_connections
                 .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
+            private_allowed: record.private_allowed,
         };
         let connections = self.connections.register(1);
         let limit = connections.limit_handle();
@@ -440,6 +441,32 @@ impl Engine {
     /// Lets go of the credentials that are kept for download `id`, if any are.
     pub fn forget_credentials(&self, id: DownloadId) {
         self.secrets.forget(id);
+    }
+
+    /// Reads a new address for a download whose address on record is `was`, as every address
+    /// is read: as a browser reads it, by the engine's rules, with a user and a password that
+    /// were written into it taken out. Nothing is changed and no server is asked anything.
+    ///
+    /// # Errors
+    ///
+    /// `url_invalid` for an address the engine does not take. What the refusal says repeats
+    /// nothing of the address.
+    pub fn read_new_address(&self, was: &str, url: &str) -> Result<NewAddress, Failure> {
+        asking::read_new_address(was, url)
+    }
+
+    /// The download on record as `id` has been given `address`, and its record says so. What
+    /// the engine keeps for it in memory follows: credentials that were written into the new
+    /// address are kept for it; and if the new address leads to another party than the old
+    /// one and names none, those that were kept are let go of, because they were that other
+    /// party's and are sent to nobody else.
+    pub fn take_new_address(&self, id: DownloadId, address: NewAddress) {
+        let same_origin = address.same_origin();
+        match address.into_credentials() {
+            Some(credentials) => self.secrets.keep(id, credentials),
+            None if !same_origin => self.secrets.forget(id),
+            None => {}
+        }
     }
 
     /// Asks the server about a file without fetching it: name, size, type, and what it says or

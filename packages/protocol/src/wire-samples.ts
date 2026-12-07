@@ -7,7 +7,7 @@
 // last part of the file).
 
 import type { EventEnvelope, MethodMap } from "./index";
-import type { Answer, DownloadSummary, ErrorBody, ProgressRow } from "./types";
+import type { Answer, DownloadSummary, ErrorBody, HistoryEntry, ProgressRow } from "./types";
 
 type Params<M extends keyof MethodMap> = MethodMap[M]["params"];
 type Result<M extends keyof MethodMap> = MethodMap[M]["result"];
@@ -61,6 +61,18 @@ const answers = [
   { kind: "allow_private" },
   { kind: "keep_anyway" },
 ] satisfies Answer[];
+
+// What an entry of the history says beside the moment and the kind, for each kind that says
+// more than a change of state does.
+const historyOfEachKind = [
+  { at: 5, kind: "taken_up", bytes: 41943040 },
+  { at: 5, kind: "started_over", error: "source_changed" },
+  // Begun again because the user said so: no failure was the reason.
+  { at: 5, kind: "started_over" },
+  { at: 5, kind: "answered", attention: "digest_mismatch", answer: "keep_anyway" },
+  { at: 5, kind: "new_address" },
+  { at: 5, kind: "verified", integrity: "mismatch" },
+] satisfies HistoryEntry[];
 
 /** What a client asks. */
 export const requests = {
@@ -237,6 +249,16 @@ export const results = {
     computed_digest: digest,
     private_allowed: true,
   } satisfies Result<"downloads.get">,
+  getOfADownloadWithMoreToSay: {
+    download: plainRow,
+    parts: [],
+    history: historyOfEachKind,
+    identity: "none",
+    generation: 1,
+    retry_count: 0,
+    conflict_policy: "ask",
+    private_allowed: false,
+  } satisfies Result<"downloads.get">,
   pause: {
     accepted: [17, 19],
     refused: [{ id: 18, error: notFound }],
@@ -299,6 +321,9 @@ export type OnTheWire = [
   Taken<Takes<Answer, { kind: "credentials"; user: string; password: string }>>,
   Taken<Takes<SetMode, { mode: "economy" }>>,
   Taken<Takes<Info, typeof results.info>>,
+  Taken<
+    Takes<HistoryEntry, { at: number; kind: "answered"; attention: "file_exists"; answer: "skip" }>
+  >,
 ];
 
 /** What the engine refuses or never sends, and the declarations do not let pass. */
@@ -327,4 +352,16 @@ export type NotOnTheWire = [
   Refused<Takes<Info, typeof results.infoWithoutDownloads & { mode: null }>>,
   // A capability is one the protocol names.
   Refused<Takes<Info, Omit<typeof results.info, "capabilities"> & { capabilities: ["queues"] }>>,
+  // The history holds words of the vocabulary and numbers: an answer is one the protocol names,
+  // the kinds are those it lists, and what a download held is a number and no text.
+  Refused<
+    Takes<
+      HistoryEntry,
+      { at: number; kind: "answered"; attention: "file_exists"; answer: "ignore" }
+    >
+  >,
+  Refused<Takes<HistoryEntry, { at: number; kind: "renamed" }>>,
+  Refused<Takes<HistoryEntry, { at: number; kind: "taken_up"; bytes: string }>>,
+  // What an entry has nothing to say for is left out. It is never null.
+  Refused<Takes<HistoryEntry, { at: number; kind: "new_address"; bytes: null }>>,
 ];

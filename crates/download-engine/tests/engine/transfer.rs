@@ -293,7 +293,7 @@ async fn a_server_that_refuses_a_range_inside_the_file_is_asked_again_and_then_l
     let run = lab.fetch(&server.url("/refusing.bin")).await;
 
     let (kind, failure) = run.attention();
-    assert_eq!(kind, AttentionKind::SourceChanged);
+    assert_eq!(kind, AttentionKind::CannotContinue);
     assert_eq!(failure.code, ErrorCode::RangeInvalid);
     assert_eq!(run.retries().len(), 2);
     assert_eq!(std::fs::read(run.partial()).unwrap(), content.bytes(0..2 * SPAN));
@@ -783,7 +783,7 @@ async fn a_server_that_stops_honouring_ranges_in_the_middle_leaves_the_decision_
     let run = lab.fetch(&server.url("/broken.bin")).await;
 
     let (kind, failure) = run.attention();
-    assert_eq!(kind, AttentionKind::SourceChanged);
+    assert_eq!(kind, AttentionKind::CannotContinue);
     assert_eq!(failure.code, ErrorCode::RangeInvalid);
     assert_eq!(run.report.state, DownloadState::NeedsAttention);
     // Two retries, then the question. What had arrived is kept, and it is exactly the two good

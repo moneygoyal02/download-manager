@@ -6,12 +6,15 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use ipc_protocol::{ConflictPolicy, DigestOrigin, DownloadState, ErrorCode, Priority};
+use ipc_protocol::{
+    AnswerKind, AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode, IntegrityLevel,
+    Priority,
+};
 use rusqlite::Connection;
 
 use crate::{
-    Database, DownloadChange, DownloadPatch, DownloadRow, Durability, EventKind, NewDownload, RequestedBy,
-    SegmentRow, StateChange, StorageError,
+    Database, DownloadChange, DownloadPatch, DownloadRow, Durability, EventKind, NewDownload, Occasion,
+    RequestedBy, Said, SegmentRow, StateChange, StorageError,
 };
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {
@@ -532,8 +535,7 @@ async fn the_number_of_a_download_that_was_removed_is_not_given_again_while_the_
     assert_eq!(more.iter().map(|row| row.id).collect::<Vec<_>>(), [5, 6]);
     database.close();
 
-    // A database that is opened learns the highest number from what is on record, before
-    // anything is removed from it: the numbers of this run are not given again in this run.
+    // A database that is opened goes on from the numbers of the run before.
     let database = Database::open(&path).unwrap();
     database.remove_downloads(vec![6]).await.unwrap();
     assert_eq!(
@@ -553,6 +555,287 @@ async fn the_number_of_a_download_that_was_removed_is_not_given_again_while_the_
             .unwrap(),
         8
     );
+}
+
+/// What the table of the fourth version could not do: it gave the number after the highest it
+/// held, so the number of the newest download was given again by the run after its removal
+/// (docs/database.md, section 3.4; docs/roadmap.md, D61).
+#[tokio::test]
+async fn the_number_of_a_download_that_was_removed_is_not_given_again_by_a_later_run() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    let rows = database
+        .add_downloads(vec![
+            plain("https://files.example/1"),
+            plain("https://files.example/2"),
+            plain("https://files.example/3"),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [1, 2, 3]);
+    // The newest goes, and the run ends.
+    database.remove_downloads(vec![3]).await.unwrap();
+    database.close();
+
+    let database = Database::open(&path).unwrap();
+    assert_eq!(
+        database
+            .add_download(plain("https://files.example/4"))
+            .await
+            .unwrap(),
+        4
+    );
+    // A run that ends with nothing on record leaves the numbers where they were.
+    database.remove_downloads(vec![1, 2, 4]).await.unwrap();
+    assert!(database.downloads().await.unwrap().is_empty());
+    database.close();
+
+    let database = Database::open(&path).unwrap();
+    assert_eq!(
+        database
+            .add_download(plain("https://files.example/5"))
+            .await
+            .unwrap(),
+        5
+    );
+}
+
+/// The count is a second record of what the rows say. Where the two disagree, the rows are
+/// believed: a count that says less than a download on record has, or that is gone, gives no
+/// number a download has, and is put right by the next download.
+#[tokio::test]
+async fn a_count_that_says_less_than_the_records_hold_gives_no_number_a_download_has() {
+    let count = |path: &Path| -> Vec<i64> {
+        raw(path)
+            .prepare("SELECT highest FROM numbers_given WHERE of_what = 'downloads'")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    let rows = database
+        .add_downloads(vec![
+            plain("https://files.example/1"),
+            plain("https://files.example/2"),
+            plain("https://files.example/3"),
+        ])
+        .await
+        .unwrap();
+    assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [1, 2, 3]);
+    database.close();
+    assert_eq!(count(&path), [3]);
+
+    // Set back from outside, as no code of this crate writes it.
+    raw(&path)
+        .execute("UPDATE numbers_given SET highest = 1", [])
+        .unwrap();
+    let database = Database::open(&path).unwrap();
+    assert_eq!(
+        database
+            .add_download(plain("https://files.example/4"))
+            .await
+            .unwrap(),
+        4
+    );
+    database.close();
+    assert_eq!(count(&path), [4]);
+
+    // And taken away altogether.
+    raw(&path).execute("DELETE FROM numbers_given", []).unwrap();
+    let database = Database::open(&path).unwrap();
+    assert_eq!(
+        database
+            .add_download(plain("https://files.example/5"))
+            .await
+            .unwrap(),
+        5
+    );
+    database.close();
+    assert_eq!(count(&path), [5]);
+}
+
+#[tokio::test]
+async fn what_happened_to_a_download_is_written_with_the_patch_that_names_it_or_not_at_all() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    let id = database
+        .add_download(plain("https://files.example/a.iso"))
+        .await
+        .unwrap();
+    let mut told = database.watch_downloads();
+
+    // An answer and the state it leads to: one write, two rows, the answer first.
+    let answered = DownloadPatch::new()
+        .status(DownloadState::Queued)
+        .happened(Occasion::Answered {
+            attention: AttentionKind::FileExists,
+            answer: AnswerKind::Rename,
+        });
+    assert!(!answered.is_empty());
+    assert!(
+        database
+            .update_download(id, answered, Durability::Full)
+            .await
+            .unwrap()
+    );
+    // What happened and nothing else: a patch of one occasion is a write too.
+    let taken_up = DownloadPatch::new().happened(Occasion::TakenUp { held: 4096 });
+    assert!(!taken_up.is_empty());
+    assert!(
+        database
+            .update_download(id, taken_up, Durability::Full)
+            .await
+            .unwrap()
+    );
+    // Two things at once keep their order.
+    let checked = DownloadPatch::new()
+        .happened(Occasion::StartedOver {
+            reason: Some(ErrorCode::SourceChanged),
+        })
+        .happened(Occasion::Verified {
+            integrity: IntegrityLevel::SizeVerified,
+        });
+    database
+        .update_download(id, checked, Durability::Full)
+        .await
+        .unwrap();
+
+    let events = database.download_events(id, usize::MAX).await.unwrap();
+    let said: Vec<(EventKind, Said)> = events
+        .iter()
+        .map(|event| (event.kind, event.said().unwrap()))
+        .collect();
+    let nothing = Said::default();
+    assert_eq!(
+        said,
+        [
+            (EventKind::Added, nothing),
+            (
+                EventKind::Answered,
+                Said {
+                    attention: Some(AttentionKind::FileExists),
+                    answer: Some(AnswerKind::Rename),
+                    ..nothing
+                }
+            ),
+            (
+                EventKind::State,
+                Said {
+                    state: Some(DownloadState::Queued),
+                    ..nothing
+                }
+            ),
+            (
+                EventKind::TakenUp,
+                Said {
+                    bytes: Some(4096),
+                    ..nothing
+                }
+            ),
+            (
+                EventKind::StartedOver,
+                Said {
+                    error: Some(ErrorCode::SourceChanged),
+                    ..nothing
+                }
+            ),
+            (
+                EventKind::Verified,
+                Said {
+                    integrity: Some(IntegrityLevel::SizeVerified),
+                    ..nothing
+                }
+            ),
+        ]
+    );
+    // Each of the three writes was told, as every write is.
+    for _ in 0..3 {
+        assert!(matches!(told.try_recv(), Ok(DownloadChange::Updated(row)) if row.id == id));
+    }
+    assert!(told.try_recv().is_err());
+
+    // A patch that is not applied, because the download is in another generation or is not
+    // there, says nothing in the history either.
+    let stale = DownloadPatch::new()
+        .only_in_generation(3)
+        .happened(Occasion::NewAddress);
+    assert!(
+        !database
+            .update_download(id, stale, Durability::Full)
+            .await
+            .unwrap()
+    );
+    let nobody = DownloadPatch::new().happened(Occasion::NewAddress);
+    assert!(
+        !database
+            .update_download(id + 1, nobody, Durability::Full)
+            .await
+            .unwrap()
+    );
+    assert_eq!(database.download_events(id, usize::MAX).await.unwrap().len(), 6);
+    database.close();
+    let connection = raw(&path);
+    let rows: i64 = connection
+        .query_row("SELECT count(*) FROM events", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 6);
+}
+
+#[tokio::test]
+async fn a_download_is_given_another_address_and_is_found_by_it_from_then_on() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    let old = "https://files.example/a.iso?token=old";
+    let new = "https://mirror.example/pub/a.iso?token=new";
+    let id = database.add_download(plain(old)).await.unwrap();
+    let other = database
+        .add_download(plain("https://files.example/b.iso"))
+        .await
+        .unwrap();
+
+    let given = DownloadPatch::new().url(new).happened(Occasion::NewAddress);
+    assert!(
+        database
+            .update_download(id, given, Durability::Full)
+            .await
+            .unwrap()
+    );
+    assert_eq!(row_of(&database, id).await.url, new);
+    assert_eq!(row_of(&database, other).await.url, "https://files.example/b.iso");
+    // It is found by the address it has, and no longer by the one it had.
+    assert_eq!(
+        database
+            .find_downloads_by_url(vec![old.to_owned(), new.to_owned()])
+            .await
+            .unwrap(),
+        [None, Some(id)]
+    );
+    // The history says that it happened, and holds no address.
+    let events = database.download_events(id, usize::MAX).await.unwrap();
+    assert_eq!(
+        events.iter().map(|event| event.kind).collect::<Vec<_>>(),
+        [EventKind::Added, EventKind::NewAddress]
+    );
+    assert!(events.iter().all(|event| event.details.is_none()));
+
+    // An address that is too long for its place is refused, and nothing is written.
+    let too_long = format!("https://files.example/{}", "a".repeat(16 * 1024));
+    let refused = database
+        .update_download(
+            id,
+            DownloadPatch::new().url(&too_long).happened(Occasion::NewAddress),
+            Durability::Full,
+        )
+        .await;
+    assert!(
+        matches!(refused, Err(StorageError::TooLong { column: "url", .. })),
+        "{refused:?}"
+    );
+    assert_eq!(row_of(&database, id).await.url, new);
+    assert_eq!(database.download_events(id, usize::MAX).await.unwrap().len(), 2);
 }
 
 #[tokio::test]

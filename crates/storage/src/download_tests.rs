@@ -658,6 +658,7 @@ fn every_column_that_takes_text_or_bytes_has_a_limit_or_takes_one_of_a_few_words
             "downloads",
             "engine_secrets",
             "events",
+            "numbers_given",
             "segments",
             "settings"
         ]
@@ -791,8 +792,9 @@ async fn a_database_of_the_first_version_gains_the_tables_and_keeps_its_settings
     let database = Database::open(&path).unwrap();
     assert_eq!(database.schema_version().await.unwrap(), LATEST_SCHEMA_VERSION);
     // The tables of Phase 4C, the word Phase 4D added to one of their lists, and what Phase 5A
-    // added: the history, the tables of secrets and the table of words.
-    assert_eq!(LATEST_SCHEMA_VERSION, 4);
+    // added: the history, the tables of secrets and the table of words; and, with the fifth
+    // version, numbers of downloads that are given once.
+    assert_eq!(LATEST_SCHEMA_VERSION, 5);
     assert_eq!(database.load_settings().await.unwrap().general.theme, Theme::Dark);
     let id = database
         .add_download(plain("http://example.org/a"))

@@ -180,6 +180,67 @@ impl std::fmt::Debug for Checked {
     }
 }
 
+/// A new address for a download that is on record, read and found well formed.
+///
+/// `{:?}` of it shows neither the address nor the credentials: an address can hold the secret
+/// of a signed link.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NewAddress {
+    url: String,
+    credentials: Option<Credentials>,
+    same_origin: bool,
+}
+
+impl NewAddress {
+    /// The address as a record holds one: as it was given, read as a browser reads it, without
+    /// the user and the password that were written into it.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// Whether a user and a password were written into it.
+    pub const fn has_credentials(&self) -> bool {
+        self.credentials.is_some()
+    }
+
+    /// Whether it leads to the party the download asked before: the same scheme, host and
+    /// port. Credentials that were kept for the download belong to that party and to no other.
+    pub const fn same_origin(&self) -> bool {
+        self.same_origin
+    }
+
+    pub(crate) fn into_credentials(self) -> Option<Credentials> {
+        self.credentials
+    }
+}
+
+impl std::fmt::Debug for NewAddress {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("NewAddress")
+            .field("credentials", &self.credentials.is_some())
+            .field("same_origin", &self.same_origin)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Reads a new address for a download whose address on record is `was`.
+///
+/// # Errors
+///
+/// `url_invalid` for an address the engine does not take, in words that repeat nothing of it.
+pub(crate) fn read_new_address(was: &str, url: &str) -> Result<NewAddress, Failure> {
+    let parsed = parse_url(url).map_err(|error| url_refusal(&error))?;
+    // The address on record was read by the same rules when it was put there. One that could
+    // not be read now leads to no party this one could be the same as.
+    let same_origin = parse_url(was).is_ok_and(|before| before.url.origin() == parsed.url.origin());
+    Ok(NewAddress {
+        url: parsed.url.as_str().to_owned(),
+        credentials: parsed.credentials,
+        same_origin,
+    })
+}
+
 /// Checks many requests, each by itself. Blocks.
 pub(crate) fn check_all(requests: &[DownloadRequest]) -> Vec<Result<Checked, Failure>> {
     let mut folders = HashMap::new();
@@ -194,6 +255,92 @@ pub(crate) fn check_all(requests: &[DownloadRequest]) -> Vec<Result<Checked, Fai
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod new_address_tests {
+    use super::*;
+
+    #[test]
+    fn a_new_address_is_read_as_any_address_is_and_says_whether_it_leads_to_the_same_party() {
+        let was = "https://files.example/get/a.iso?token=old";
+        for (given, on_record, has_credentials, same_origin) in [
+            // Another link to the same file on the same host.
+            (
+                "https://files.example/get/a.iso?token=new",
+                "https://files.example/get/a.iso?token=new",
+                false,
+                true,
+            ),
+            // The port a scheme has by itself is no other port.
+            (
+                "https://FILES.example:443/other.iso",
+                "https://files.example/other.iso",
+                false,
+                true,
+            ),
+            // Another host, another scheme, another port: another party each.
+            (
+                "https://mirror.example/a.iso",
+                "https://mirror.example/a.iso",
+                false,
+                false,
+            ),
+            (
+                "http://files.example/get/a.iso",
+                "http://files.example/get/a.iso",
+                false,
+                false,
+            ),
+            (
+                "https://files.example:8443/a.iso",
+                "https://files.example:8443/a.iso",
+                false,
+                false,
+            ),
+            // A user and a password are taken out, and are said to have been there.
+            (
+                "https://carol:hunter2@mirror.example/a.iso",
+                "https://mirror.example/a.iso",
+                true,
+                false,
+            ),
+        ] {
+            let read = read_new_address(was, given).unwrap();
+            assert_eq!(
+                (read.url(), read.has_credentials(), read.same_origin()),
+                (on_record, has_credentials, same_origin),
+                "{given}"
+            );
+            // Printed, it says nothing of the address.
+            let printed = format!("{read:?}");
+            assert!(
+                !printed.contains("example") && !printed.contains("hunter2"),
+                "{printed}"
+            );
+        }
+
+        // What is no address the engine takes is refused in words that repeat nothing of it.
+        for (given, said) in [
+            (
+                "ftp://carol:hunter2@files.example/a.iso",
+                "only http and https addresses are accepted",
+            ),
+            ("hunter2", "the address cannot be read"),
+            ("https://", "the address cannot be read"),
+        ] {
+            let refused = read_new_address(was, given).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::UrlInvalid, "{given}");
+            assert!(refused.detail.starts_with(said), "{}", refused.detail);
+            assert!(!refused.detail.contains("hunter2"), "{}", refused.detail);
+        }
+        // An address on record that cannot be read leads to no party a new one could share.
+        assert!(
+            !read_new_address("not an address", "https://files.example/a.iso")
+                .unwrap()
+                .same_origin()
+        );
+    }
 }
 
 #[cfg(test)]

@@ -47,7 +47,9 @@ use crate::pump::{BodyEnd, Pump};
 use crate::ranged::{
     FIRST_WORKER, First, Ledger, Overlap, Parts, Restored, Transfer, WorkerEnd, is_a_web_page,
 };
-use crate::records::{Change, DownloadId, Durability, Field, Record, TEXT_LIMITS, fitting, shortened};
+use crate::records::{
+    Change, DownloadId, Durability, Field, Happened, Record, TEXT_LIMITS, fitting, shortened,
+};
 use crate::restore::{Found, Whole, compares, holds_the_whole_file, look, number_in, whereabouts};
 use crate::running::{Asked, Ending, Place};
 use crate::types::{
@@ -168,6 +170,7 @@ pub(crate) async fn new_session(
     config: &EngineConfig,
     environment: &Environment,
     origin: RequestOrigin,
+    private_allowed: bool,
     slot: DownloadSlot,
 ) -> Result<(Session, Vec<String>), Halt> {
     let (proxy, proxy_notes) = match config.proxy.rules() {
@@ -192,6 +195,8 @@ pub(crate) async fn new_session(
     };
     let mut policy = AddressPolicy::new(origin);
     policy.allow_link_local = config.allow_link_local;
+    // The user's word for this one download, where its address was found on a page.
+    policy.local_target_confirmed = private_allowed;
     #[cfg(feature = "testing")]
     if let Some(classifier) = environment.hooks.classifier.clone() {
         policy = policy.with_classifier(move |address| classifier(address));
@@ -474,11 +479,12 @@ fn ledger_on_record(record: &Record, generation: u64) -> Result<Ledger, String> 
     }
 }
 
-/// A moment as seconds since 1970, as a record holds it.
-fn unix_seconds(moment: SystemTime) -> i64 {
+/// A moment as milliseconds since 1970, as a record holds it: the unit of every moment of a
+/// record (docs/roadmap.md, D62).
+fn unix_milliseconds(moment: SystemTime) -> i64 {
     moment
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| i64::try_from(since.as_secs()).unwrap_or(i64::MAX))
+        .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX))
 }
 
 /// What a record holds of the validators of a file: the texts that fit their limits, and how
@@ -577,9 +583,16 @@ pub(crate) struct Coordinator {
     awaiting_first_answer: bool,
     /// The media type of the file, as the first answer or the record gave it.
     media_type: Option<String>,
-    /// While the download waits before its next attempt: the moment the wait ends, in seconds
-    /// since 1970.
+    /// While the download waits before its next attempt: the moment the wait ends, in
+    /// milliseconds since 1970.
     due: Option<i64>,
+    /// The user said to keep the file although its digest is not the one it should have, and
+    /// the record says that the check found that. The file is finished without another check.
+    keeps_despite_mismatch: bool,
+    /// The digest the file was found to have, when it was checked and did not match.
+    kept_digest: Option<Sha256Digest>,
+    /// The download was given a new address: it asks before it gives up what it holds.
+    asks_before_starting_over: bool,
     /// The record has been told that the download is at work and has not stopped in order.
     /// Until then the download has touched nothing, and what its record says of its partial
     /// file stands.
@@ -712,6 +725,9 @@ impl Coordinator {
             awaiting_first_answer: false,
             media_type,
             due: None,
+            keeps_despite_mismatch: false,
+            kept_digest: None,
+            asks_before_starting_over: false,
             at_work: false,
         }
     }
@@ -753,10 +769,22 @@ impl Coordinator {
         if how.by_itself {
             self.wait_until_due(&record).await?;
         }
-        // A download that holds every byte of its file has nobody to connect to.
-        let finishing = holds_the_whole_file(&record) && record.bytes > 0;
+        self.asks_before_starting_over = how.ask_before_starting_over;
+        // A download that holds every byte of its file has nobody to connect to, unless what it
+        // holds is to be given up.
+        let finishing = holds_the_whole_file(&record) && record.bytes > 0 && !how.start_over;
         self.begin_work(how.conflict, finishing).await?;
         self.restore(net, record, how).await
+    }
+
+    /// The history of the download learns that it was taken up with what it held. Written with
+    /// ordinary durability: a note that a power cut takes back is missed by nobody.
+    async fn note_taken_up(&self, held: u64) -> Result<(), Halt> {
+        self.record(
+            Change::new().with(Field::Happened(Happened::TakenUp { held })),
+            Durability::Normal,
+        )
+        .await
     }
 
     /// The record says that the download is at work, and that it has not stopped in order,
@@ -798,11 +826,11 @@ impl Coordinator {
         let Some(due) = record.next_retry_at else {
             return Ok(());
         };
-        let now = unix_seconds(self.environment.clock.now());
+        let now = unix_milliseconds(self.environment.clock.now());
         if due <= now {
             return Ok(());
         }
-        let delay = Duration::from_secs(u64::try_from(due - now).unwrap_or(0));
+        let delay = Duration::from_millis(u64::try_from(due - now).unwrap_or(0));
         self.failures_in_a_row = record.failures;
         self.due = Some(due);
         self.record(
@@ -849,7 +877,7 @@ impl Coordinator {
             } = found
             {
                 self.take_as_placed(net, &record, path, partial_remains);
-                return Ok(());
+                return self.note_taken_up(record.bytes).await;
             }
         }
 
@@ -879,8 +907,8 @@ impl Coordinator {
         let (partial, start) = match (found, ledger) {
             (Found::Missing, _) if !how.start_over => {
                 return Err(Halt::Attention(
-                    // The question is the same as for a file that changed: whether to start over.
-                    AttentionKind::SourceChanged,
+                    // What the record holds cannot be gone on from. The answer is to start over.
+                    AttentionKind::CannotContinue,
                     Failure::new(
                         ErrorCode::PartMissing,
                         format!(
@@ -944,7 +972,21 @@ impl Coordinator {
                     held: record.bytes,
                     identity: record.identity,
                 });
+                self.note_taken_up(record.bytes).await?;
                 if whole {
+                    // The user's answer to a digest that does not match counts for a file that
+                    // was checked and found so, and for no other. And it counts while the digest
+                    // the file is to have is another than the one it has: if the two are equal
+                    // by now, because the digest on record was corrected since, there is nothing
+                    // to keep the file against, and it is checked as any whole file is.
+                    let agrees_by_now = record.sha256.is_some() && record.sha256 == record.expected_sha256;
+                    if how.keep_despite_mismatch
+                        && record.integrity == IntegrityLevel::Mismatch
+                        && !agrees_by_now
+                    {
+                        self.keeps_despite_mismatch = true;
+                        self.kept_digest = record.sha256;
+                    }
                     // Nothing is missing, so nothing is asked of any server: the file is
                     // finished from its checks. Whether its size was one a server had stated
                     // is on record from the run that saw its last byte arrive; a file that is
@@ -999,7 +1041,8 @@ impl Coordinator {
                 Ok(())
             }
             Start::GiveUp(None) => {
-                self.forget_what_was_fetched().await?;
+                // Because the user said so: no failure is the reason.
+                self.forget_what_was_fetched(None).await?;
                 self.board
                     .note("starting over: what was fetched before is given up");
                 self.board.publish_now();
@@ -1097,6 +1140,7 @@ impl Coordinator {
             &self.config,
             &self.environment,
             self.request.origin,
+            self.request.private_allowed,
             self.slot.clone(),
         )
         .await?;
@@ -1192,7 +1236,7 @@ impl Coordinator {
         tracing::info!(code = %failure.code, attempt = self.failures_in_a_row, ?delay, "retrying");
         // The wait goes on record with the moment it ends: a download that is started again by
         // itself after the program was ended does not ask before that moment.
-        let due = unix_seconds(self.environment.clock.now() + delay);
+        let due = unix_milliseconds(self.environment.clock.now() + delay);
         self.due = Some(due);
         self.record(
             Change::new()
@@ -1242,6 +1286,12 @@ impl Coordinator {
             // A file that keeps changing is not chased for ever.
             return Err(Halt::Attention(AttentionKind::SourceChanged, reason));
         }
+        if self.asks_before_starting_over && self.cursor > 0 {
+            // The download was given a new address, and the file there is not shown to be the
+            // one it holds part of. Whether that part is given up is the user's to say
+            // (docs/phase-5a-plan.md, section 4.5).
+            return Err(Halt::Attention(AttentionKind::SourceChanged, reason));
+        }
         self.restarts += 1;
         self.back_to_zero(reason).await
     }
@@ -1249,7 +1299,7 @@ impl Coordinator {
     /// Moves to the next generation: the partial file is emptied, writes of the old generation that
     /// are still on their way are discarded, and nothing is known about the source any more.
     async fn back_to_zero(&mut self, reason: Failure) -> Result<(), Halt> {
-        self.forget_what_was_fetched().await?;
+        self.forget_what_was_fetched(Some(reason.code)).await?;
         tracing::info!(code = %reason.code, generation = self.generation, "starting over");
         self.board.emit(Event::StartedOver {
             reason,
@@ -1264,7 +1314,10 @@ impl Coordinator {
     /// The record gives it up before the file is emptied (section 9): a stop between the two
     /// leaves a file that holds more than its record claims, which is written over. A download
     /// that has no file that can be written names none on record from here on.
-    async fn forget_what_was_fetched(&mut self) -> Result<(), Halt> {
+    ///
+    /// The history of the download learns of it in the same write: that the file was begun
+    /// again, and the failure that led to it, where one did (`reason`).
+    async fn forget_what_was_fetched(&mut self, reason: Option<ErrorCode>) -> Result<(), Halt> {
         self.generation += 1;
         self.fence += 1;
         self.cursor = 0;
@@ -1288,7 +1341,9 @@ impl Coordinator {
                 last_modified: None,
             })
             .with(Field::Identity(IdentityStrength::None))
-            .with(Field::Integrity(IntegrityLevel::Pending));
+            .with(Field::Integrity(IntegrityLevel::Pending))
+            .with(Field::Sha256(None))
+            .with(Field::Happened(Happened::StartedOver { reason }));
         if self.file.is_none() {
             change = change.with(Field::PartialPath(None));
         }
@@ -1726,6 +1781,8 @@ impl Coordinator {
             cool_down: self.config.tuning.first_cool_down,
             file_is_a_page: is_a_web_page(self.media_type.as_deref()),
             gzip_is_the_file: gzip_type || has_gzip_extension(&file.base_name),
+            #[cfg(feature = "testing")]
+            hooks: self.environment.hooks.clone(),
         })
     }
 
@@ -1742,6 +1799,13 @@ impl Coordinator {
         // The connection the answer arrived on goes on with it. Until a second one takes a part
         // of the file, the whole file is its segment.
         let segment = transfer.work_for(FIRST_WORKER);
+        // What that answer carries is on its way, and is declared as asked for here and now,
+        // before anything below looks at the file for work for a second connection. The task
+        // that takes the answer runs when its turn comes; nothing here may depend on when.
+        let first = match first {
+            Some(first) => Some(transfer.begins_with(segment, first).map_err(Stop::from)?),
+            None => None,
+        };
         workers.spawn(
             transfer
                 .worker(FIRST_WORKER, segment, self.failures_in_a_row, None)
@@ -2035,7 +2099,9 @@ impl Coordinator {
                 self.range_support = RangeSupport::No;
                 Stop::Restart { reason: failure }
             }
-            GivenUp::Untrusted(failure) => Stop::Halt(Halt::Attention(AttentionKind::SourceChanged, failure)),
+            GivenUp::Untrusted(failure) => {
+                Stop::Halt(Halt::Attention(AttentionKind::CannotContinue, failure))
+            }
         })
     }
 
@@ -2347,12 +2413,24 @@ impl Coordinator {
         // The file is on the disk, so the record may say that all of it is there, that its size
         // was checked, and that it is being finished. A file that arrived as one stream is on
         // record from here on, and one whose size no server stated has the size it turned out
-        // to have.
+        // to have. A file that is kept against a digest that does not match stays on record as
+        // that.
+        let keeping = self.keeps_despite_mismatch;
         let mut whole_file = Change::new()
             .with(Field::State(DownloadState::Verifying))
             .with(Field::Total(Some(written)))
             .with(parts_field(covered, Some(written)))
-            .with(Field::Integrity(reached));
+            .with(Field::Integrity(if keeping {
+                IntegrityLevel::Mismatch
+            } else {
+                reached
+            }));
+        if self.request.expected_sha256.is_none() && !keeping {
+            // Nothing is to be compared with: the size is all that was checked, and the history
+            // says what that came to. (A file that is kept against a digest was checked, and its
+            // history says what that came to.)
+            whole_file = whole_file.with(Field::Happened(Happened::Verified { integrity: reached }));
+        }
         if !durable.synced {
             whole_file = whole_file.with(Field::VolumeSyncs(false));
         }
@@ -2383,7 +2461,14 @@ impl Coordinator {
         //    runs on a blocking thread, never in the path of the network.
         let mut integrity = reached;
         let mut sha256 = None;
-        if let Some(expected) = self.request.expected_sha256 {
+        if keeping {
+            // The user has seen that the digest is not the one the file should have, and keeps
+            // the file: it is not compared again, and it is complete as what it is.
+            integrity = IntegrityLevel::Mismatch;
+            sha256 = self.kept_digest;
+            self.board
+                .note("the file is kept although its digest is not the one it should have");
+        } else if let Some(expected) = self.request.expected_sha256 {
             let path = partial.clone();
             #[cfg(feature = "testing")]
             let slowed_by = self.environment.hooks.hashing_takes;
@@ -2401,9 +2486,26 @@ impl Coordinator {
             };
             let computed = computed.map_err(|error| file_halt("reading the file back", &error))?;
             if computed != expected {
-                return Err(Stop::from(Failure::new(
-                    ErrorCode::HashMismatch,
-                    format!("the SHA-256 of the file is {computed}, not {expected}"),
+                // The file is whole and is not the one that was asked for. Its record says so,
+                // with the digest it has, and the file stays a partial file: whether it is
+                // fetched again or kept all the same is the user's to say
+                // (docs/download-engine.md, section 11).
+                self.record(
+                    Change::new()
+                        .with(Field::Integrity(IntegrityLevel::Mismatch))
+                        .with(Field::Sha256(Some(computed)))
+                        .with(Field::Happened(Happened::Verified {
+                            integrity: IntegrityLevel::Mismatch,
+                        })),
+                    Durability::Full,
+                )
+                .await?;
+                return Err(Stop::Halt(Halt::Attention(
+                    AttentionKind::DigestMismatch,
+                    Failure::new(
+                        ErrorCode::HashMismatch,
+                        format!("the SHA-256 of the file is {computed}, not {expected}"),
+                    ),
                 )));
             }
             integrity = IntegrityLevel::HashVerified;
@@ -2413,7 +2515,8 @@ impl Coordinator {
             self.record(
                 Change::new()
                     .with(Field::Integrity(integrity))
-                    .with(Field::Sha256(sha256)),
+                    .with(Field::Sha256(sha256))
+                    .with(Field::Happened(Happened::Verified { integrity })),
                 Durability::Full,
             )
             .await?;
@@ -2687,7 +2790,7 @@ impl Coordinator {
                         .with(Field::Attention(None))
                         .with(Field::Integrity(completed.integrity))
                         .with(Field::Sha256(completed.sha256))
-                        .with(Field::CompletedAt(Some(unix_seconds(
+                        .with(Field::CompletedAt(Some(unix_milliseconds(
                             self.environment.clock.now(),
                         ))));
                     if let Some((name, base_name)) = placed_as {
@@ -2699,14 +2802,7 @@ impl Coordinator {
                     }
                     change
                 }
-                Outcome::Failed(failure) => {
-                    let mut change = change.with(stopped_for(failure)).with(Field::Attention(None));
-                    if failure.code == ErrorCode::HashMismatch {
-                        // The file is whole and is not the one that was asked for.
-                        change = change.with(Field::Integrity(IntegrityLevel::Mismatch));
-                    }
-                    change
-                }
+                Outcome::Failed(failure) => change.with(stopped_for(failure)).with(Field::Attention(None)),
                 Outcome::NeedsAttention { kind, failure } => change
                     .with(stopped_for(failure))
                     .with(Field::Attention(Some(*kind))),

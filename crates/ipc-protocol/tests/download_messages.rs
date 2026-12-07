@@ -128,6 +128,9 @@ fn a_download_in_full_has_the_documented_shape() {
             state: None,
             error: None,
             attention: None,
+            answer: None,
+            integrity: None,
+            bytes: None,
         }],
         error_detail: None,
         final_url: None,
@@ -174,6 +177,9 @@ fn a_download_in_full_has_the_documented_shape() {
                 state: None,
                 error: None,
                 attention: None,
+                answer: None,
+                integrity: None,
+                bytes: None,
             },
             HistoryEntry {
                 at: 1_796_124_538_000,
@@ -181,6 +187,9 @@ fn a_download_in_full_has_the_documented_shape() {
                 state: Some(DownloadState::Downloading),
                 error: None,
                 attention: None,
+                answer: None,
+                integrity: None,
+                bytes: None,
             },
             HistoryEntry {
                 at: 1_796_124_590_000,
@@ -188,6 +197,9 @@ fn a_download_in_full_has_the_documented_shape() {
                 state: Some(DownloadState::NeedsAttention),
                 error: Some(ErrorCode::UrlExpired),
                 attention: Some(AttentionKind::UrlExpired),
+                answer: None,
+                integrity: None,
+                bytes: None,
             },
         ],
         error_detail: Some("the address answered 403 after data had arrived".into()),
@@ -245,6 +257,58 @@ fn a_download_in_full_has_the_documented_shape() {
         serde_json::from_str::<DownloadDetail>(&to_json(&full)).unwrap(),
         full
     );
+
+    // What an entry of each other kind says beside the moment and the kind.
+    let entry = |kind| HistoryEntry {
+        at: 5,
+        kind,
+        state: None,
+        error: None,
+        attention: None,
+        answer: None,
+        integrity: None,
+        bytes: None,
+    };
+    for (entry, text) in [
+        (
+            HistoryEntry {
+                bytes: Some(41_943_040),
+                ..entry(HistoryKind::TakenUp)
+            },
+            r#"{"at":5,"kind":"taken_up","bytes":41943040}"#,
+        ),
+        (
+            HistoryEntry {
+                error: Some(ErrorCode::SourceChanged),
+                ..entry(HistoryKind::StartedOver)
+            },
+            r#"{"at":5,"kind":"started_over","error":"source_changed"}"#,
+        ),
+        // Begun again because the user said so: no failure was the reason.
+        (
+            entry(HistoryKind::StartedOver),
+            r#"{"at":5,"kind":"started_over"}"#,
+        ),
+        (
+            HistoryEntry {
+                attention: Some(AttentionKind::DigestMismatch),
+                answer: Some(AnswerKind::KeepAnyway),
+                ..entry(HistoryKind::Answered)
+            },
+            r#"{"at":5,"kind":"answered","attention":"digest_mismatch","answer":"keep_anyway"}"#,
+        ),
+        (entry(HistoryKind::NewAddress), r#"{"at":5,"kind":"new_address"}"#),
+        (
+            HistoryEntry {
+                integrity: Some(IntegrityLevel::Mismatch),
+                ..entry(HistoryKind::Verified)
+            },
+            r#"{"at":5,"kind":"verified","integrity":"mismatch"}"#,
+        ),
+    ] {
+        assert_eq!(to_json(&entry), text);
+        assert_eq!(read_and_written::<HistoryEntry>(text), entry);
+    }
 }
 
 #[test]
@@ -1209,6 +1273,9 @@ fn what_the_engine_has_nothing_to_say_for_is_left_out_and_never_null() {
             state: None,
             error: None,
             attention: None,
+            answer: None,
+            integrity: None,
+            bytes: None,
         }],
         error_detail: None,
         final_url: None,

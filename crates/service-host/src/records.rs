@@ -7,9 +7,11 @@
 //! take typed values only, and neither has a field that could hold a byte of a file or a
 //! credential.
 //!
-//! Two things are written differently on the two sides. The engine counts time in seconds, the
-//! database in milliseconds. And a digest is the engine's 32 bytes here and `sha-256:<hex>`
-//! there, so that a column can hold a digest of another kind one day.
+//! One thing is written differently on the two sides: a digest is the engine's 32 bytes here and
+//! `sha-256:<hex>` there, so that a column can hold a digest of another kind one day. A moment
+//! is milliseconds since 1970 on both; until step 6 of Phase 5A the engine counted in seconds
+//! (docs/roadmap.md, D62). What the history of a download keeps beside its states, the engine
+//! says in its own words and the database writes in its own, as rows of `events`.
 //!
 //! Until Phase 5A this piece was part of the harness `dlm-engine`, the one program that held the
 //! engine and the database together. It lives here since, unchanged, because this crate is the
@@ -22,7 +24,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use download_engine::records::{
-    Change, Durability, Field, NewRecord, Record, RecordError, Records, Recovered,
+    Change, Durability, Field, Happened, NewRecord, Record, RecordError, Records, Recovered,
 };
 use download_engine::{DownloadId, RequestOrigin, Sha256Digest, StoredPart};
 use ipc_protocol::DigestOrigin;
@@ -32,7 +34,7 @@ use ipc_protocol::DigestOrigin;
 /// engine and the database.
 pub use storage::{
     Database, DownloadPatch, DownloadRow, Durability as DatabaseDurability, EventKind, EventRetention,
-    EventRow, Opened, StateChange, StorageError,
+    EventRow, Occasion, Opened, Said, StateChange, StorageError,
 };
 use storage::{DownloadRecord, NewDownload, ReferenceDigest, RequestedBy, SegmentRow};
 use tokio::runtime::Handle;
@@ -134,14 +136,13 @@ fn digest_of(text: &str, column: &str) -> Result<Sha256Digest, RecordError> {
         .ok_or_else(|| RecordError(format!("`{column}` on record is not a SHA-256 digest")))
 }
 
-/// Seconds since 1970 as the milliseconds the database counts in.
-const fn milliseconds(seconds: i64) -> i64 {
-    seconds.saturating_mul(1_000)
-}
-
-/// Milliseconds since 1970 as the seconds the engine counts in.
-const fn seconds(milliseconds: i64) -> i64 {
-    milliseconds.div_euclid(1_000)
+/// What the engine says happened to a download, as the history of the database keeps it.
+const fn occasion(happened: Happened) -> Occasion {
+    match happened {
+        Happened::TakenUp { held } => Occasion::TakenUp { held },
+        Happened::StartedOver { reason } => Occasion::StartedOver { reason },
+        Happened::Verified { integrity } => Occasion::Verified { integrity },
+    }
 }
 
 pub(crate) fn new_download(new: &NewRecord) -> NewDownload {
@@ -204,16 +205,18 @@ fn patch(change: &Change) -> Result<DownloadPatch, StorageError> {
             Field::Attention(kind) => patch.attention(*kind),
             Field::FinalUrl(url) => patch.final_url(url.as_deref()),
             Field::PartialPath(path) => patch.part_path(path.as_deref()),
-            Field::CompletedAt(moment) => patch.completed_at(moment.map(milliseconds)),
+            Field::CompletedAt(moment) => patch.completed_at(*moment),
             Field::RangeSupport(support) => patch.range_support(*support),
             Field::Identity(identity) => patch.identity(*identity),
             Field::Generation(generation) => patch.generation(*generation)?,
             Field::Conflict(policy) => patch.conflict_policy(*policy),
             Field::Sha256(digest) => patch.actual_digest(digest.map(digest_text).as_deref()),
             Field::Integrity(integrity) => patch.integrity(*integrity),
-            Field::Retry { failures, next_at } => patch.retry(*failures, next_at.map(milliseconds)),
+            Field::Retry { failures, next_at } => patch.retry(*failures, *next_at),
             Field::CleanStop { clean, fingerprint } => patch.clean_stop(*clean, fingerprint.as_deref()),
             Field::VolumeSyncs(syncs) => patch.volume_syncs(*syncs),
+            Field::PrivateAllowed(allowed) => patch.private_allowed(*allowed),
+            Field::Happened(happened) => patch.happened(occasion(*happened)),
         };
     }
     Ok(patch)
@@ -260,7 +263,7 @@ fn record_of(row: DownloadRow, parts: Vec<StoredPart>) -> Result<Record, RecordE
         final_url: row.final_url,
         referrer: row.referrer,
         partial_path: row.part_path,
-        completed_at: row.completed_at.map(seconds),
+        completed_at: row.completed_at,
         range_support: row.range_support,
         identity: row.identity,
         generation: row.generation,
@@ -270,12 +273,13 @@ fn record_of(row: DownloadRow, parts: Vec<StoredPart>) -> Result<Record, RecordE
         sha256,
         integrity: row.integrity,
         failures: row.retry_count,
-        next_retry_at: row.next_retry_at.map(seconds),
+        next_retry_at: row.next_retry_at,
         clean_stop: row.clean_stop,
         fingerprint: row.part_fingerprint,
         origin: origin(row.requested_by),
         size_cap: row.size_cap,
         volume_syncs: row.volume_syncs,
+        private_allowed: row.private_allowed,
         parts,
     })
 }
@@ -368,7 +372,8 @@ mod tests {
         }
     }
 
-    /// A change that names every field a change can name.
+    /// A change that names every field of a record a change can name. What a change can say
+    /// beside that, for the history, has a test of its own.
     fn everything() -> Change {
         Change::new()
             .with(Field::State(DownloadState::NeedsAttention))
@@ -406,7 +411,7 @@ mod tests {
             .with(Field::PartialPath(Some(
                 "C:\\Users\\someone\\Downloads\\report (1).pdf.1a2b3c4d.dlmpart".to_owned(),
             )))
-            .with(Field::CompletedAt(Some(1_796_300_123)))
+            .with(Field::CompletedAt(Some(1_796_300_123_456)))
             .with(Field::RangeSupport(RangeSupport::Yes))
             .with(Field::Identity(IdentityStrength::Strong))
             .with(Field::Generation(3))
@@ -415,13 +420,14 @@ mod tests {
             .with(Field::Integrity(IntegrityLevel::HashVerified))
             .with(Field::Retry {
                 failures: 2,
-                next_at: Some(1_796_300_456),
+                next_at: Some(1_796_300_456_789),
             })
             .with(Field::CleanStop {
                 clean: true,
                 fingerprint: Some("800000:1796300000123456789".to_owned()),
             })
             .with(Field::VolumeSyncs(false))
+            .with(Field::PrivateAllowed(true))
     }
 
     #[test]
@@ -506,11 +512,13 @@ mod tests {
             .unwrap();
         assert_eq!(stored, expected);
 
-        // In the database itself: milliseconds where the engine has seconds, a digest with the
-        // name of its kind, who asked in the database's word, and the parts as rows.
+        // In the database itself: the moments as the engine noted them, to the millisecond, a
+        // digest with the name of its kind, who asked in the database's word, the user's word
+        // for the local network, and the parts as rows.
         let raw = records.database().download(id.get()).await.unwrap().unwrap();
-        assert_eq!(raw.row.completed_at, Some(1_796_300_123_000));
-        assert_eq!(raw.row.next_retry_at, Some(1_796_300_456_000));
+        assert_eq!(raw.row.completed_at, Some(1_796_300_123_456));
+        assert_eq!(raw.row.next_retry_at, Some(1_796_300_456_789));
+        assert!(raw.row.private_allowed);
         assert_eq!(
             raw.row.expected_digest.as_deref(),
             Some(format!("sha-256:{}", "ab".repeat(32)).as_str())
@@ -562,7 +570,8 @@ mod tests {
                 clean: false,
                 fingerprint: None,
             })
-            .with(Field::VolumeSyncs(true));
+            .with(Field::VolumeSyncs(true))
+            .with(Field::PrivateAllowed(false));
         assert!(nothing.apply_to(&mut expected));
         let applied = blocking(&records, move |records| {
             records.update(id, &nothing, Durability::Normal)
@@ -810,12 +819,96 @@ mod tests {
         assert!(refused.to_string().contains("actual_digest"), "{refused}");
     }
 
-    #[test]
-    fn seconds_and_milliseconds_are_told_apart() {
-        assert_eq!(milliseconds(1_796_300_123), 1_796_300_123_000);
-        assert_eq!(seconds(1_796_300_123_000), 1_796_300_123);
-        assert_eq!(seconds(1_796_300_123_999), 1_796_300_123);
-        // A moment before 1970 is still the second it lies in.
-        assert_eq!(seconds(-1), -1);
+    /// What the engine says happened to a download is a row of its history, in the write that
+    /// says it, and changes nothing of its record.
+    #[tokio::test]
+    async fn what_the_engine_says_happened_is_in_the_history_of_the_download() {
+        let (_folder, records) = records();
+        let id = blocking(&records, |records| records.add(&asked())).await.unwrap();
+        let before = blocking(&records, move |records| records.load(id))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let taken_up = Change::new().with(Field::Happened(Happened::TakenUp { held: 300_000 }));
+        let begun_again = Change::new()
+            .with(Field::State(DownloadState::Connecting))
+            .with(Field::Happened(Happened::StartedOver {
+                reason: Some(ErrorCode::SourceChanged),
+            }));
+        let checked = Change::new()
+            .with(Field::Integrity(IntegrityLevel::Mismatch))
+            .with(Field::Happened(Happened::Verified {
+                integrity: IntegrityLevel::Mismatch,
+            }));
+        for (change, durability) in [
+            (taken_up, Durability::Normal),
+            (begun_again, Durability::Full),
+            (checked, Durability::Full),
+        ] {
+            let applied = blocking(&records, move |records| records.update(id, &change, durability))
+                .await
+                .unwrap();
+            assert!(applied);
+        }
+
+        let events = records
+            .database()
+            .download_events(id.get(), usize::MAX)
+            .await
+            .unwrap();
+        let said: Vec<(EventKind, Said)> = events
+            .iter()
+            .map(|event| (event.kind, event.said().unwrap()))
+            .collect();
+        let nothing = Said::default();
+        assert_eq!(
+            said,
+            [
+                (EventKind::Added, nothing),
+                (
+                    EventKind::TakenUp,
+                    Said {
+                        bytes: Some(300_000),
+                        ..nothing
+                    }
+                ),
+                // What happened, then the state it led to.
+                (
+                    EventKind::StartedOver,
+                    Said {
+                        error: Some(ErrorCode::SourceChanged),
+                        ..nothing
+                    }
+                ),
+                (
+                    EventKind::State,
+                    Said {
+                        state: Some(DownloadState::Connecting),
+                        ..nothing
+                    }
+                ),
+                (
+                    EventKind::Verified,
+                    Said {
+                        integrity: Some(IntegrityLevel::Mismatch),
+                        ..nothing
+                    }
+                ),
+            ]
+        );
+        // Of the record itself only what the changes named is different.
+        let after = blocking(&records, move |records| records.load(id))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            after,
+            Record {
+                state: DownloadState::Connecting,
+                integrity: IntegrityLevel::Mismatch,
+                ..before
+            }
+        );
     }
 }

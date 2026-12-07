@@ -28,7 +28,6 @@ mod settings;
 mod worker;
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -40,7 +39,7 @@ pub use downloads::{
     RequestedBy, SegmentRow, TEXT_LIMITS, text_limit,
 };
 pub use error::StorageError;
-pub use events::{EVENT_DETAILS_LIMIT, EventKind, EventRetention, EventRow, StateChange};
+pub use events::{EVENT_DETAILS_LIMIT, EventKind, EventRetention, EventRow, Occasion, Said, StateChange};
 pub use health::Opened;
 pub use lists::{LIST_TEXT_LIMIT, LIST_WINDOW_LIMIT, ListOrder, ListQuery, ListSort, ListWindow};
 pub use migrations::LATEST_SCHEMA_VERSION;
@@ -70,11 +69,6 @@ pub struct Database {
     path: PathBuf,
     opened: Opened,
     listener: Listener,
-    /// The highest number this database has seen a download have, while it has been open. A
-    /// new download gets a number above it, so that the number of a download that was removed
-    /// is not given to another one while anybody may still hold it: see
-    /// [`Database::add_downloads`]. Read and written by the thread that writes.
-    highest_id: Arc<AtomicI64>,
 }
 
 impl Database {
@@ -103,7 +97,6 @@ impl Database {
             path: path.to_path_buf(),
             opened,
             listener: Listener::default(),
-            highest_id: Arc::default(),
         })
     }
 
@@ -173,23 +166,17 @@ impl Database {
     /// Records new downloads in one transaction: all of them, or none if one cannot be written.
     /// Returns their rows, in the order given. The write is on the disk when this returns.
     ///
-    /// **The number of a download.** A new download gets a number above every number this
-    /// database has seen a download have since it was opened. So the number of a download that
-    /// is removed is not given to another while this database is open: a command that still
-    /// names it finds nothing, and never another download. What is not remembered is a number
-    /// that was removed in an earlier run: the table gives the number after the highest it
-    /// holds, so a download that was the newest on record when it was removed can have its
-    /// number given again after a restart (docs/database.md, section 3.4).
+    /// **The number of a download** is given once. A new download gets the number after the
+    /// highest that was ever given, also when the download that had that number is gone, and
+    /// also in a later run: a command that still names a download that was removed finds
+    /// nothing, and never another download (docs/database.md, section 3.4; the fifth
+    /// migration).
     pub async fn add_downloads(&self, new: Vec<NewDownload>) -> Result<Vec<DownloadRow>, StorageError> {
         let now = unix_milliseconds();
         let listener = self.listener();
-        let highest_id = Arc::clone(&self.highest_id);
         self.writer
             .call(move |connection| {
-                let rows = downloads::add(connection, &new, highest_id.load(Ordering::Relaxed), now)?;
-                if let Some(last) = rows.last() {
-                    highest_id.fetch_max(last.id, Ordering::Relaxed);
-                }
+                let rows = downloads::add(connection, &new, now)?;
                 tell(listener.as_ref(), rows.iter().cloned().map(DownloadChange::Added));
                 Ok(rows)
             })
@@ -238,12 +225,8 @@ impl Database {
     /// the disk is for whoever removes the download to deal with first.
     pub async fn remove_downloads(&self, ids: Vec<i64>) -> Result<Vec<Option<DownloadRow>>, StorageError> {
         let listener = self.listener();
-        let highest_id = Arc::clone(&self.highest_id);
         self.writer
             .call(move |connection| {
-                // Remembered before anything goes: a removal is the one thing that can lower
-                // the highest number on record.
-                highest_id.fetch_max(downloads::highest_id(connection)?, Ordering::Relaxed);
                 let rows = downloads::remove(connection, &ids)?;
                 tell(
                     listener.as_ref(),

@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use ipc_protocol::{AttentionKind, DownloadState, ErrorCode};
+use ipc_protocol::{AnswerKind, AttentionKind, DownloadState, ErrorCode, IntegrityLevel};
 use rusqlite::{Connection, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -36,6 +36,110 @@ pub struct StateChange {
     pub error: Option<ErrorCode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<AttentionKind>,
+}
+
+/// Something that happened to a download beside a change of its state, as its history keeps it
+/// (docs/database.md, section 3.4). Words of the vocabulary and one number: nothing here can
+/// hold an address, a text of a failure or a secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Occasion {
+    /// It was taken up again with `held` bytes of its file on the disk.
+    TakenUp { held: u64 },
+    /// Its file was begun again from the first byte. `reason` is the failure that led to it,
+    /// where one did: a download that begins again because the user said so names none.
+    StartedOver { reason: Option<ErrorCode> },
+    /// The user answered what it was waiting for.
+    Answered {
+        attention: AttentionKind,
+        answer: AnswerKind,
+    },
+    /// It was given a new address. The address is in the record, and not here.
+    NewAddress,
+    /// Its finished file was checked, and this is what the check came to.
+    Verified { integrity: IntegrityLevel },
+}
+
+impl Occasion {
+    /// The kind of the row that says it.
+    pub const fn kind(&self) -> EventKind {
+        match self {
+            Self::TakenUp { .. } => EventKind::TakenUp,
+            Self::StartedOver { .. } => EventKind::StartedOver,
+            Self::Answered { .. } => EventKind::Answered,
+            Self::NewAddress => EventKind::NewAddress,
+            Self::Verified { .. } => EventKind::Verified,
+        }
+    }
+
+    /// What the row says beside its kind.
+    const fn said(&self) -> Said {
+        let nothing = Said::nothing();
+        match *self {
+            Self::TakenUp { held } => Said {
+                bytes: Some(held),
+                ..nothing
+            },
+            Self::StartedOver { reason } => Said {
+                error: reason,
+                ..nothing
+            },
+            Self::Answered { attention, answer } => Said {
+                attention: Some(attention),
+                answer: Some(answer),
+                ..nothing
+            },
+            Self::NewAddress => nothing,
+            Self::Verified { integrity } => Said {
+                integrity: Some(integrity),
+                ..nothing
+            },
+        }
+    }
+
+    /// The details of the row as they are stored: nothing, where the kind says it all.
+    pub(crate) fn details(&self) -> Result<Option<String>, StorageError> {
+        let said = self.said();
+        if said == Said::nothing() {
+            return Ok(None);
+        }
+        let details = serde_json::to_string(&said).map_err(|error| StorageError::Unreadable {
+            column: "details",
+            value: error.to_string(),
+        })?;
+        Ok(Some(details))
+    }
+}
+
+/// What a row of `events` says beside its kind, whatever its kind: each field is there where
+/// the kind has it to say. This is how a row is read; a change of state is written as a
+/// [`StateChange`], which is the three words of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Said {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<DownloadState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<ErrorCode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attention: Option<AttentionKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub answer: Option<AnswerKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub integrity: Option<IntegrityLevel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+}
+
+impl Said {
+    const fn nothing() -> Self {
+        Self {
+            state: None,
+            error: None,
+            attention: None,
+            answer: None,
+            integrity: None,
+            bytes: None,
+        }
+    }
 }
 
 /// One row of `events`.
@@ -68,6 +172,22 @@ impl EventRow {
                 column: "details",
                 value: details.to_owned(),
             })
+    }
+
+    /// What the row says beside its kind, whatever its kind. A row without details says
+    /// nothing more.
+    ///
+    /// # Errors
+    ///
+    /// If its details are not what this build writes.
+    pub fn said(&self) -> Result<Said, StorageError> {
+        let Some(details) = self.details.as_deref() else {
+            return Ok(Said::default());
+        };
+        serde_json::from_str(details).map_err(|_| StorageError::Unreadable {
+            column: "details",
+            value: details.to_owned(),
+        })
     }
 }
 
@@ -187,6 +307,110 @@ pub(crate) fn trim(connection: &mut Connection, keep: EventRetention, now: i64) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_happened_beside_a_change_of_state_is_stored_as_words_and_read_back() {
+        let row = |occasion: Occasion| EventRow {
+            id: 1,
+            download_id: Some(7),
+            kind: occasion.kind(),
+            at: 0,
+            details: occasion.details().unwrap(),
+        };
+        let nothing = Said::default();
+        for (occasion, kind, stored, said) in [
+            (
+                Occasion::TakenUp { held: 41_943_040 },
+                EventKind::TakenUp,
+                Some(r#"{"bytes":41943040}"#),
+                Said {
+                    bytes: Some(41_943_040),
+                    ..nothing
+                },
+            ),
+            (
+                Occasion::StartedOver {
+                    reason: Some(ErrorCode::SourceChanged),
+                },
+                EventKind::StartedOver,
+                Some(r#"{"error":"source_changed"}"#),
+                Said {
+                    error: Some(ErrorCode::SourceChanged),
+                    ..nothing
+                },
+            ),
+            // Begun again because the user said so: the kind says it all.
+            (
+                Occasion::StartedOver { reason: None },
+                EventKind::StartedOver,
+                None,
+                nothing,
+            ),
+            (
+                Occasion::Answered {
+                    attention: AttentionKind::FileExists,
+                    answer: AnswerKind::Rename,
+                },
+                EventKind::Answered,
+                Some(r#"{"attention":"file_exists","answer":"rename"}"#),
+                Said {
+                    attention: Some(AttentionKind::FileExists),
+                    answer: Some(AnswerKind::Rename),
+                    ..nothing
+                },
+            ),
+            (Occasion::NewAddress, EventKind::NewAddress, None, nothing),
+            (
+                Occasion::Verified {
+                    integrity: IntegrityLevel::Mismatch,
+                },
+                EventKind::Verified,
+                Some(r#"{"integrity":"mismatch"}"#),
+                Said {
+                    integrity: Some(IntegrityLevel::Mismatch),
+                    ..nothing
+                },
+            ),
+        ] {
+            let row = row(occasion);
+            assert_eq!((row.kind, row.details.as_deref()), (kind, stored));
+            assert_eq!(row.said().unwrap(), said);
+            // None of them is a change of state.
+            assert_eq!(row.state_change().unwrap(), None);
+        }
+
+        // A change of state is read the same way, and its three words are there.
+        let waiting = EventRow {
+            id: 2,
+            download_id: Some(7),
+            kind: EventKind::State,
+            at: 0,
+            details: Some(
+                state_details(&StateChange {
+                    state: DownloadState::NeedsAttention,
+                    error: Some(ErrorCode::HashMismatch),
+                    attention: Some(AttentionKind::DigestMismatch),
+                })
+                .unwrap(),
+            ),
+        };
+        assert_eq!(
+            waiting.said().unwrap(),
+            Said {
+                state: Some(DownloadState::NeedsAttention),
+                error: Some(ErrorCode::HashMismatch),
+                attention: Some(AttentionKind::DigestMismatch),
+                ..nothing
+            }
+        );
+        // Details that are no JSON of this build are said to be unreadable, and nothing is
+        // made up for them.
+        let strange = EventRow {
+            details: Some("not json".to_owned()),
+            ..waiting
+        };
+        assert!(strange.said().is_err());
+    }
 
     #[test]
     fn a_change_of_state_is_stored_as_words_and_read_back() {

@@ -13,6 +13,7 @@
 // Test helpers outside `#[test]` functions may unwrap: a failure there should fail the test.
 #![allow(clippy::unwrap_used)]
 
+mod answers;
 mod common;
 mod keeper;
 mod pausing;

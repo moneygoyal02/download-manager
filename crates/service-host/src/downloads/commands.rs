@@ -1,5 +1,6 @@
 //! The commands for downloads that are on record (docs/api.md, section 1.9): start, pause,
-//! resume and stop for many, remove, update, and the two that only read.
+//! resume and stop for many, remove, update, the answer to a download that waits for the user,
+//! a new address for a download, and the two that only read.
 //!
 //! A command for many does what it can: each download is taken or refused by itself, and a
 //! download that is where the command leads already is taken, and nothing is done to it. What
@@ -10,17 +11,19 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use download_engine::{
-    DownloadId, NotRemoved, PARTIAL_EXTENSION, Removal, remove_completed_file, remove_partial_file,
+    Credentials, DownloadId, NotRemoved, PARTIAL_EXTENSION, Removal, remove_completed_file,
+    remove_partial_file,
 };
 use ipc_protocol::{
-    AnswerKind, AttentionKind, DigestOrigin, DownloadState, ErrorBody, ErrorCode, GetParams, IdsResult,
-    ListParams, ListResult, RefusedId, RemoveParams, UpdateClear, UpdateParams,
+    Answer, AnswerKind, AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorBody, ErrorCode,
+    GetParams, IdsResult, ListParams, ListResult, RefreshUrlParams, RefusedId, RemoveParams, ResolveParams,
+    UpdateClear, UpdateParams,
 };
 use serde_json::Value;
-use storage::{DownloadPatch, DownloadRow, Durability, ListOrder, ListQuery, ListSort};
+use storage::{DownloadPatch, DownloadRow, Durability, ListOrder, ListQuery, ListSort, Occasion};
 
 use super::adding::{absolute_folder, digest_of, file_name_of, refusal};
-use super::waiting::Rank;
+use super::waiting::{How, Rank};
 use super::{Service, Tell, encode, number, rows};
 use crate::records::digest_text;
 use crate::router::Responder;
@@ -380,6 +383,185 @@ impl Service {
         encode(result)
     }
 
+    /// `downloads.resolve`: the answer to a download that waits for the user
+    /// (docs/phase-5a-plan.md, section 4.5; docs/api.md, section 1.9).
+    ///
+    /// The download has to wait for an answer, and the answer has to be one its kind of wait
+    /// takes: every other is refused as a `conflict`, and nothing is changed. What an answer
+    /// does is written in one transaction with the row of the history that says it was given:
+    ///
+    /// - "try again", a user and a password, "rename", "overwrite", "start over", "allow" and
+    ///   "keep anyway" put the download back in the line, where it waits for a place like any
+    ///   other. A policy for a file of the same name, and the word for the local network, are
+    ///   on record from here on. A user and a password are the engine's to keep. That the file
+    ///   is to start over, or to be kept as it is, waits with the download for its turn.
+    /// - "skip" leaves the file that is there and the download at rest: it is `stopped`, as a
+    ///   download is that meets such a file under the policy `skip`.
+    pub(super) async fn resolve(&mut self, params: ResolveParams) -> Result<Value, ErrorBody> {
+        let id = params.id;
+        let row = self
+            .rows_at_rest(&[id])
+            .await?
+            .pop()
+            .flatten()
+            .ok_or_else(|| ErrorBody::not_found(id))?;
+        let waits_for = match (self.standing(id, row.status), row.attention_kind) {
+            (Standing::AtRest(DownloadState::NeedsAttention), Some(kind)) => kind,
+            _ => {
+                return Err(ErrorBody::conflict(format!("download {id} waits for no answer")));
+            }
+        };
+        let answer = params.answer.kind();
+        if !waits_for.takes(answer) {
+            return Err(ErrorBody::conflict(format!(
+                "download {id} waits under `{waits_for}`, which does not take the answer `{answer}`"
+            )));
+        }
+
+        let mut patch = DownloadPatch::new()
+            .happened(Occasion::Answered {
+                attention: waits_for,
+                answer,
+            })
+            .error(None)
+            .attention(None);
+        let mut how = How::default();
+        let mut rank = Rank::from(row.priority);
+        let mut credentials = None;
+        let mut goes_on = true;
+        match params.answer {
+            Answer::TryAgain => {}
+            Answer::Credentials(given) => {
+                if row.error_code == Some(ErrorCode::ProxyAuthRequired) {
+                    // What a proxy asks for is asked of every download that goes through it,
+                    // and is a setting of the engine (step 8 of Phase 5A).
+                    return Err(ErrorBody::conflict(format!(
+                        "download {id} waits for the sign-in of a proxy, which is a setting of the engine \
+                         and no answer to one download"
+                    )));
+                }
+                credentials = Some(Credentials::new(given.user, given.password));
+            }
+            Answer::Rename => patch = patch.conflict_policy(ConflictPolicy::Rename),
+            Answer::Overwrite => patch = patch.conflict_policy(ConflictPolicy::Overwrite),
+            Answer::Skip => {
+                patch = patch.conflict_policy(ConflictPolicy::Skip);
+                goes_on = false;
+            }
+            Answer::StartOver => how.start_over = true,
+            Answer::AllowPrivate => patch = patch.private_allowed(true),
+            Answer::KeepAnyway => {
+                how.keep_despite_mismatch = true;
+                // The file is on the disk and needs no connection: it goes before the others.
+                rank = Rank::Finishing;
+            }
+        }
+        patch = patch.status(if goes_on {
+            DownloadState::Queued
+        } else {
+            DownloadState::Stopped
+        });
+
+        let written = self
+            .database
+            .update_downloads(vec![(row.id, patch)], Durability::Full)
+            .await
+            .map_err(|error| self.faults.internal("writing the answer to a download", &error))?;
+        let Some(Some(row)) = written.into_iter().next() else {
+            // Removed in the moment between the reading and the write.
+            return Err(ErrorBody::not_found(id));
+        };
+        if let Some(credentials) = credentials {
+            self.engine.keep_credentials(DownloadId::new(row.id), credentials);
+        }
+        if goes_on {
+            self.waiting.push_answered(id, rank, how);
+            self.give_places().await;
+        }
+        encode(rows::summary(&row))
+    }
+
+    /// `downloads.refresh_url`: a new address for a download that is on record
+    /// (docs/phase-5a-plan.md, section 4.5).
+    ///
+    /// For a download that is not complete and not at work: one that is at work is paused or
+    /// stopped first. The address is read as every address is, and a refusal repeats nothing of
+    /// it. The record takes it in place of the old one, and the history says that it happened,
+    /// without the address.
+    ///
+    /// A download that waits because its address expired, or that has failed, goes back in the
+    /// line with it: the new address is the answer to what stopped it. Every other download
+    /// stays where it is, and asks the new address when it runs.
+    ///
+    /// What the download has fetched is kept. The first time it asks the new address, it finds
+    /// out as every download that is taken up does whether the file there is the one it holds
+    /// part of; if that is not shown, it waits again, and the user says whether to start over.
+    pub(super) async fn refresh_url(&mut self, params: RefreshUrlParams) -> Result<Value, ErrorBody> {
+        let id = params.id;
+        let row = self
+            .rows_at_rest(&[id])
+            .await?
+            .pop()
+            .flatten()
+            .ok_or_else(|| ErrorBody::not_found(id))?;
+        let standing = self.standing(id, row.status);
+        match standing {
+            Standing::AtWork => {
+                return Err(ErrorBody::conflict(format!(
+                    "download {id} is at work; a download is given a new address while it is at rest"
+                )));
+            }
+            Standing::AtRest(DownloadState::Completed) => {
+                return Err(rests_in(id, DownloadState::Completed));
+            }
+            Standing::InLine | Standing::AtRest(_) => {}
+        }
+        let address = self
+            .engine
+            .read_new_address(&row.url, &params.url)
+            .map_err(|failure| refusal(&failure))?;
+
+        // What stopped it is behind it, where the address was what stopped it.
+        let goes_on = match standing {
+            Standing::AtRest(DownloadState::Failed) => true,
+            Standing::AtRest(DownloadState::NeedsAttention) => {
+                row.attention_kind == Some(AttentionKind::UrlExpired)
+            }
+            _ => false,
+        };
+        let mut patch = DownloadPatch::new()
+            .url(address.url())
+            // Where the old address led is not where this one leads.
+            .final_url(None)
+            .happened(Occasion::NewAddress);
+        if goes_on {
+            patch = patch.status(DownloadState::Queued).error(None).attention(None);
+        }
+        let written = self
+            .database
+            .update_downloads(vec![(row.id, patch)], Durability::Full)
+            .await
+            .map_err(|error| match error {
+                // An address that is too long for its place is the client's to shorten.
+                storage::StorageError::TooLong { limit, length, .. } => ErrorBody::bad_request(format!(
+                    "the address is {length} bytes long as a record holds it; the limit is {limit}"
+                )),
+                error => self
+                    .faults
+                    .internal("writing the new address of a download", &error),
+            })?;
+        let Some(Some(row)) = written.into_iter().next() else {
+            return Err(ErrorBody::not_found(id));
+        };
+        self.engine.take_new_address(DownloadId::new(row.id), address);
+        self.new_addresses.insert(id);
+        if goes_on {
+            self.waiting.push(id, Rank::from(row.priority), true);
+            self.give_places().await;
+        }
+        encode(rows::summary(&row))
+    }
+
     /// Tells a download at work. One that has ended a moment ago hears nothing, and has ended
     /// as it has.
     fn tell(&self, id: u64, word: Tell) {
@@ -472,6 +654,7 @@ impl Service {
             Ok(_) => {
                 for id in gone {
                     self.waiting.remove(id);
+                    self.new_addresses.remove(&id);
                     self.engine.forget_credentials(DownloadId::new(number(id)));
                 }
             }

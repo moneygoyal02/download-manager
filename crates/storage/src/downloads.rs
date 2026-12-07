@@ -13,7 +13,7 @@ use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_from_iter};
 
 use crate::StorageError;
-use crate::events::{self, EventKind, StateChange};
+use crate::events::{self, EventKind, Occasion, StateChange};
 
 /// The limit in bytes of every column of `downloads` that takes text from outside
 /// (docs/database.md, section 3.1). The table has the same limits as constraints; a test compares
@@ -258,6 +258,9 @@ pub struct DownloadPatch {
     /// The reason and the decision the patch names with it. They go into that row.
     error_code: Option<ErrorCode>,
     attention_kind: Option<AttentionKind>,
+    /// What happened beside a change of state: each is a row of `events`, written before the
+    /// row of the state, which it explains.
+    happened: Vec<Occasion>,
 }
 
 fn text(value: &str) -> Value {
@@ -287,7 +290,24 @@ impl DownloadPatch {
 
     /// Whether nothing would be written.
     pub fn is_empty(&self) -> bool {
-        self.columns.is_empty() && self.segments.is_none()
+        self.columns.is_empty() && self.segments.is_none() && self.happened.is_empty()
+    }
+
+    /// Something happened to the download that its history keeps beside its states. It is
+    /// written as a row of `events` in the transaction of this patch, with whatever else the
+    /// patch writes, or not at all.
+    #[must_use]
+    pub fn happened(mut self, occasion: Occasion) -> Self {
+        self.happened.push(occasion);
+        self
+    }
+
+    /// Another address for the download: the one it asks from now on. As a record holds an
+    /// address: without a user and a password.
+    #[must_use]
+    pub fn url(self, url: &str) -> Self {
+        self.set("url", text(url))
+            .set("url_hash", Value::Integer(url_hash(url)))
     }
 
     /// The patch is applied only if the download is in this generation. A checkpoint of a
@@ -562,11 +582,28 @@ fn with_durability<T>(
     }
 }
 
-/// The highest number a download on record has; nothing, if none is on record.
-pub(crate) fn highest_id(connection: &Connection) -> Result<i64, StorageError> {
-    Ok(connection
-        .prepare_cached("SELECT coalesce(max(id), 0) FROM downloads")?
+/// The highest number a download was ever given: what the table that remembers it says
+/// (docs/database.md, section 3.4; the fifth migration), and never less than the highest number
+/// on record.
+fn highest_number_given(transaction: &Transaction<'_>) -> Result<i64, StorageError> {
+    Ok(transaction
+        .prepare_cached(
+            "SELECT max(coalesce((SELECT highest FROM numbers_given WHERE of_what = 'downloads'), 0),
+                        coalesce((SELECT max(id) FROM downloads), 0))",
+        )?
         .query_row([], |row| row.get(0))?)
+}
+
+/// Remembers the highest number a download was given, for every transaction and every run that
+/// follows this one.
+fn remember_highest_number(transaction: &Transaction<'_>, highest: i64) -> Result<(), StorageError> {
+    transaction
+        .prepare_cached(
+            "INSERT INTO numbers_given (of_what, highest) VALUES ('downloads', ?1)
+             ON CONFLICT (of_what) DO UPDATE SET highest = excluded.highest",
+        )?
+        .execute(params![highest])?;
+    Ok(())
 }
 
 /// Writes the record of a new download under the number `id` inside an open transaction, with
@@ -642,21 +679,21 @@ fn written(transaction: &Transaction<'_>, id: i64) -> Result<DownloadRow, Storag
 }
 
 /// Records new downloads, each as `queued` or `paused`, in one transaction: all of them, or
-/// none. Returns their rows in the order given. Written with full durability.
+/// none. Returns their rows in the order given, which is the order of their numbers. Written
+/// with full durability.
 ///
-/// The numbers they get follow `after`, the highest number the caller knows to have been given,
-/// and the highest on record, whichever is higher. The table by itself would give the number
-/// after the highest on record, and so give a number again whose download was the newest and
-/// has been removed.
+/// **The number of a download is given once.** Each gets the number after the highest that was
+/// ever given, and the transaction that gives it writes down how far the numbers have come. The
+/// table by itself would give the number after the highest it holds, and so give a number again
+/// whose download was the newest and has been removed, in this run or in an earlier one.
 pub(crate) fn add(
     connection: &mut Connection,
     new: &[NewDownload],
-    after: i64,
     now: i64,
 ) -> Result<Vec<DownloadRow>, StorageError> {
     with_durability(connection, Durability::Full, |connection| {
         let transaction = connection.transaction()?;
-        let mut id = after.max(highest_id(&transaction)?);
+        let mut id = highest_number_given(&transaction)?;
         let mut rows = Vec::with_capacity(new.len());
         for one in new {
             id = id.checked_add(1).ok_or(StorageError::OutOfRange {
@@ -665,6 +702,9 @@ pub(crate) fn add(
             })?;
             insert(&transaction, id, one, now)?;
             rows.push(written(&transaction, id)?);
+        }
+        if !rows.is_empty() {
+            remember_highest_number(&transaction, id)?;
         }
         transaction.commit()?;
         Ok(rows)
@@ -705,6 +745,12 @@ fn apply(
     let changed = transaction.execute(&statement, params_from_iter(values))?;
     if changed == 0 {
         return Ok(false);
+    }
+    // What happened beside a change of state, in the order in which the patch names it, and
+    // before the state it explains.
+    for occasion in &patch.happened {
+        let details = occasion.details()?;
+        events::insert(transaction, Some(id), occasion.kind(), details.as_deref(), now)?;
     }
     // A state is never written alone: what happened goes into `events` in this transaction. A
     // patch that changed no row, because the download is gone or in another generation, says
