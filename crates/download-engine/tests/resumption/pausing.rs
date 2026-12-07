@@ -203,7 +203,17 @@ async fn a_paused_download_comes_to_rest_with_what_it_had_on_the_disk_and_on_rec
         ("at a half", content.len() / 2),
         ("just before the end", content.len() - 2 * SPAN),
     ] {
-        let server = steady_server(content, 1024 * KIB);
+        // The file comes at a megabyte a second as far as the byte at which the test pauses, and
+        // what lies beyond it sixty-four times as slowly. The pause is then heard while the
+        // download is at work, however late a busy machine delivers it: with the whole file at
+        // one speed, the last two spans had arrived before the pause once, on a runner of the
+        // workflow (the Linux job of the run of 90fb973), and the download was complete.
+        let file = FileResource::new(content);
+        let server = TestServer::start(move |request| {
+            let beyond = request.range().is_some_and(|(first, _)| first >= at);
+            file.respond(request)
+                .throttled(if beyond { 16 * KIB } else { 1024 * KIB })
+        });
         let (lab, _records) = lab();
         let engine = lab.engine();
 
