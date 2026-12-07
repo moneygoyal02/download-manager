@@ -364,12 +364,6 @@ impl Router {
     /// Hands a request to the download service, which answers it.
     #[cfg(feature = "engine")]
     fn hand_over(&mut self, command: Command, role: Option<Role>, respond: Responder) {
-        // One method of the downloads waits for the step that brings it: the digest of a
-        // completed file on request (step 9 of Phase 5A).
-        if matches!(command, Command::DownloadsComputeDigest(_)) {
-            respond.answer(Err(ErrorBody::unsupported(command.method())));
-            return;
-        }
         let Some(role) = role else {
             respond.answer(Err(ErrorBody::handshake_required()));
             return;
@@ -859,8 +853,8 @@ mod tests {
             drop(bench.asked.try_recv());
             assert!(answer.await.is_err(), "the way back is closed");
 
-            // What is judged before a request is handed over is judged here: the parameters,
-            // and the one method whose step is to come.
+            // What is judged before a request is handed over is judged here: the parameters.
+            // A request that is refused for them does not reach the service.
             let (reply, answer) = oneshot::channel();
             bench
                 .router
@@ -876,25 +870,23 @@ mod tests {
                 .router
                 .handle(
                     1,
-                    request(44, method::DOWNLOADS_COMPUTE_DIGEST, json!({ "id": 1 })),
+                    request(
+                        44,
+                        method::DOWNLOADS_COMPUTE_DIGEST,
+                        json!({ "id": 1, "algorithm": "md5" }),
+                    ),
                     reply,
                 )
                 .await;
-            let error = answer.await.unwrap().error.unwrap();
-            assert_eq!(error.code, ErrorCode::Unsupported);
-            assert_eq!(
-                error.message,
-                format!(
-                    "this engine build does not serve {}",
-                    method::DOWNLOADS_COMPUTE_DIGEST
-                )
-            );
+            assert_eq!(answer.await.unwrap().error.unwrap().code, ErrorCode::BadRequest);
             assert_eq!(told(&mut bench), Vec::<String>::new());
 
             // The answer to a download that waits, and a new address for one, are the
-            // service's to take since step 6 of Phase 5A, and the settings since step 8: all
-            // of them reach it.
+            // service's to take since step 6 of Phase 5A, the settings since step 8, and the
+            // digest of a completed file since step 9, the last method that waited for its
+            // step: all of them reach it.
             for (method_name, params) in [
+                (method::DOWNLOADS_COMPUTE_DIGEST, json!({ "id": 1 })),
                 (
                     method::DOWNLOADS_RESOLVE,
                     json!({ "id": 1, "answer": { "kind": "try_again" } }),

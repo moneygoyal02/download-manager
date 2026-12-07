@@ -22,6 +22,7 @@
 mod adaptive;
 mod common;
 mod destination;
+mod digests;
 mod encoding_tls;
 mod failures;
 mod inspect;

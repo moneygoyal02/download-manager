@@ -179,8 +179,10 @@ pub(crate) enum Whole {
 /// only after that, so a file under the final name of a download whose record does not say so
 /// is somebody else's.
 fn passed_its_checks(record: &Record) -> bool {
-    match record.expected_sha256 {
-        Some(expected) => record.integrity == IntegrityLevel::HashVerified && record.sha256 == Some(expected),
+    match record.reference {
+        Some(reference) => {
+            record.integrity == IntegrityLevel::HashVerified && record.digest == Some(reference.digest)
+        }
         None => matches!(
             record.integrity,
             IntegrityLevel::SizeVerified | IntegrityLevel::Unverified
@@ -283,7 +285,7 @@ mod tests {
             origin: RequestOrigin::Typed,
             referrer: None,
             conflict: ConflictPolicy::Ask,
-            expected_sha256: None,
+            reference: None,
             size_cap: None,
             max_connections: None,
         };
@@ -595,13 +597,13 @@ mod tests {
         assert_eq!(whereabouts(&record), Whole::NotMoved);
         // A digest was to be compared, and the record does not say that it was.
         record.integrity = IntegrityLevel::SizeVerified;
-        record.expected_sha256 = Some(digest);
+        record.reference = Some(digest.into());
         assert_eq!(whereabouts(&record), Whole::NotMoved);
         assert!(partial.exists());
 
         // It was compared, and it was the one.
         record.integrity = IntegrityLevel::HashVerified;
-        record.sha256 = Some(digest);
+        record.digest = Some(digest.into());
         assert_eq!(
             whereabouts(&record),
             Whole::InPlace {

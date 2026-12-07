@@ -18,6 +18,12 @@
 //!   what is told of the proxy holds for every download that goes through it. When a sign-in
 //!   is given, or another way is taken, every such download is put back in the line
 //!   (docs/phase-5a-plan.md, section 4.5).
+//! - **A download that waits because the system's setting could not be followed**
+//!   (`proxy_setting`) is put back in the line too when the settings name another way: it is
+//!   answered by the way it is to go now, as the others are by the sign-in (the owner's
+//!   decision of 2026-12-07; docs/roadmap.md, D69). A request that names the way that is in
+//!   force already changes nothing and answers nobody: such a download is told to try again
+//!   with `downloads.resolve`, when the setting of the system was changed.
 //! - **How much of the history is kept** is put in force by a start, which cuts the history
 //!   to it (docs/database.md, section 8). A change holds from the next start on.
 
@@ -196,6 +202,25 @@ struct NewWay {
     /// Whether it answers the downloads that wait for the sign-in of a proxy: a user and a
     /// password were given, or the way is another than it was.
     answers_who_waits: bool,
+    /// Whether the way is another than it was: no proxy where there was one, the system's
+    /// setting where a proxy was named, a proxy at another address, or other hosts that are
+    /// reached without it. It answers the downloads that wait because the way they were to go
+    /// could not be gone.
+    is_another: bool,
+}
+
+impl NewWay {
+    /// The way the engine is to go from now on, set against the one it goes at this moment.
+    /// A user and a password are no part of a way: the same proxy with another sign-in is
+    /// the same way.
+    fn after(goes_now: &ProxySetting, setting: ProxySetting, answers_who_waits: bool) -> Self {
+        let is_another = choice_of(&setting) != choice_of(goes_now);
+        Self {
+            setting,
+            answers_who_waits,
+            is_another,
+        }
+    }
 }
 
 impl Service {
@@ -276,15 +301,34 @@ impl Service {
             );
         }
         let mut answers_who_waits = false;
+        let mut way_is_another = false;
         if let Some(way) = way {
             answers_who_waits = way.answers_who_waits;
+            way_is_another = way.is_another;
             self.engine.set_proxy(way.setting);
         }
         self.publish(Event::SettingsChanged(written.clone()));
         // A service that could not sort the records of the run before starts nothing on them.
         if self.broken.is_none() {
             if answers_who_waits {
-                self.queue_again_who_waits_for_the_proxy().await;
+                // What the settings say of the proxy now is the answer to every download that
+                // waits for its sign-in (docs/phase-5a-plan.md, section 4.5).
+                self.queue_again_who_waits_for(
+                    AttentionKind::Credentials,
+                    ErrorCode::ProxyAuthRequired,
+                    AnswerKind::Credentials,
+                )
+                .await;
+            }
+            if way_is_another {
+                // And the way they are to go now is the answer to every download that waits
+                // because the way it was to go could not be gone: it tries again.
+                self.queue_again_who_waits_for(
+                    AttentionKind::ProxySetting,
+                    ErrorCode::ProxySetting,
+                    AnswerKind::TryAgain,
+                )
+                .await;
             }
             self.give_places().await;
         }
@@ -330,6 +374,7 @@ impl Service {
                         bypass,
                     },
                     answers_who_waits: false,
+                    is_another: false,
                 }),
                 _ => None,
             });
@@ -343,16 +388,12 @@ impl Service {
                          engine.proxy names a proxy, or none",
                     ));
                 }
-                return Ok(Some(NewWay {
-                    answers_who_waits: goes_now != ProxySetting::System,
-                    setting: ProxySetting::System,
-                }));
+                let was_another = goes_now != ProxySetting::System;
+                return Ok(Some(NewWay::after(&goes_now, ProxySetting::System, was_another)));
             }
             ProxyChange::None => {
-                return Ok(Some(NewWay {
-                    answers_who_waits: goes_now != ProxySetting::Direct,
-                    setting: ProxySetting::Direct,
-                }));
+                let was_another = goes_now != ProxySetting::Direct;
+                return Ok(Some(NewWay::after(&goes_now, ProxySetting::Direct, was_another)));
             }
             ProxyChange::Named(named) => named,
         };
@@ -380,7 +421,7 @@ impl Service {
         let is_the_one_it_was = names_the_proxy_at(&goes_now, &address);
         // Nothing is said of a sign-in: the one the engine holds stays with the proxy it was
         // given for, and a proxy at another address is given none.
-        let held = match goes_now {
+        let held = match &goes_now {
             ProxySetting::Named { proxy: now, .. } if is_the_one_it_was && !takes_the_sign_in_away => {
                 now.credentials().cloned()
             }
@@ -410,26 +451,31 @@ impl Service {
                 .push(SettingsClear::ProxyCredentials);
         }
 
+        // Those who wait for the sign-in of a proxy are answered by a sign-in, and by a proxy
+        // at another address.
         let answers_who_waits = given.is_some() || !is_the_one_it_was;
         let proxy = match given.or(held) {
             Some(credentials) => proxy.with_credentials(credentials),
             None => proxy,
         };
-        Ok(Some(NewWay {
-            setting: ProxySetting::Named { proxy, bypass },
+        Ok(Some(NewWay::after(
+            &goes_now,
+            ProxySetting::Named { proxy, bypass },
             answers_who_waits,
-        }))
+        )))
     }
 
-    /// Puts back in the line every download that waits for the sign-in of a proxy: what the
-    /// settings say of the proxy now is the answer to all of them, and each asks again when its
+    /// Puts back in the line every download that waits under `attention` because of `error`:
+    /// what the settings say now is the answer to all of them, and each asks again when its
     /// turn comes (docs/phase-5a-plan.md, section 4.5). The history of each says that it was
-    /// answered.
-    async fn queue_again_who_waits_for_the_proxy(&mut self) {
-        let waits = self
-            .database
-            .downloads_waiting_for(AttentionKind::Credentials, ErrorCode::ProxyAuthRequired)
-            .await;
+    /// answered, with `answer`.
+    async fn queue_again_who_waits_for(
+        &mut self,
+        attention: AttentionKind,
+        error: ErrorCode,
+        answer: AnswerKind,
+    ) {
+        let waits = self.database.downloads_waiting_for(attention, error).await;
         let waits = match waits {
             Ok(waits) => waits,
             Err(error) => {
@@ -450,10 +496,7 @@ impl Service {
             .iter()
             .map(|(id, _)| {
                 let goes_on = DownloadPatch::new()
-                    .happened(Occasion::Answered {
-                        attention: AttentionKind::Credentials,
-                        answer: AnswerKind::Credentials,
-                    })
+                    .happened(Occasion::Answered { attention, answer })
                     .error(None)
                     .attention(None)
                     .status(DownloadState::Queued);
@@ -627,5 +670,61 @@ mod tests {
             panic!("a named proxy is told as one");
         };
         assert!(proxy.credentials().is_none());
+    }
+
+    #[test]
+    fn a_way_is_another_when_its_proxy_or_its_exceptions_are_and_not_when_only_its_sign_in_is() {
+        let named = |address: &str, exceptions: &str, sign_in: Option<(&str, &str)>| {
+            let choice = ProxyChoice::Named {
+                address: address.to_owned(),
+                exceptions: exceptions.to_owned(),
+                credentials_stored: sign_in.is_some(),
+            };
+            let sign_in = sign_in.map(|(user, password)| Credentials::new(user, password));
+            setting_of(&choice, sign_in).unwrap()
+        };
+        let is_another = |goes_now: &ProxySetting, setting: &ProxySetting| {
+            NewWay::after(goes_now, setting.clone(), false).is_another
+        };
+        let (direct, system) = (ProxySetting::Direct, ProxySetting::System);
+        let proxy = named("http://proxy.example:3128", "", None);
+        let signed_in = named("http://proxy.example:3128", "", Some(("carol", "pa55word")));
+
+        // The way that is gone, named again, is the same way, however it is written.
+        assert!(!is_another(&direct, &direct));
+        assert!(!is_another(&system, &system));
+        assert!(!is_another(
+            &proxy,
+            &named("HTTP://Proxy.Example:3128/", "", None)
+        ));
+        // So is the same proxy with a sign-in, with another one, and without the one it had:
+        // who signs in is no part of where the connections go.
+        let signed_in_otherwise = named("http://proxy.example:3128", "", Some(("dave", "0ther")));
+        assert!(!is_another(&proxy, &signed_in));
+        assert!(!is_another(&signed_in, &signed_in_otherwise));
+        assert!(!is_another(&signed_in, &proxy));
+
+        // No proxy where there was one and one where there was none, the setting of the system
+        // in place of either, a proxy at another address or of another kind, and other hosts
+        // that are reached without it: each is another way.
+        let elsewhere = named("http://other.example:3128", "", Some(("carol", "pa55word")));
+        for (goes_now, setting) in [
+            (&proxy, &direct),
+            (&direct, &proxy),
+            (&proxy, &system),
+            (&system, &direct),
+            (&direct, &system),
+            (&proxy, &named("http://proxy.example:8080", "", None)),
+            (&proxy, &named("socks5://proxy.example:3128", "", None)),
+            (&proxy, &named("http://proxy.example:3128", "localhost", None)),
+            (&signed_in, &elsewhere),
+        ] {
+            assert!(is_another(goes_now, setting), "{goes_now:?} to {setting:?}");
+        }
+
+        // Whether it answers those who wait for a sign-in is said by whoever read the request,
+        // and is carried as it was said.
+        assert!(NewWay::after(&proxy, signed_in.clone(), true).answers_who_waits);
+        assert!(!NewWay::after(&proxy, signed_in, false).answers_who_waits);
     }
 }

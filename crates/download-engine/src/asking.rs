@@ -13,9 +13,9 @@ use ipc_protocol::ErrorCode;
 use network_manager::{CheckedUrl, Credentials, MAX_URL_BYTES, UrlError, parse_url};
 
 use crate::files::checked_destination;
-use crate::naming::sanitise;
+use crate::naming::{sanitise, text_of};
 use crate::records::NewRecord;
-use crate::types::{DownloadRequest, Failure};
+use crate::types::{DownloadRequest, Failure, Reference};
 
 /// Why an address is not taken, in words that repeat nothing of the address.
 ///
@@ -122,7 +122,8 @@ impl Asked {
                 .as_ref()
                 .map(|referrer| referrer.as_str().to_owned()),
             conflict: request.conflict,
-            expected_sha256: request.expected_sha256,
+            // What the user gave. A digest the server states is the download's to see.
+            reference: request.reference,
             size_cap: request.size_cap,
             max_connections: request
                 .max_connections
@@ -141,9 +142,27 @@ pub struct Checked {
     record: NewRecord,
     credentials: Option<Credentials>,
     referrer_left_out: bool,
+    /// The last segment of the path of the address, with its percent-encoding undone.
+    name_in_address: Option<String>,
 }
 
 impl Checked {
+    /// The name the address ends with: the last segment of its path, with its percent-encoding
+    /// undone, before anything is made of it that a file can be called. It is the name the
+    /// publisher of the file gave it, as far as the address says one. `None` for an address
+    /// whose path ends in a slash.
+    pub fn name_in_address(&self) -> Option<&str> {
+        self.name_in_address.as_deref()
+    }
+
+    /// The same download, with the digest its file must have: for whoever finds one for it
+    /// after the request was read, in the text of a checksum file.
+    #[must_use]
+    pub fn compared_with(mut self, reference: Reference) -> Self {
+        self.record.reference = Some(reference);
+        self
+    }
+
     /// The record the download would get. Its address is the one a download of the same file
     /// has on record: as it was given, read as a browser reads it, without credentials.
     pub const fn record(&self) -> &NewRecord {
@@ -256,6 +275,7 @@ pub(crate) fn check_all(requests: &[DownloadRequest]) -> Vec<Result<Checked, Fai
             let asked = look_at_with(request, &mut folders)?;
             Ok(Checked {
                 record: asked.record(request)?,
+                name_in_address: asked.url.last_path_segment().map(|name| text_of(&name)),
                 credentials: asked.credentials,
                 referrer_left_out: asked.referrer_left_out,
             })

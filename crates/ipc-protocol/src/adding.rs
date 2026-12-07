@@ -119,11 +119,16 @@ pub struct AddOptions {
     /// The name the file is to have. Left out: the server's proposal, or the address, decides.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_name: Option<String>,
-    /// The digest the finished file must have, as `sha-256:` and the digest in hexadecimal.
+    /// The digest the finished file must have: the name of its algorithm, a colon and the
+    /// digest in hexadecimal, as `sha-256:` and 64 digits are. The algorithms are those of
+    /// `DigestAlgorithm`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
-    /// The text of a checksum file, in which the engine finds the line for the file. In place
-    /// of a digest, never beside one.
+    /// The text of a checksum file, in which the engine finds the line for the file: by the
+    /// name its address ends with, or else by the name the request gives the file. A text
+    /// that states one digest and no more, or digests without names, is for the one file of
+    /// a request whatever its name. In place of a digest, never beside one. A text in which
+    /// no line is found for the file is refused, and nothing is put on record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checksum_text: Option<String>,
     /// What to do when a file of that name exists. Left out: stop and ask.
@@ -268,7 +273,9 @@ pub struct AddBatchParams {
     /// The addresses, at most a thousand. Each is taken or refused by itself.
     pub urls: Vec<String>,
     /// What every download of the batch is given. A file name and a digest are for one file,
-    /// and are refused for a batch of several addresses.
+    /// and are refused for a batch of several addresses. The text of a checksum file is for
+    /// all of them: each address finds its own line in it, and one that finds none is refused
+    /// by itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<AddOptions>,
     /// The batch is checked and nothing is added: the answer says for each address whether it

@@ -18,15 +18,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use download_engine::{ProxySetting, SpanLimits};
+use download_engine::{Hasher, ProxySetting, SpanLimits};
 use ipc_protocol::{
     AddBatchResult, AnswerKind, AttentionKind, AttentionRequired, BatchItem, Capability, ChangedSource,
-    CloseButton, ConflictPolicy, DigestOrigin, DownloadDetail, DownloadState, DownloadSummary, EngineInfo,
-    EngineSettings, EngineSettingsPatch, ErrorBody, ErrorCode, EventEnvelope, FilePart, GeneralSettings,
-    HelloResult, HistoryEntry, HistoryKind, HistoryRetention, IdsResult, IntegrityLevel, ListResult,
-    ModeChanged, Priority, ProbeResult, ProgressData, ProxyChoice, RangeSupport, RequestEnvelope,
-    ResourceMode, ResponseEnvelope, Settings, SettingsPatch, ShutdownMode, ShutdownResult, Theme,
-    TopicsResult, method,
+    CloseButton, ComputedDigest, ConflictPolicy, Digest, DigestAlgorithm, DigestOrigin, DownloadDetail,
+    DownloadState, DownloadSummary, EngineInfo, EngineSettings, EngineSettingsPatch, ErrorBody, ErrorCode,
+    EventEnvelope, FilePart, GeneralSettings, HelloResult, HistoryEntry, HistoryKind, HistoryRetention,
+    IdsResult, IntegrityLevel, ListResult, ModeChanged, Priority, ProbeResult, ProgressData, ProxyChoice,
+    RangeSupport, RequestEnvelope, ResourceMode, ResponseEnvelope, Settings, SettingsPatch, ShutdownMode,
+    ShutdownResult, Theme, TopicsResult, method,
 };
 use platform_services::keys::{KeptKey, KeyFile};
 use platform_services::{AppIdentity, AppPaths, LockError, paths};
@@ -2194,15 +2194,31 @@ fn what_a_download_cannot_be_given_is_refused_and_nothing_is_put_on_record() {
                 ErrorCode::PathInvalid,
                 "the destination is not a folder",
             ),
+            // The text of a checksum file is read since step 9 of Phase 5A; until then it
+            // was refused as `unsupported`. One in which no digest can be read is refused,
+            // and so is one that holds no line for the file.
             (
                 Some(json!({ "folder": folder, "checksum_text": "0123  never.bin\n" })),
-                ErrorCode::Unsupported,
-                "options.checksum_text is not taken",
+                ErrorCode::BadRequest,
+                "options.checksum_text holds no digest that can be read",
+            ),
+            (
+                Some(json!({
+                    "folder": folder,
+                    "checksum_text": format!("{0}  a.bin\n{0}  b.bin\n", "ab".repeat(32)),
+                })),
+                ErrorCode::BadRequest,
+                "options.checksum_text holds no line for this file",
             ),
             (
                 Some(json!({ "folder": folder, "digest": "sha-256:0123" })),
                 ErrorCode::BadRequest,
-                "options.digest must be `sha-256:` and 64 hexadecimal digits",
+                "options.digest must be the name of an algorithm, a colon and its digest in hexadecimal",
+            ),
+            (
+                Some(json!({ "folder": folder, "digest": format!("sha-384:{}", "ab".repeat(48)) })),
+                ErrorCode::BadRequest,
+                "the algorithms are sha-512, sha-256, sha-1, md5, crc32c and crc32",
             ),
             (
                 Some(json!({ "folder": folder, "file_name": "..." })),
@@ -4124,30 +4140,31 @@ fn a_file_whose_digest_does_not_match_is_downloaded_again_or_kept_as_the_user_sa
         assert_eq!(checks, [Some(IntegrityLevel::Mismatch)]);
 
         // A digest that was typed wrongly, and is corrected while the download waits: the file
-        // is to have the digest it has. The download still waits, and is still answered. Told
-        // to keep the file, the engine finds nothing to keep it against: the file is read
-        // again, and is complete as the file that was asked for. Nothing on record says of two
-        // equal digests that they differ.
+        // is to have the digest it has. Since step 9 of Phase 5A the digest that is given is
+        // itself the answer (docs/roadmap.md, D63): the download leaves its wait at once, the
+        // file is read again, and it is complete as the file that was asked for. Until then
+        // the download went on waiting, and was told to keep the file to the same end. No
+        // server is asked anything, and nothing on record says of two equal digests that they
+        // differ.
         let row: DownloadSummary = session
             .ok(
                 method::DOWNLOADS_UPDATE,
                 json!({ "id": mistyped, "digest": digest_of(wrong) }),
             )
             .await;
-        assert_eq!(
-            (row.state, row.attention),
-            (DownloadState::NeedsAttention, Some(AttentionKind::DigestMismatch))
-        );
-        let _: DownloadSummary = session
-            .ok(
-                method::DOWNLOADS_RESOLVE,
-                json!({ "id": mistyped, "answer": { "kind": "keep_anyway" } }),
-            )
-            .await;
+        assert_eq!((row.state, row.attention), (DownloadState::Queued, None));
         let done = last_row(&session.until_state(mistyped, DownloadState::Completed).await);
         assert_eq!(done.integrity, IntegrityLevel::HashVerified);
         assert_file_is(&lab.downloads().join("mistyped.iso"), wrong);
         assert_eq!(server.requests().len(), asked_before);
+        // It waits for no answer any more.
+        let refused = session
+            .refused(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": mistyped, "answer": { "kind": "keep_anyway" } }),
+            )
+            .await;
+        assert_eq!(refused.code, ErrorCode::Conflict);
         let detail = session.get(mistyped).await;
         assert_eq!(detail.computed_digest, Some(digest_of(wrong)));
         assert_eq!(detail.reference_digest.as_ref().unwrap().digest, digest_of(wrong));
@@ -7193,4 +7210,891 @@ fn where_no_key_is_kept_the_sign_in_of_a_proxy_is_the_engines_for_one_run_and_is
         host.shutdown();
         proxy.assert_downloads_only();
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Digests (docs/phase-5a-plan.md, sections 2.4, 4.2 and 4.7; step 9 of the phase): what a server
+// states of its file, the line of a checksum file, the digest of a completed file on request,
+// and a digest that is given to a download whose file did not have the one it should have
+// ---------------------------------------------------------------------------------------------
+
+/// The digest of `content` of `algorithm`, computed as the engine computes one. The tests of
+/// `segment-manager` hold that to the known answers of every algorithm.
+fn digest_in(content: Content, algorithm: DigestAlgorithm) -> Digest {
+    let mut hasher = Hasher::new(&[algorithm]);
+    hasher.update(&content.to_vec());
+    hasher.finish().pop().unwrap()
+}
+
+/// The bytes of a digest in base64, as a header of a server carries them.
+fn in_a_header(digest: &Digest) -> String {
+    base64(digest.as_bytes())
+}
+
+/// What is on record of the digests of a download: the one its file must have with where it
+/// came from, and the one that was computed of the file.
+fn digests_in(detail: &DownloadDetail) -> (Option<(String, DigestOrigin)>, Option<String>) {
+    let reference = detail
+        .reference_digest
+        .as_ref()
+        .map(|reference| (reference.digest.clone(), reference.origin));
+    (reference, detail.computed_digest.clone())
+}
+
+/// What the checks of the whole file of a download came to, in order.
+fn checks_in(detail: &DownloadDetail) -> Vec<Option<IntegrityLevel>> {
+    detail
+        .history
+        .iter()
+        .filter(|entry| entry.kind == HistoryKind::Verified)
+        .map(|entry| entry.integrity)
+        .collect()
+}
+
+/// What a session is told of a download that has just begun to wait because its file does not
+/// have the digest it should have.
+fn asks_about_the_digest(id: u64) -> Heard {
+    Heard::Attention(AttentionRequired {
+        id,
+        kind: AttentionKind::DigestMismatch,
+        answers: vec![AnswerKind::StartOver, AnswerKind::KeepAnyway],
+    })
+}
+
+#[test]
+fn a_file_is_compared_with_the_digest_its_server_states_and_a_digest_of_the_users_answers_a_mismatch() {
+    use DigestAlgorithm::{Md5, Sha256};
+
+    let sound = Content::new(9400, 200 * KIB);
+    let damaged = Content::new(9401, 200 * KIB);
+    // The server states the MD5 of the file it means to have, under every path. Under
+    // `/damaged/` it holds another file of the same length until it is repaired; from then on
+    // it has the right file there too, and states the SHA-256 of it as well.
+    let stated = digest_in(sound, Md5);
+    let stated_since = digest_in(sound, Sha256);
+    let md5_header = format!("md5={}", in_a_header(&stated));
+    let sha256_header = format!("sha-256=:{}:", in_a_header(&stated_since));
+    let repaired = Arc::new(AtomicBool::new(false));
+    let is_repaired = Arc::clone(&repaired);
+    let (whole, broken) = (FileResource::new(sound), FileResource::new(damaged));
+    let server = TestServer::start(move |request| {
+        let repaired = is_repaired.load(Ordering::SeqCst);
+        let reply = if request.path().starts_with("/damaged/") && !repaired {
+            broken.respond(request)
+        } else {
+            whole.respond(request)
+        };
+        if !matches!(reply.status, 200 | 206) {
+            return reply;
+        }
+        let reply = reply.with_header("x-goog-hash", &md5_header);
+        if repaired {
+            reply.with_header("Repr-Digest", &sha256_header)
+        } else {
+            reply
+        }
+    });
+    let lab = Lab::new();
+    let host = lab.start();
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+
+        // A file that is what its server states: it is read once more when it is whole, and is
+        // complete as a file that was compared with a digest. The record says with which, and
+        // that it was the server's.
+        let fine = session
+            .add(&lab, &server.url("/sound/report.pdf"), json!({}))
+            .await
+            .id;
+        let heard = session.until_state(fine, DownloadState::Completed).await;
+        assert!(states_of(&heard, fine).contains(&DownloadState::Verifying));
+        assert_eq!(last_row(&heard).integrity, IntegrityLevel::HashVerified);
+        assert_file_is(&lab.downloads().join("report.pdf"), sound);
+        let detail = session.get(fine).await;
+        assert_eq!(
+            digests_in(&detail),
+            (
+                Some((stated.to_string(), DigestOrigin::Server)),
+                Some(stated.to_string())
+            )
+        );
+        assert_eq!(checks_in(&detail), [Some(IntegrityLevel::HashVerified)]);
+
+        // Two files that are not what the server states of them. Each has every byte and
+        // waits for the user as a partial file; what is said of it names both digests, and
+        // where the one came from that the file should have had.
+        let of_the_damaged = digest_in(damaged, Md5);
+        let mut ids = Vec::new();
+        for name in ["again.iso", "retyped.iso"] {
+            let id = session
+                .add(&lab, &server.url(&format!("/damaged/{name}")), json!({}))
+                .await
+                .id;
+            let heard = session.until_state(id, DownloadState::NeedsAttention).await;
+            let row = last_row(&heard);
+            assert_eq!(
+                (row.error, row.attention, row.integrity, row.downloaded_size),
+                (
+                    Some(ErrorCode::HashMismatch),
+                    Some(AttentionKind::DigestMismatch),
+                    IntegrityLevel::Mismatch,
+                    damaged.len()
+                ),
+                "{name}"
+            );
+            assert_eq!(
+                session.hear_within(PATIENCE).await,
+                Some(asks_about_the_digest(id)),
+                "{name}"
+            );
+            let detail = session.get(id).await;
+            assert_eq!(
+                detail.error_detail,
+                Some(format!(
+                    "the MD5 of the file is {}, not {} as its server states",
+                    of_the_damaged.hex(),
+                    stated.hex()
+                )),
+                "{name}"
+            );
+            assert_eq!(
+                digests_in(&detail),
+                (
+                    Some((stated.to_string(), DigestOrigin::Server)),
+                    Some(of_the_damaged.to_string())
+                ),
+                "{name}"
+            );
+            ids.push(id);
+        }
+        let [again, retyped] = ids[..] else {
+            panic!("two downloads");
+        };
+        let partial_files = lab
+            .files()
+            .iter()
+            .filter(|name| name.ends_with(".dlmpart"))
+            .count();
+        assert_eq!(partial_files, 2, "{:?}", lab.files());
+        session.told_so_far();
+        let asked_before = server.requests().len();
+
+        // The user has a digest of the file from its publisher, and gives it to the download
+        // that waits (docs/roadmap.md, D63). It is the user's from then on, whatever the
+        // server stated: the download leaves its wait, the file on the disk is read again, and
+        // no server is asked anything. This one is the digest of the file the publisher has,
+        // which the file on the disk is not: the download waits again, and what it says now is
+        // said of the user's digest.
+        let of_the_sound = digest_in(sound, Sha256);
+        let on_the_disk = digest_in(damaged, Sha256);
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": retyped, "digest": of_the_sound.to_string() }),
+            )
+            .await;
+        assert_eq!(
+            (row.state, row.error, row.attention),
+            (DownloadState::Queued, None, None)
+        );
+        let heard = session.until_state(retyped, DownloadState::NeedsAttention).await;
+        let states = states_of(&heard, retyped);
+        assert_eq!(states[0], DownloadState::Queued);
+        assert!(
+            !states.contains(&DownloadState::Connecting) && !states.contains(&DownloadState::Downloading),
+            "{states:?}"
+        );
+        let waits_again = last_row(&heard);
+        assert_eq!(
+            (waits_again.error, waits_again.attention, waits_again.integrity),
+            (
+                Some(ErrorCode::HashMismatch),
+                Some(AttentionKind::DigestMismatch),
+                IntegrityLevel::Mismatch
+            )
+        );
+        assert_eq!(
+            session.hear_within(PATIENCE).await,
+            Some(asks_about_the_digest(retyped))
+        );
+        let detail = session.get(retyped).await;
+        assert_eq!(
+            detail.error_detail,
+            Some(format!(
+                "the SHA-256 of the file is {}, not {}",
+                on_the_disk.hex(),
+                of_the_sound.hex()
+            ))
+        );
+        assert_eq!(
+            digests_in(&detail),
+            (
+                Some((of_the_sound.to_string(), DigestOrigin::User)),
+                Some(on_the_disk.to_string())
+            )
+        );
+        assert_eq!(checks_in(&detail), [Some(IntegrityLevel::Mismatch); 2]);
+        assert_eq!(server.requests().len(), asked_before);
+
+        // A digest that is taken away answers nothing (D66): the download goes on waiting for
+        // one of its two answers, with nothing its file must be, and is not asked about a
+        // second time.
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": retyped, "clear": ["digest"] }),
+            )
+            .await;
+        assert_eq!(row, waits_again);
+        assert_eq!(
+            session.hear_for(Duration::from_millis(200)).await,
+            [Heard::Updated(waits_again.clone())]
+        );
+        assert_eq!(session.get(retyped).await.reference_digest, None);
+
+        // The digest of the file as it is on the disk, then: the file is what the user says it
+        // is to be, and the download is complete, compared with a digest of the user's.
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_UPDATE,
+                json!({ "id": retyped, "digest": on_the_disk.to_string() }),
+            )
+            .await;
+        assert_eq!((row.state, row.attention), (DownloadState::Queued, None));
+        let heard = session.until_state(retyped, DownloadState::Completed).await;
+        let states = states_of(&heard, retyped);
+        assert!(
+            !states.contains(&DownloadState::Connecting) && !states.contains(&DownloadState::Downloading),
+            "{states:?}"
+        );
+        assert_eq!(last_row(&heard).integrity, IntegrityLevel::HashVerified);
+        assert_file_is(&lab.downloads().join("retyped.iso"), damaged);
+        assert_eq!(server.requests().len(), asked_before);
+        let detail = session.get(retyped).await;
+        assert_eq!(
+            digests_in(&detail),
+            (
+                Some((on_the_disk.to_string(), DigestOrigin::User)),
+                Some(on_the_disk.to_string())
+            )
+        );
+        assert_eq!(detail.error_detail, None);
+        assert_eq!(
+            checks_in(&detail),
+            [
+                Some(IntegrityLevel::Mismatch),
+                Some(IntegrityLevel::Mismatch),
+                Some(IntegrityLevel::HashVerified)
+            ]
+        );
+        // A digest that is given is no answer of the vocabulary: the history holds none.
+        assert_eq!(answers_in(&detail), []);
+
+        // The other is downloaded again, now that the server has the right file. What the
+        // server stated of the file that was thrown away went with it: the file that arrives
+        // is compared with what the server states now, the stronger of its two digests.
+        repaired.store(true, Ordering::SeqCst);
+        let _: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": again, "answer": { "kind": "start_over" } }),
+            )
+            .await;
+        let done = last_row(&session.until_state(again, DownloadState::Completed).await);
+        assert_eq!(done.integrity, IntegrityLevel::HashVerified);
+        assert_file_is(&lab.downloads().join("again.iso"), sound);
+        let detail = session.get(again).await;
+        assert_eq!(
+            digests_in(&detail),
+            (
+                Some((stated_since.to_string(), DigestOrigin::Server)),
+                Some(stated_since.to_string())
+            )
+        );
+        assert_eq!(detail.generation, 1);
+        assert_eq!(
+            answers_in(&detail),
+            [(AttentionKind::DigestMismatch, AnswerKind::StartOver)]
+        );
+        assert_eq!(
+            checks_in(&detail),
+            [Some(IntegrityLevel::Mismatch), Some(IntegrityLevel::HashVerified)]
+        );
+        assert_eq!(lab.files(), ["again.iso", "report.pdf", "retyped.iso"]);
+        server.assert_downloads_only();
+    });
+    host.shutdown();
+}
+
+#[test]
+fn the_text_of_a_checksum_file_gives_each_download_its_digest_when_it_is_added_and_is_kept_nowhere() {
+    use DigestAlgorithm::{Md5, Sha256, Sha512};
+
+    // Words that only this test uses, in the places of a list that say nothing of a file that
+    // is downloaded here: a comment, and the line of a file nobody asks for.
+    const COMMENT: &str = "canary-comment-4c1e";
+    const NOT_ASKED_FOR: &str = "canary-other-file-9b3d.tar";
+    let log = Log::of_this_program();
+    let iso = Content::new(9410, 150 * KIB);
+    let notes = Content::new(9411, 100 * KIB);
+    let digest_not_asked_for = digest_in(Content::new(9412, KIB), Sha256).hex();
+    let (the_iso, the_notes) = (FileResource::new(iso), FileResource::new(notes));
+    // `notes.txt` is one file, and everything else the server has is the other.
+    let server = TestServer::start(move |request| {
+        if request.path().ends_with("/notes.txt") {
+            the_notes.respond(request)
+        } else {
+            the_iso.respond(request)
+        }
+    });
+    let hex = |content: Content| digest_in(content, Sha256).hex();
+    let listed =
+        |content: Content| Some((digest_in(content, Sha256).to_string(), DigestOrigin::ChecksumText));
+    // A list as `sha256sum` writes one, with a comment in front of it. One file stands in it
+    // behind a folder and with the mark of a file that was read as it is, one is a file nobody
+    // asks for here, and the last line states of `wrong.iso` the digest of another file.
+    let list = format!(
+        "# {COMMENT}\n{}  ubuntu.iso\n{} *./docs/notes.txt\n{digest_not_asked_for}  {NOT_ASKED_FOR}\n{}  release.iso\n{}  wrong.iso\n",
+        hex(iso),
+        hex(notes),
+        hex(iso),
+        hex(notes),
+    );
+    let lab = Lab::new();
+    let host = lab.start();
+
+    let said = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+
+        // One download: its line is the one that names the file as its address ends. What
+        // that line states is on record from the moment the download is, as the digest its
+        // file must have, with the word that it came from such a text.
+        let by_address = session
+            .add(
+                &lab,
+                &server.url("/pub/ubuntu.iso?mirror=3"),
+                json!({ "checksum_text": list }),
+            )
+            .await
+            .id;
+        assert_eq!(digests_in(&session.get(by_address).await).0, listed(iso));
+        let done = last_row(&session.until_state(by_address, DownloadState::Completed).await);
+        assert_eq!(done.integrity, IntegrityLevel::HashVerified);
+        assert_file_is(&lab.downloads().join("ubuntu.iso"), iso);
+        assert_eq!(
+            digests_in(&session.get(by_address).await),
+            (listed(iso), Some(digest_in(iso, Sha256).to_string()))
+        );
+
+        // Several downloads with one text: each finds its own line, and one that has none is
+        // refused by itself. What the refusal says repeats nothing of the text.
+        let batch: AddBatchResult = session
+            .ok(
+                method::DOWNLOADS_ADD_BATCH,
+                json!({
+                    "urls": [
+                        server.url("/pub/notes.txt"),
+                        server.url("/pub/unlisted.bin"),
+                        server.url("/pub/wrong.iso"),
+                    ],
+                    "options": lab.options(json!({ "checksum_text": list })),
+                }),
+            )
+            .await;
+        let [
+            BatchItem::Added {
+                download: in_the_list,
+            },
+            BatchItem::Refused { error },
+            BatchItem::Added { download: wrong },
+        ] = &batch.items[..]
+        else {
+            panic!("{:?}", batch.items);
+        };
+        assert_eq!(
+            *error,
+            ErrorBody::bad_request(
+                "options.checksum_text holds no line for this file: none names the file as its \
+                 address ends, or as the request names it"
+            )
+        );
+        let (in_the_list, wrong) = (in_the_list.id, wrong.id);
+        session
+            .until_each(&[
+                (in_the_list, DownloadState::Completed),
+                (wrong, DownloadState::NeedsAttention),
+            ])
+            .await;
+        let detail = session.get(in_the_list).await;
+        assert_eq!(detail.download.integrity, IntegrityLevel::HashVerified);
+        assert_eq!(digests_in(&detail).0, listed(notes));
+        assert_file_is(&lab.downloads().join("notes.txt"), notes);
+        // The file of `wrong.iso` has every byte and is not what its line states: the download
+        // waits, and says so. Nothing says that a server stated the digest.
+        let detail = session.get(wrong).await;
+        assert_eq!(
+            (detail.download.error, detail.download.attention),
+            (Some(ErrorCode::HashMismatch), Some(AttentionKind::DigestMismatch))
+        );
+        assert_eq!(
+            detail.error_detail,
+            Some(format!(
+                "the SHA-256 of the file is {}, not {}",
+                hex(iso),
+                hex(notes)
+            ))
+        );
+        assert_eq!(
+            digests_in(&detail),
+            (listed(notes), Some(digest_in(iso, Sha256).to_string()))
+        );
+        // Of the one that was refused nothing is on record, and its server was not asked for
+        // it.
+        assert_eq!(session.list().await.len(), 3);
+        assert!(requests_for(&server, "/pub/unlisted.bin").is_empty());
+
+        // An address that does not end with the name of the file: the line is found by the
+        // name the request gives the file.
+        let by_name = session
+            .add(
+                &lab,
+                &server.url("/get?id=7"),
+                json!({ "checksum_text": list, "file_name": "release.iso" }),
+            )
+            .await
+            .id;
+        let done = last_row(&session.until_state(by_name, DownloadState::Completed).await);
+        assert_eq!(
+            (done.integrity, done.file_name.as_deref()),
+            (IntegrityLevel::HashVerified, Some("release.iso"))
+        );
+        assert_eq!(digests_in(&session.get(by_name).await).0, listed(iso));
+
+        // A text that states one digest and no more is for the one file of its request,
+        // whatever name stands beside the digest. This one is an MD5.
+        let md5 = digest_in(iso, Md5);
+        let lone = format!("{}  as-its-publisher-names-it.bin\n", md5.hex());
+        let alone = session
+            .add(
+                &lab,
+                &server.url("/pub/lone.bin"),
+                json!({ "checksum_text": lone }),
+            )
+            .await
+            .id;
+        let done = last_row(&session.until_state(alone, DownloadState::Completed).await);
+        assert_eq!(done.integrity, IntegrityLevel::HashVerified);
+        assert_eq!(
+            digests_in(&session.get(alone).await),
+            (
+                Some((md5.to_string(), DigestOrigin::ChecksumText)),
+                Some(md5.to_string())
+            )
+        );
+        // For two files it is the line of neither.
+        let batch: AddBatchResult = session
+            .ok(
+                method::DOWNLOADS_ADD_BATCH,
+                json!({
+                    "urls": [server.url("/pub/one.bin"), server.url("/pub/two.bin")],
+                    "options": lab.options(json!({ "checksum_text": lone })),
+                }),
+            )
+            .await;
+        assert_eq!(outcomes(&batch), ["bad_request", "bad_request"]);
+
+        // A digest that stands by itself, written with its algorithm as the protocol writes
+        // one.
+        let sha512 = digest_in(iso, Sha512);
+        let nameless = session
+            .add(
+                &lab,
+                &server.url("/pub/bare.bin"),
+                json!({ "checksum_text": format!("{sha512}\n") }),
+            )
+            .await
+            .id;
+        let done = last_row(&session.until_state(nameless, DownloadState::Completed).await);
+        assert_eq!(done.integrity, IntegrityLevel::HashVerified);
+        assert_eq!(
+            digests_in(&session.get(nameless).await),
+            (
+                Some((sha512.to_string(), DigestOrigin::ChecksumText)),
+                Some(sha512.to_string())
+            )
+        );
+
+        // Two lines that state different digests of one file: which of them the file must
+        // have is not guessed.
+        let twice = format!("{}  twice.bin\n{}  twice.bin\n", hex(iso), hex(notes));
+        let error = session
+            .refused(
+                method::DOWNLOADS_ADD,
+                json!({
+                    "url": server.url("/pub/twice.bin"),
+                    "options": lab.options(json!({ "checksum_text": twice })),
+                }),
+            )
+            .await;
+        assert_eq!(
+            error,
+            ErrorBody::bad_request(
+                "options.checksum_text states two different SHA-256 digests for this file"
+            )
+        );
+
+        assert_eq!(session.list().await.len(), 6);
+        let completed: Vec<String> = lab
+            .files()
+            .into_iter()
+            .filter(|name| !name.ends_with(".dlmpart"))
+            .collect();
+        assert_eq!(
+            completed,
+            ["bare.bin", "lone.bin", "notes.txt", "release.iso", "ubuntu.iso"]
+        );
+        server.assert_downloads_only();
+        session.given()
+    });
+    host.shutdown();
+
+    // The text went nowhere. What it says beside the lines of the files that were downloaded
+    // is in no file of the application, in no line of the log, and in nothing the session was
+    // answered or told. What is searched is there to be searched: the digest that was found is
+    // on record, the log has lines, and the session was told things.
+    assert!(lab.anything_on_the_disk_holds(&hex(iso)));
+    assert!(log.length() > 0, "nothing was logged");
+    assert!(said.contains(&hex(iso)));
+    for word in [COMMENT, NOT_ASKED_FOR, digest_not_asked_for.as_str()] {
+        assert!(!lab.anything_on_the_disk_holds(word), "{word} is on the disk");
+        assert!(log.lines_with(word).is_empty(), "{word} is in the log");
+        assert!(!said.contains(word), "{word} was answered or told");
+    }
+}
+
+#[test]
+fn the_digest_of_a_completed_file_is_computed_on_request_and_of_no_other_file() {
+    let content = Content::new(9420, 150 * KIB);
+    let other = Content::new(9421, 150 * KIB);
+    let stated = digest_in(content, DigestAlgorithm::Md5);
+    let header = format!("md5={}", in_a_header(&stated));
+    let file = FileResource::new(content);
+    // Under `/stated/` the server states the MD5 of its file; elsewhere it states nothing.
+    let server = TestServer::start(move |request| {
+        let reply = file.respond(request);
+        if request.path().starts_with("/stated/") && matches!(reply.status, 200 | 206) {
+            reply.with_header("x-goog-hash", &header)
+        } else {
+            reply
+        }
+    });
+    let lab = Lab::new();
+    let host = lab.start();
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let compute = |id: u64| json!({ "id": id });
+        let plain = session.add(&lab, &server.url("/plain.bin"), json!({})).await.id;
+        let done = last_row(&session.until_state(plain, DownloadState::Completed).await);
+        assert_eq!(done.integrity, IntegrityLevel::SizeVerified);
+        let compared = session
+            .add(&lab, &server.url("/stated/compared.bin"), json!({}))
+            .await
+            .id;
+        let checked = last_row(&session.until_state(compared, DownloadState::Completed).await);
+        assert_eq!(checked.integrity, IntegrityLevel::HashVerified);
+        let not_begun = session
+            .add(&lab, &server.url("/later.bin"), json!({ "start_paused": true }))
+            .await
+            .id;
+        session.hear_for(Duration::from_millis(200)).await;
+        let asked_before = server.requests().len();
+        let path = lab.downloads().join("plain.bin");
+
+        // A file that was compared with nothing has no digest on record: it was not read a
+        // second time for one. Asked for, its SHA-256 is computed now, and is kept as what it
+        // is: a value that was computed, which verifies nothing. The file is what it was,
+        // checked by its size; and whoever follows the downloads is told that something of
+        // this one was written.
+        assert_eq!(digests_in(&session.get(plain).await), (None, None));
+        let computed: ComputedDigest = session.ok(method::DOWNLOADS_COMPUTE_DIGEST, compute(plain)).await;
+        assert_eq!(
+            computed,
+            ComputedDigest {
+                id: plain,
+                digest: digest_of(content)
+            }
+        );
+        let detail = session.get(plain).await;
+        assert_eq!(digests_in(&detail), (None, Some(digest_of(content))));
+        assert_eq!(detail.download, done);
+        assert_eq!(checks_in(&detail), [Some(IntegrityLevel::SizeVerified)]);
+        assert_eq!(
+            session.hear_for(Duration::from_millis(200)).await,
+            [Heard::Updated(done.clone())]
+        );
+
+        // A file that was compared with a digest: its SHA-256 is computed and answered all the
+        // same, and the record keeps the digest the file was compared with. Nothing is
+        // written, and nobody is told anything.
+        let computed: ComputedDigest = session
+            .ok(method::DOWNLOADS_COMPUTE_DIGEST, compute(compared))
+            .await;
+        assert_eq!(computed.digest, digest_of(content));
+        let detail = session.get(compared).await;
+        assert_eq!(
+            digests_in(&detail),
+            (
+                Some((stated.to_string(), DigestOrigin::Server)),
+                Some(stated.to_string())
+            )
+        );
+        assert_eq!(detail.download, checked);
+        assert_eq!(session.hear_for(Duration::from_millis(200)).await, []);
+
+        // Only of a file that a download has completed, and only of a download on record.
+        let error = session
+            .refused(method::DOWNLOADS_COMPUTE_DIGEST, compute(not_begun))
+            .await;
+        assert_eq!(
+            error,
+            ErrorBody::conflict(format!(
+                "download {not_begun} is `paused`: the digest of a file is computed when its \
+                 download has completed it"
+            ))
+        );
+        let error = session
+            .refused(method::DOWNLOADS_COMPUTE_DIGEST, compute(99))
+            .await;
+        assert_eq!(error, ErrorBody::not_found(99));
+
+        // The file was changed since, and has the length it had: it is read as it is now, and
+        // what is answered and kept is what it is now. Nothing says that it is the file the
+        // download left: the integrity on record is the one the download reached.
+        std::fs::write(&path, other.to_vec()).unwrap();
+        let computed: ComputedDigest = session.ok(method::DOWNLOADS_COMPUTE_DIGEST, compute(plain)).await;
+        assert_eq!(computed.digest, digest_of(other));
+        let detail = session.get(plain).await;
+        assert_eq!(digests_in(&detail), (None, Some(digest_of(other))));
+        assert_eq!(detail.download, done);
+
+        // Another file has the name by now, of another length: it is not the file the download
+        // left, and it is not read. The refusal says what is the matter and names no file and
+        // no folder; what was kept before stays.
+        std::fs::write(&path, b"this one is mine").unwrap();
+        let error = session
+            .refused(method::DOWNLOADS_COMPUTE_DIGEST, compute(plain))
+            .await;
+        assert_eq!(
+            error,
+            ErrorBody::conflict(format!(
+                "the digest of the file of download {plain} is not computed: the file under the \
+                 name has 16 bytes, not the {} of the file that was meant",
+                content.len()
+            ))
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), b"this one is mine");
+        assert_eq!(
+            digests_in(&session.get(plain).await),
+            (None, Some(digest_of(other)))
+        );
+
+        // A folder under the name is no file of a download.
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let error = session
+            .refused(method::DOWNLOADS_COMPUTE_DIGEST, compute(plain))
+            .await;
+        assert_eq!(
+            error,
+            ErrorBody::conflict(format!(
+                "the digest of the file of download {plain} is not computed: what is under the \
+                 name is not a file"
+            ))
+        );
+
+        // And the user has deleted the file: there is nothing to read.
+        std::fs::remove_dir(&path).unwrap();
+        let error = session
+            .refused(method::DOWNLOADS_COMPUTE_DIGEST, compute(plain))
+            .await;
+        assert_eq!(
+            error,
+            ErrorBody::conflict(format!(
+                "the digest of the file of download {plain} is not computed: nothing is under \
+                 the name any more"
+            ))
+        );
+
+        // No server was asked anything for any of it, and every download is where it was.
+        assert_eq!(server.requests().len(), asked_before);
+        let states = session.states().await;
+        assert_eq!(
+            (states[&plain], states[&compared], states[&not_begun]),
+            (
+                DownloadState::Completed,
+                DownloadState::Completed,
+                DownloadState::Paused
+            )
+        );
+    });
+    host.shutdown();
+}
+
+#[test]
+fn downloads_that_wait_because_their_way_could_not_be_gone_try_again_when_the_settings_name_another() {
+    let content = Content::new(9430, 150 * KIB);
+    let server = server(content);
+    let proxy = TestProxy::start(ProxyOptions::http());
+    let lab = Lab::new();
+    let waits = |id: u64, kind: AttentionKind| (i64::try_from(id).unwrap(), waiting_under(kind));
+
+    // Four downloads that are put on record and never begin.
+    let host = lab.start();
+    let ids = run(async {
+        let session = Session::connect(&host, &[]).await;
+        let mut ids = Vec::new();
+        for name in ["first.bin", "second.bin", "third.bin", "expired.bin"] {
+            let added = session
+                .add(
+                    &lab,
+                    &server.url(&format!("/{name}")),
+                    json!({ "start_paused": true }),
+                )
+                .await;
+            ids.push(added.id);
+        }
+        ids
+    });
+    host.shutdown();
+    let [first, second, third, expired] = ids[..] else {
+        panic!("four downloads");
+    };
+    // Two of them are left as a run leaves a download whose way to its source could not be
+    // gone: the setting of the system named a script that chooses the proxy, and this engine
+    // runs no such script (docs/roadmap.md, D42). No test can put that setting on a machine,
+    // so the records are written as that run writes them. A third waits for something that no
+    // setting answers.
+    between_runs(
+        &lab,
+        vec![
+            waits(first, AttentionKind::ProxySetting),
+            waits(second, AttentionKind::ProxySetting),
+            waits(expired, AttentionKind::UrlExpired),
+        ],
+    );
+
+    let host = lab.start();
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let states = session.states().await;
+        assert!(
+            [first, second, expired]
+                .iter()
+                .all(|id| states[id] == DownloadState::NeedsAttention),
+            "{states:?}"
+        );
+
+        // Settings that leave the way as it is answer nobody. This engine goes to its sources
+        // itself, and is told to; and a ceiling is no way.
+        let same = set(
+            &session,
+            json!({ "proxy": { "kind": "none" }, "max_active_downloads": 2 }),
+        )
+        .await;
+        assert_eq!(same.proxy, ProxyChoice::None);
+        assert_eq!(session.hear_for(Duration::from_millis(300)).await, []);
+        assert_eq!(server.connections(), 0);
+
+        // Another way: a proxy is named. It is the answer to both that waited for a way
+        // (docs/roadmap.md, D69): each tries again without another word, and goes that way.
+        let changed = set(
+            &session,
+            json!({ "proxy": { "kind": "named", "address": proxy.url() } }),
+        )
+        .await;
+        assert_eq!(
+            changed.proxy,
+            ProxyChoice::Named {
+                address: proxy.url(),
+                exceptions: String::new(),
+                credentials_stored: false,
+            }
+        );
+        let heard = session
+            .until_all(&[first, second], DownloadState::Completed)
+            .await;
+        for (id, name) in [(first, "first.bin"), (second, "second.bin")] {
+            assert_eq!(states_of(&heard, id)[0], DownloadState::Queued, "{name}");
+            assert_file_is(&lab.downloads().join(name), content);
+            // The history of each says what it waited for, and that it was told to try again.
+            assert_eq!(
+                answers_in(&session.get(id).await),
+                [(AttentionKind::ProxySetting, AnswerKind::TryAgain)],
+                "{name}"
+            );
+        }
+        // Every request reached the server through the proxy: one for one.
+        assert_eq!(proxy.reached(), [server.address()]);
+        assert_eq!(proxy.passages().len(), server.requests().len());
+        // The one that waits for a new address waits still: nobody answered it. The one that
+        // was paused is paused.
+        let states = session.states().await;
+        assert_eq!(
+            (states[&expired], states[&third]),
+            (DownloadState::NeedsAttention, DownloadState::Paused)
+        );
+        assert_eq!(answers_in(&session.get(expired).await), []);
+    });
+    host.shutdown();
+
+    // The next run goes through the proxy from its start. The download that was paused is left
+    // as one that waits for a way. Nothing is stored for the proxy in this run.
+    between_runs(&lab, vec![waits(third, AttentionKind::ProxySetting)]);
+    let host = lab.start_with(Arc::new(NoStore));
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let asked_of_the_proxy = proxy.passages().len();
+        assert_eq!(session.states().await[&third], DownloadState::NeedsAttention);
+
+        // The proxy that is the way already, named again, is the same way. So is that proxy
+        // with a sign-in: who signs in is no part of where the connections go.
+        set(
+            &session,
+            json!({ "proxy": { "kind": "named", "address": proxy.url() } }),
+        )
+        .await;
+        set(
+            &session,
+            json!({ "proxy": {
+                "kind": "named",
+                "address": proxy.url(),
+                "credentials": { "user": "carol", "password": "pa55word-7f3a" }
+            } }),
+        )
+        .await;
+        assert_eq!(session.hear_for(Duration::from_millis(300)).await, []);
+        assert_eq!(session.states().await[&third], DownloadState::NeedsAttention);
+
+        // With a host that is reached without it, it is another way: the download tries
+        // again, and reaches its server without the proxy.
+        set(
+            &session,
+            json!({ "proxy": { "kind": "named", "address": proxy.url(), "exceptions": "127.0.0.1" } }),
+        )
+        .await;
+        let heard = session.until_state(third, DownloadState::Completed).await;
+        assert_eq!(states_of(&heard, third)[0], DownloadState::Queued);
+        assert_file_is(&lab.downloads().join("third.bin"), content);
+        assert_eq!(proxy.passages().len(), asked_of_the_proxy);
+        assert_eq!(
+            answers_in(&session.get(third).await),
+            [(AttentionKind::ProxySetting, AnswerKind::TryAgain)]
+        );
+        assert_eq!(session.states().await[&expired], DownloadState::NeedsAttention);
+    });
+    host.shutdown();
+    proxy.assert_downloads_only();
+    server.assert_downloads_only();
 }

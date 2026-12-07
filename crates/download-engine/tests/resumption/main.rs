@@ -15,6 +15,7 @@
 
 mod answers;
 mod common;
+mod digests;
 mod keeper;
 mod pausing;
 mod privacy;

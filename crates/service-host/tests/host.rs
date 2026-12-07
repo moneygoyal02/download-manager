@@ -396,38 +396,33 @@ fn an_engine_that_runs_no_downloads_has_no_settings_of_one_and_takes_none() {
     reopened.shutdown();
 }
 
-/// With the download engine inside, one method of the downloads still waits for the step that
-/// brings it: the digest of a completed file on request (step 9 of Phase 5A). It is refused in
-/// the word for that, after its parameters and the role have been judged; every other method is
-/// served. Until step 6 the answers to a download that waits and a new address for one were
-/// refused beside it.
+/// With the download engine inside, every method of the protocol is served: none is refused
+/// in the word for a build that does not serve it. The last one that waited for the step that
+/// brought it was the digest of a completed file on request, until step 9 of Phase 5A; until
+/// step 6 the answers to a download that waits and a new address for one were refused beside
+/// it. Its parameters and the role are judged as those of every method are.
 #[cfg(feature = "engine")]
 #[test]
-fn the_methods_whose_steps_are_to_come_are_refused_as_unsupported() {
+fn with_the_engine_inside_every_method_of_the_protocol_is_served() {
     let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
     let browser = host.connect();
-    let to_come = [(method::DOWNLOADS_COMPUTE_DIGEST, json!({ "id": 1 }))];
+    let came_last = [(method::DOWNLOADS_COMPUTE_DIGEST, json!({ "id": 1 }))];
 
     run(async {
         let hello: HelloResult = result_of(hello_as(&client, "ui").await);
         assert_eq!(hello.capabilities, capabilities());
-        for (id, (method_name, params)) in (10_u64..).zip(&to_come) {
+        for (id, (method_name, params)) in (10_u64..).zip(&came_last) {
+            // Served: the answer is about the download that was named, of which there is none.
             let response = call(&client, id, method_name, params.clone()).await;
-            assert_eq!(error_code(&response), ErrorCode::Unsupported, "{method_name}");
+            assert_eq!(error_code(&response), ErrorCode::NotFound, "{method_name}");
             assert_eq!(response.id, id);
-            let error = response.error.unwrap();
-            assert!(!error.retryable, "{method_name}: asking again would not help");
-            assert_eq!(
-                error.message,
-                format!("this engine build does not serve {method_name}")
-            );
             let response = call(&client, id, method_name, json!({ "nonsense": true })).await;
             assert_eq!(error_code(&response), ErrorCode::BadRequest, "{method_name}");
         }
         assert!(hello_as(&browser, "browser").await.ok);
-        for (method_name, params) in &to_come {
+        for (method_name, params) in &came_last {
             let response = call(&browser, 2, method_name, params.clone()).await;
             assert_eq!(
                 error_code(&response),
@@ -436,10 +431,10 @@ fn the_methods_whose_steps_are_to_come_are_refused_as_unsupported() {
             );
         }
 
-        // Every other method of the protocol is answered by this build: none of them says
-        // that it is not served.
+        // Every method of the protocol is answered by this build: none of them says that it is
+        // not served.
         for spec in METHODS {
-            if to_come.iter().any(|(name, _)| *name == spec.name) || spec.name == method::ENGINE_HELLO {
+            if spec.name == method::ENGINE_HELLO {
                 continue;
             }
             // Parameters no method takes: the answer is about them, and not about the build.

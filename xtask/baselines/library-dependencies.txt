@@ -90,15 +90,22 @@ ts-rs-macros  # derive macro for ts-rs; runs at build time
 termcolor     # coloured warnings from ts-rs-macros
 winapi-util   # console support for termcolor on Windows
 
-# SHA-256 of a finished file (segment-manager)
-sha2           # SHA-256
-digest         # part of sha2: the trait of a hash function
+# The digest of a finished file (segment-manager). SHA-256 and SHA-512 are what a user or a list of
+# checksums gives; MD5, SHA-1 and the two CRC-32 are there because servers state them of their files
+# (docs/roadmap.md, D53). Arithmetic on bytes that are handed to them: none of these crates can open
+# a connection, read a file or start a program
+sha2           # SHA-256 and SHA-512
+md-5           # MD5, which `Content-MD5`, `x-goog-hash` and Azure's blob header state. It shows that a file arrived as it was sent, and nothing against somebody who means to deceive
+sha1           # SHA-1, which `Digest` and `x-amz-checksum-sha1` state. The same holds of it
+crc            # CRC-32 and CRC-32C, which `x-goog-hash` and `x-amz-checksum-crc32`/`-crc32c` state
+crc-catalog    # part of crc: the parameters of the checksums, as constants
+digest         # part of sha2, md-5 and sha1: the trait of a hash function
 block-buffer   # part of digest
 crypto-common  # part of digest
 hybrid-array   # part of digest: arrays of a fixed length
 typenum        # part of hybrid-array: numbers as types
 const-oid      # part of digest: the registered identifier of the algorithm
-cpufeatures    # asks the processor whether it has instructions for SHA-256
+cpufeatures    # asks the processor whether it has instructions for SHA-256 and SHA-1
 
 # File names (download-engine)
 unicode-normalization  # one way of writing each accented letter in a file name (docs/security.md, section 5, step 3). Tables and arithmetic only

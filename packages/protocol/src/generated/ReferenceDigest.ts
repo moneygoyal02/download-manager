@@ -6,6 +6,7 @@ import type { DigestOrigin } from "./DigestOrigin";
  */
 export type ReferenceDigest = {
 /**
- * The algorithm and the digest, as `sha-256:` and the digest in hexadecimal.
+ * The name of the algorithm, a colon and the digest in hexadecimal, as `sha-256:` and 64
+ * digits are. The algorithms are those of `DigestAlgorithm`.
  */
 digest: string, origin: DigestOrigin, };

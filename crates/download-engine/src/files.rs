@@ -7,11 +7,11 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use ipc_protocol::{AttentionKind, ConflictPolicy, ErrorCode};
-use platform_services::files::remove_plain_file;
-pub use platform_services::files::{Removal, RemoveError as NotRemoved};
+use ipc_protocol::{AttentionKind, ConflictPolicy, Digest, DigestAlgorithm, ErrorCode};
+pub use platform_services::files::{NotTheFile as NotRead, Removal, RemoveError as NotRemoved};
+use platform_services::files::{is_the_plain_file, remove_plain_file};
 use platform_services::{MoveError, Moved, move_replacing, move_without_replacing};
-use segment_manager::PartialFile;
+use segment_manager::{PartialFile, digest_of_file};
 
 use crate::clock::random_tag;
 use crate::coordinator::Halt;
@@ -303,6 +303,31 @@ pub fn remove_partial_file(path: &Path) -> Result<Removal, NotRemoved> {
 /// refuses. Nothing was removed then.
 pub fn remove_completed_file(path: &Path, bytes: u64) -> Result<Removal, NotRemoved> {
     remove_plain_file(path, Some(bytes))
+}
+
+/// The digest of the file a download completed, read from the disk by the path its record
+/// names, if what is under that name is still the file the download left: a file of its own,
+/// and of the `bytes` the download completed with. Blocks while it reads the file: call it
+/// from a blocking thread.
+///
+/// The size is all that is compared, as when such a file is removed. A file that was changed
+/// since and kept its length is read like the one the download left, and the digest says what
+/// the file is now: a computed value, which verifies nothing.
+///
+/// # Errors
+///
+/// If nothing, a folder, a link or a file of another length is under the name, or if the
+/// system refuses. Nothing is read through a link.
+pub fn digest_of_completed_file(
+    path: &Path,
+    bytes: u64,
+    algorithm: DigestAlgorithm,
+) -> Result<Digest, NotRead> {
+    is_the_plain_file(path, bytes)?;
+    digest_of_file(path, algorithm).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => NotRead::NotThere,
+        _ => NotRead::Refused(error),
+    })
 }
 
 /// Removes a partial file that holds nothing worth keeping. Returns whether it is gone.
@@ -687,6 +712,44 @@ mod tests {
             (ErrorCode::FsPermission, None)
         );
         assert_eq!(code_of(ErrorKind::Other), (ErrorCode::FsPermission, None));
+    }
+
+    #[test]
+    fn the_digest_of_a_completed_file_is_read_from_the_file_the_download_left_and_no_other() {
+        let scratch = scratch_dir();
+        let path = scratch.path().join("report.pdf");
+        assert!(matches!(
+            digest_of_completed_file(&path, 3, DigestAlgorithm::Sha256),
+            Err(NotRead::NotThere)
+        ));
+
+        std::fs::write(&path, b"abc").unwrap();
+        assert_eq!(
+            digest_of_completed_file(&path, 3, DigestAlgorithm::Sha256)
+                .unwrap()
+                .to_string(),
+            "sha-256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        assert_eq!(
+            digest_of_completed_file(&path, 3, DigestAlgorithm::Md5)
+                .unwrap()
+                .to_string(),
+            "md5:900150983cd24fb0d6963f7d28e17f72"
+        );
+        // A file of another length under the name is not the one the download left.
+        for bytes in [0, 2, 4] {
+            assert!(matches!(
+                digest_of_completed_file(&path, bytes, DigestAlgorithm::Sha256),
+                Err(NotRead::AnotherLength { expected, found: 3 }) if expected == bytes
+            ));
+        }
+        // Nor is a folder.
+        assert!(matches!(
+            digest_of_completed_file(scratch.path(), 3, DigestAlgorithm::Sha256),
+            Err(NotRead::NotAFile)
+        ));
+        // Nothing was changed by asking.
+        assert_eq!(std::fs::read(&path).unwrap(), b"abc");
     }
 
     #[test]

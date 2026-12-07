@@ -7,10 +7,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use download_engine::testing::MemoryRecords;
-use download_engine::{AttentionKind, DownloadState, ErrorCode, Event, Records, Resume};
+use download_engine::{
+    AttentionKind, DigestAlgorithm, DownloadState, ErrorCode, Event, IntegrityLevel, Records, Reference,
+    Resume,
+};
 use test_support::{Content, FileResource, Reply, TestServer};
 
-use crate::common::{KIB, Lab, assert_file_is, assert_private, resumed};
+use crate::common::{KIB, Lab, assert_file_is, assert_private, digest_of, file_server, resumed};
 
 fn lab() -> (Lab, Arc<MemoryRecords>) {
     let mut lab = Lab::recording();
@@ -136,4 +139,59 @@ async fn a_download_whose_credentials_the_engine_does_not_have_waits_for_them() 
         );
         assert!(lab.files().is_empty(), "{:?}", lab.files());
     }
+}
+
+#[tokio::test]
+async fn a_keeper_is_told_the_name_an_address_ends_with_and_gives_the_download_its_digest() {
+    let content = Content::new(1103, 256 * KIB);
+    let server = file_server(content);
+    let (lab, records) = lab();
+    let engine = lab.engine();
+
+    // What an address ends with, with its percent-encoding undone and before anything is made
+    // of it that a file can be called: the name by which a list of checksums knows the file.
+    for (path, name) in [
+        ("/pool/main/tool_1.0.deb", Some("tool_1.0.deb")),
+        (
+            "/files/My%20File%20(final).iso?token=1",
+            Some("My File (final).iso"),
+        ),
+        ("/a%3Ab.iso#part", Some("a:b.iso")),
+        ("/dir/", None),
+        ("", None),
+    ] {
+        let request = lab.request(&format!("http://files.test:{}{path}", server.port()));
+        let checked = engine.check(vec![request]).await.remove(0).unwrap();
+        assert_eq!(checked.name_in_address(), name, "{path}");
+        // Nothing of it is shown when the value is printed.
+        if let Some(name) = name {
+            assert!(!format!("{checked:?}").contains(name), "{checked:?}");
+        }
+    }
+    assert!(server.requests().is_empty());
+
+    // The keeper found the digest of the file in such a list, after the request was read: the
+    // record it writes says so, and the file is compared with that digest.
+    let request = lab.request(&server.url("/listed.bin"));
+    let listed = Reference::of_a_checksum_text(digest_of(content, DigestAlgorithm::Sha1));
+    let checked = engine
+        .check(vec![request])
+        .await
+        .remove(0)
+        .unwrap()
+        .compared_with(listed);
+    assert_eq!(checked.record().reference, Some(listed));
+    let (new, _) = checked.into_parts();
+    let id = records.add(&new).unwrap();
+
+    let run = resumed(&lab, &engine, id, BY_ITSELF).await;
+
+    let completed = run.completed();
+    assert_file_is(&completed.path, content);
+    assert_eq!(
+        (completed.integrity, completed.digest),
+        (IntegrityLevel::HashVerified, Some(listed.digest))
+    );
+    assert_eq!(records.get(id).reference, Some(listed));
+    assert_private(&run.report, &[&server]);
 }

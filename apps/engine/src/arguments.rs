@@ -38,7 +38,9 @@ Usage:
 Options of `download`:
   --dir <folder>           Where the file goes. The folder must exist.
   --name <file name>       The name of the file. Without it the server or the address decides.
-  --sha256 <hex>           The SHA-256 the finished file must have.
+  --sha256 <hex>           The SHA-256 the finished file must have. Without it the file is
+                           compared with the strongest digest its server states with it, if
+                           the server states one.
   --on-conflict <policy>   ask (the default), rename, overwrite or skip, when the name is taken.
   --referrer <url>         The page the address was found on. Sent only if the server refuses
                            the first request without it, and from then on with every

@@ -46,10 +46,13 @@ pub use clock::{Clock, Sleeping, SystemClock};
 #[cfg(feature = "testing")]
 pub use config::testing;
 pub use config::{EngineConfig, Environment, SystemProxyReader};
-pub use files::{NotRemoved, Removal, remove_completed_file, remove_partial_file};
+pub use files::{
+    NotRead, NotRemoved, Removal, digest_of_completed_file, remove_completed_file, remove_partial_file,
+};
 pub use inspect::Inspection;
 pub use ipc_protocol::{
-    AttentionKind, ConflictPolicy, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, RangeSupport,
+    AttentionKind, ConflictPolicy, Digest, DigestAlgorithm, DigestOrigin, DownloadState, ErrorCode,
+    IdentityStrength, IntegrityLevel, RangeSupport,
 };
 use network_manager::LimitHandle;
 pub use network_manager::{
@@ -63,10 +66,12 @@ pub use records::{DownloadId, Records, Recovered};
 pub use resource_manager::{Mode, ModeSettings, Tuning, UnknownMode};
 pub use retry::Backoff;
 use segment_manager::BufferPool;
-pub use segment_manager::{PoolBytes, PoolStatistics, Sha256Digest, SpanLimits, StoredPart};
+pub use segment_manager::{
+    Hasher, PoolBytes, PoolStatistics, Sha256Digest, SpanLimits, StoredPart, digest_of_file, digests_of_file,
+};
 pub use types::{
     Activity, Completed, DownloadRequest, Event, Failure, Finished, LARGEST_FILE, OneConnection, Outcome,
-    Progress, RecoverError, Report, Resume, ResumeError, TransferMode,
+    Progress, RecoverError, Reference, Report, Resume, ResumeError, TransferMode,
 };
 
 use checkpoints::Checkpoints;
@@ -378,7 +383,7 @@ impl Engine {
                 .base_name
                 .clone()
                 .or_else(|| Some(record.file_name.clone()).filter(|name| !name.is_empty())),
-            expected_sha256: record.expected_sha256,
+            reference: record.reference,
             conflict: how.conflict.unwrap_or(record.conflict),
             origin: record.origin,
             referrer: record.referrer.clone(),

@@ -16,6 +16,7 @@ export type { ComputeDigestParams } from "./generated/ComputeDigestParams";
 export type { ComputedDigest } from "./generated/ComputedDigest";
 export type { ConflictPolicy } from "./generated/ConflictPolicy";
 export type { Credentials } from "./generated/Credentials";
+export type { DigestAlgorithm } from "./generated/DigestAlgorithm";
 export type { DigestOrigin } from "./generated/DigestOrigin";
 export type { DownloadDetail } from "./generated/DownloadDetail";
 export type { DownloadState } from "./generated/DownloadState";

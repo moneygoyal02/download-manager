@@ -6,6 +6,7 @@
  */
 export type ComputedDigest = { id: number,
 /**
- * The algorithm and the digest, as `sha-256:` and the digest in hexadecimal.
+ * The SHA-256 of the file as it is on the disk, written as every digest is: `sha-256:`
+ * and 64 hexadecimal digits.
  */
 digest: string, };

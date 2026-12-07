@@ -198,7 +198,10 @@ pub struct UpdateParams {
     pub max_connections: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conflict_policy: Option<ConflictPolicy>,
-    /// The digest the finished file must have, as `sha-256:` and the digest in hexadecimal.
+    /// The digest the finished file must have: the name of its algorithm, a colon and the
+    /// digest in hexadecimal, as `sha-256:` and 64 digits are. It is the user's from here on,
+    /// whatever the download was to be compared with before. A download that waits because its
+    /// file did not have the digest it should have is checked again, against this one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
     /// The name the file is to have, while nothing of the file is on the disk.
@@ -453,7 +456,8 @@ impl ComputeDigestParams {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ComputedDigest {
     pub id: u64,
-    /// The algorithm and the digest, as `sha-256:` and the digest in hexadecimal.
+    /// The SHA-256 of the file as it is on the disk, written as every digest is: `sha-256:`
+    /// and 64 hexadecimal digits.
     pub digest: String,
 }
 

@@ -456,7 +456,7 @@ mod tests {
             origin: RequestOrigin::Typed,
             referrer: None,
             conflict: ConflictPolicy::Ask,
-            expected_sha256: None,
+            reference: None,
             size_cap: None,
             max_connections: None,
         }

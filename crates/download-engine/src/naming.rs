@@ -49,7 +49,7 @@ pub fn choose_file_name(sources: &NameSources<'_>) -> String {
 }
 
 /// Bytes as text: UTF-8 when they are valid UTF-8, otherwise one character per byte.
-fn text_of(bytes: &[u8]) -> String {
+pub(crate) fn text_of(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_owned(),
         Err(_) => bytes.iter().map(|byte| char::from(*byte)).collect(),

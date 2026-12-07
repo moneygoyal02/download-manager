@@ -448,6 +448,21 @@ As built in step 8 of Phase 5A, for the settings of the engine (`api.md` §1.9; 
 - **Who waits for one answer.** `Database::downloads_waiting_for` gives the downloads that wait for the user under one kind because of one error, in the order of their numbers. The service asks it for those that wait for the sign-in of a proxy, when the settings give one. It is asked seldom and reads no index of its own.
 - **Shown by test** (`crates/storage/src/settings_tests.rs`): each row as it is written, to the character; what holds by two different sets of defaults; rows that cannot be read and values at the ends of their ranges; that a request is written whole or not at all; and, with the cipher, each of the rules for the sign-in of the proxy, and that no file of the database's folder holds the user, the password or the key while the database is open and after it was closed.
 
+As built in step 9 of Phase 5A, for the digests (`api.md` §1.9; `download-engine.md` §11). No table and no column was added, and there is no migration: the three columns exist since the second and the fourth.
+
+| Column | Holds | Written by |
+|---|---|---|
+| `expected_digest` | The digest the file must have, as every digest is written: the name of its algorithm, a colon and its bytes in hexadecimal. `sha-512:` and 128 digits is the longest, 136 bytes of the 1 KiB the column takes | The write that puts the download on record, for a digest the user gave or one that was found in the text of a checksum file; the engine, with the first answer of the file, for one the server states; `downloads.update` |
+| `digest_origin` | `user`, `checksum_text` or `server`: all three are written from this step on | With `expected_digest`, always: the table holds the two to being there together |
+| `actual_digest` | The digest that was computed of the file, in the same form | The engine, when it has read the whole file, in the algorithm of `expected_digest`; `downloads.compute_digest`, as a SHA-256, for a download that has no `expected_digest` |
+
+- **Six algorithms, one form.** Until this step both columns held a SHA-256 and nothing else. A row holds what the engine reads: a text that is no digest of the six algorithms, or an origin without a digest, makes the record unreadable to the engine, which says which column it was, and the download is not taken up with it. `storage` holds the two columns to their length and to going together, and does not look into the text.
+- **A digest of the server's is of one file.** It is written with the first answer, and removed by the write that gives the file up (`events`: `started_over`), so that a record never names a digest of a file the download no longer holds. The next first answer writes what the new file is compared with.
+- **A digest that is given later is the user's.** `downloads.update` writes it with the origin `user` whatever the row held, and removes both columns where the digest is taken away. For a download that waits under `digest_mismatch` the same transaction writes the state `queued`, with its event, and clears the error and the question (`roadmap.md`, D63).
+- **The text of a checksum file is in no table.** It is read when the download is added, and what is written is the one digest that was found, with its origin.
+- **What a digest on request writes.** `actual_digest`, and only for a download that was compared with nothing: the row of one that was compared keeps the digest it was compared with. `integrity` is not touched. The write is told like every other, so a `download.updated` with an unchanged row follows it.
+- **Who waits for a way.** `Database::downloads_waiting_for`, which step 8 built for the downloads that wait for the sign-in of a proxy, is asked for those that wait under `proxy_setting` too, when the settings name another way (`roadmap.md`, D69).
+
 ## 4. Why the additions exist
 
 | Addition | Reason |

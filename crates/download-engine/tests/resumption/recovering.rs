@@ -22,8 +22,8 @@ use download_engine::records::Record;
 use download_engine::testing::{MemoryRecords, Step};
 use download_engine::{
     AttentionKind, ConflictPolicy, Download, DownloadId, DownloadRequest, DownloadState, Engine, Environment,
-    ErrorCode, Event, IntegrityLevel, OriginMark, Outcome, RecoverError, Recovered, Resume, ResumeError,
-    Sha256Digest, SystemClock,
+    ErrorCode, Event, IntegrityLevel, OriginMark, Outcome, RecoverError, Recovered, Reference, Resume,
+    ResumeError, Sha256Digest, SystemClock,
 };
 use segment_manager::held_ranges;
 use segment_manager::testing::{Loss, Power};
@@ -193,7 +193,7 @@ async fn a_run_that_ends_after_any_step_of_finishing_leaves_a_file_the_next_star
             let reached = stay_after(&mut lab, step);
             let mut request = lab.request(&server.url("/finished.bin"));
             if with_digest {
-                request.expected_sha256 = Sha256Digest::from_hex(&content.sha256_hex());
+                request.reference = Sha256Digest::from_hex(&content.sha256_hex()).map(Reference::from);
             }
             let final_path = lab.path().join("finished.bin");
 
@@ -254,13 +254,13 @@ async fn a_run_that_ends_after_any_step_of_finishing_leaves_a_file_the_next_star
             if with_digest {
                 assert_eq!(completed.integrity, IntegrityLevel::HashVerified, "{case}");
                 assert_eq!(
-                    completed.sha256.map(|digest| digest.to_string()),
-                    Some(content.sha256_hex()),
+                    completed.digest.map(|digest| digest.to_string()),
+                    Some(format!("sha-256:{}", content.sha256_hex())),
                     "{case}"
                 );
             } else {
                 assert_eq!(
-                    (completed.integrity, completed.sha256),
+                    (completed.integrity, completed.digest),
                     (IntegrityLevel::SizeVerified, None),
                     "{case}"
                 );
@@ -434,7 +434,7 @@ async fn a_file_that_had_both_names_when_the_run_ended_loses_its_partial_name() 
         let reached = stay_after(&mut lab, Step::Checked);
         let mut request = lab.request(&server.url("/both.bin"));
         if with_digest {
-            request.expected_sha256 = Sha256Digest::from_hex(&content.sha256_hex());
+            request.reference = Sha256Digest::from_hex(&content.sha256_hex()).map(Reference::from);
         }
         let id = ended_after_its_step(&mut lab, &reached, request).await;
 
@@ -623,7 +623,7 @@ async fn a_stream_that_was_whole_when_it_was_paused_is_finished_without_a_reques
     lab.environment.hooks.hashing_takes = Some(Duration::from_millis(600));
     let engine = lab.engine();
     let mut request = lab.request(&server.url("/stream.bin"));
-    request.expected_sha256 = Sha256Digest::from_hex(&content.sha256_hex());
+    request.reference = Sha256Digest::from_hex(&content.sha256_hex()).map(Reference::from);
 
     // Paused while the file is hashed: every byte of it has arrived.
     let mut download = engine.start(request);
@@ -673,7 +673,10 @@ async fn a_stream_that_was_whole_when_it_was_paused_is_finished_without_a_reques
     let completed = run.completed();
     assert_file_is(&completed.path, content);
     assert_eq!(completed.integrity, IntegrityLevel::HashVerified);
-    assert_eq!(completed.sha256.unwrap().to_string(), content.sha256_hex());
+    assert_eq!(
+        completed.digest.unwrap().to_string(),
+        format!("sha-256:{}", content.sha256_hex())
+    );
     assert!(run.fresh_starts().is_empty());
     assert_eq!(server.requests().len(), 1);
     assert_eq!(lab.files(), ["stream.bin"]);

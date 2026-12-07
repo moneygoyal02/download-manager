@@ -13,7 +13,10 @@ export type UpdateParams = { id: number, priority?: Priority,
  */
 max_connections?: number, conflict_policy?: ConflictPolicy,
 /**
- * The digest the finished file must have, as `sha-256:` and the digest in hexadecimal.
+ * The digest the finished file must have: the name of its algorithm, a colon and the
+ * digest in hexadecimal, as `sha-256:` and 64 digits are. It is the user's from here on,
+ * whatever the download was to be compared with before. A download that waits because its
+ * file did not have the digest it should have is checked again, against this one.
  */
 digest?: string,
 /**

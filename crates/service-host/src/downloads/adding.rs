@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use download_engine::naming::sanitise;
 use download_engine::{
-    Checked, Credentials, DownloadId, DownloadRequest, Failure, RequestOrigin, Sha256Digest,
+    Checked, Credentials, Digest, DownloadId, DownloadRequest, Failure, Reference, RequestOrigin,
 };
 use ipc_protocol::{
     AddBatchParams, AddBatchResult, AddOptions, AddParams, BatchItem, ConflictPolicy, ErrorBody, ErrorCode,
@@ -21,14 +21,15 @@ use ipc_protocol::{
 };
 use serde_json::Value;
 
+use super::checksums::Listed;
 use super::secrets::to_be_stored;
 use super::waiting::Rank;
 use super::{Service, encode, rows, unsigned};
 use crate::records::new_download;
 use crate::router::Responder;
 
-/// How a digest of SHA-256 begins in a request, and in a record.
-const SHA_256: &str = "sha-256:";
+/// The field in which a request brings the text of a checksum file.
+const CHECKSUM_TEXT: &str = "options.checksum_text";
 
 /// Who asked decides which addresses a download may reach (docs/security.md, section 3): what
 /// the user gave to the program, in its window or on its command line, is an address the user
@@ -70,14 +71,10 @@ pub(super) fn file_name_of(field: &str, name: &str) -> Result<String, ErrorBody>
     })
 }
 
-/// A digest as a request writes it: `sha-256:` and 64 hexadecimal digits.
-pub(super) fn digest_of(field: &str, text: &str) -> Result<Sha256Digest, ErrorBody> {
-    text.strip_prefix(SHA_256)
-        .filter(|digits| digits.len() == 64)
-        .and_then(Sha256Digest::from_hex)
-        .ok_or_else(|| {
-            ErrorBody::bad_request(format!("{field} must be `sha-256:` and 64 hexadecimal digits"))
-        })
+/// A digest as a request writes it: the name of an algorithm the engine computes, a colon,
+/// and as many hexadecimal digits as a digest of it has (docs/roadmap.md, D53).
+pub(super) fn digest_of(field: &str, text: &str) -> Result<Digest, ErrorBody> {
+    Digest::read(field, text)
 }
 
 /// What every download of one request is given: its options as the engine and the record take
@@ -85,7 +82,14 @@ pub(super) fn digest_of(field: &str, text: &str) -> Result<Sha256Digest, ErrorBo
 struct Given {
     folder: PathBuf,
     file_name: Option<String>,
-    digest: Option<Sha256Digest>,
+    /// The name as the request wrote it, before it was made a name a file can have: one of
+    /// the names a line of a checksum file may know the file by.
+    name_as_written: Option<String>,
+    /// The digest the user gave.
+    digest: Option<Digest>,
+    /// The text of a checksum file the request brought, read. Each download of the request
+    /// finds its own line in it (`checksums.rs`).
+    listed: Option<Listed>,
     conflict: ConflictPolicy,
     referrer: Option<String>,
     size_cap: Option<u64>,
@@ -105,8 +109,8 @@ impl Given {
     ///
     /// `path_invalid` for a download that has no folder to go into, because neither the
     /// request nor the settings name one, for a folder that is not absolute, and for a name
-    /// that names no file. `unsupported` for what this build does not do yet: the text of a
-    /// checksum file (step 9 of Phase 5A). `bad_request` for a digest that is none.
+    /// that names no file. `bad_request` for a digest that is none, and for the text of a
+    /// checksum file in which no digest can be read.
     fn read(
         role: Role,
         options: Option<AddOptions>,
@@ -126,12 +130,6 @@ impl Given {
                 ));
             }
         };
-        if options.checksum_text.is_some() {
-            return Err(ErrorBody::new(
-                ErrorCode::Unsupported,
-                "this engine build does not read the text of a checksum file: options.checksum_text is not taken",
-            ));
-        }
         Ok(Self {
             folder,
             file_name: options
@@ -144,6 +142,12 @@ impl Given {
                 .as_deref()
                 .map(|digest| digest_of("options.digest", digest))
                 .transpose()?,
+            listed: options
+                .checksum_text
+                .as_deref()
+                .map(|text| Listed::read(CHECKSUM_TEXT, text))
+                .transpose()?,
+            name_as_written: options.file_name.clone(),
             conflict: options.conflict_policy.unwrap_or(ConflictPolicy::Ask),
             paused: options.starts_paused(),
             again: options.adds_again(),
@@ -160,13 +164,42 @@ impl Given {
         })
     }
 
+    /// Finds the line for one download in the text of a checksum file, if the request
+    /// brought one, and gives the download the digest that line states: it goes on record as
+    /// the digest the file must have, with the word that it came from such a text.
+    ///
+    /// The file is looked for by the name its address ends with, and then by the name the
+    /// request gives it; each as it was written and as the name a file can have.
+    ///
+    /// # Errors
+    ///
+    /// `bad_request` if the text holds no line for the file, or two that differ. The download
+    /// is not taken without the digest it was to be compared with.
+    fn with_its_line(&self, checked: Checked, only_file: bool) -> Result<Checked, ErrorBody> {
+        let Some(listed) = &self.listed else {
+            return Ok(checked);
+        };
+        let in_address = checked.name_in_address().map(str::to_owned);
+        let as_a_file = in_address.as_deref().and_then(sanitise);
+        let by_address: Vec<&str> = [in_address.as_deref(), as_a_file.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let by_request: Vec<&str> = [self.name_as_written.as_deref(), self.file_name.as_deref()]
+            .into_iter()
+            .flatten()
+            .collect();
+        let digest = listed.digest_for(CHECKSUM_TEXT, &by_address, &by_request, only_file)?;
+        Ok(checked.compared_with(Reference::of_a_checksum_text(digest)))
+    }
+
     /// What the engine is asked for one address.
     fn request(&self, url: String) -> DownloadRequest {
         DownloadRequest {
             url,
             destination: self.folder.clone(),
             file_name: self.file_name.clone(),
-            expected_sha256: self.digest,
+            reference: self.digest.map(Reference::of_the_user),
             conflict: self.conflict,
             origin: self.origin,
             referrer: self.referrer.clone(),
@@ -245,12 +278,16 @@ impl Service {
         check_only: bool,
     ) -> Result<Vec<BatchItem>, ErrorBody> {
         let requests = urls.into_iter().map(|url| given.request(url)).collect();
-        let mut taken: Vec<Result<Checked, ErrorBody>> = self
-            .engine
-            .check(requests)
-            .await
+        let checked = self.engine.check(requests).await;
+        // A text that holds one digest, or digests without names, is for the file of a
+        // request that asks for one file. In a request for several, each finds its line.
+        let only_file = checked.len() == 1;
+        let mut taken: Vec<Result<Checked, ErrorBody>> = checked
             .into_iter()
-            .map(|checked| checked.map_err(|failure| refusal(&failure)))
+            .map(|checked| {
+                let checked = checked.map_err(|failure| refusal(&failure))?;
+                given.with_its_line(checked, only_file)
+            })
             .collect();
 
         // An address is looked for as a record holds it: as the engine read it, without the
@@ -399,7 +436,7 @@ mod tests {
         let given = Given::read(Role::Cli, Some(options()), None).unwrap();
         assert_eq!(given.folder, PathBuf::from(a_folder()));
         assert_eq!(given.file_name, None);
-        assert_eq!(given.digest, None);
+        assert_eq!((given.digest, &given.listed), (None, &None));
         assert_eq!(given.conflict, ConflictPolicy::Ask);
         assert_eq!(given.priority, Priority::Normal);
         assert_eq!((given.paused, given.again), (false, false));
@@ -438,7 +475,19 @@ mod tests {
         assert_eq!(request.destination, PathBuf::from(a_folder()));
         // The name is one a file can have, in the folder and nowhere else.
         assert_eq!(request.file_name.as_deref(), Some("Quarterly_ report_.pdf"));
-        assert_eq!(request.expected_sha256.unwrap().to_string(), digest);
+        // The digest is the user's, read in whichever case its digits were written.
+        assert_eq!(
+            request.reference,
+            Some(Reference::of_the_user(
+                Digest::parse(&format!("sha-256:{digest}")).unwrap()
+            ))
+        );
+        // The name as it was written is kept beside the name the file gets: a list of
+        // checksums may know the file by either.
+        assert_eq!(
+            given.name_as_written.as_deref(),
+            Some("..\\reports/Quarterly: report?.pdf")
+        );
         assert_eq!(request.conflict, ConflictPolicy::Rename);
         assert_eq!(request.referrer.as_deref(), Some("https://files.example/page"));
         assert_eq!(
@@ -509,17 +558,35 @@ mod tests {
     }
 
     #[test]
-    fn what_this_build_does_not_do_yet_is_refused_in_that_word() {
+    fn the_text_of_a_checksum_file_is_read_with_the_request_and_is_no_digest_of_the_users() {
+        // Until step 9 of Phase 5A such a text was refused as `unsupported`. It is read now,
+        // and one in which no digest can be read is refused as a request that is wrong.
         let error = refused(AddOptions {
             checksum_text: Some("0123  file.bin\n".to_owned()),
             ..options()
         });
-        assert_eq!(error.code, ErrorCode::Unsupported);
+        assert_eq!(error.code, ErrorCode::BadRequest);
         assert!(
-            error.message.contains("options.checksum_text"),
+            error.message.starts_with("options.checksum_text holds no digest"),
             "{}",
             error.message
         );
+
+        let digits = "0123456789abcdef".repeat(4);
+        let given = Given::read(
+            Role::Ui,
+            Some(AddOptions {
+                checksum_text: Some(format!("{digits}  file.bin\n")),
+                ..options()
+            }),
+            None,
+        )
+        .unwrap();
+        assert!(given.listed.is_some());
+        // What the engine is asked says nothing of a digest yet: the line for each download
+        // is found when its address has been read.
+        let request = given.request("https://files.example/file.bin".to_owned());
+        assert_eq!((given.digest, request.reference), (None, None));
     }
 
     #[test]
@@ -558,14 +625,30 @@ mod tests {
     }
 
     #[test]
-    fn a_digest_is_sha_256_written_out_or_it_is_refused() {
+    fn a_digest_is_an_algorithm_and_its_digits_written_out_or_it_is_refused() {
         let digits = "0123456789abcdef".repeat(4);
         assert_eq!(
             digest_of("digest", &format!("sha-256:{digits}"))
                 .unwrap()
                 .to_string(),
-            digits
+            format!("sha-256:{digits}")
         );
+        // Since step 9 of Phase 5A: every algorithm the engine computes, each with as many
+        // digits as its digest has.
+        for (name, length) in [
+            ("sha-512", 128),
+            ("sha-256", 64),
+            ("sha-1", 40),
+            ("md5", 32),
+            ("crc32c", 8),
+            ("crc32", 8),
+        ] {
+            let written = format!("{name}:{}", &digits.repeat(2)[..length]);
+            assert_eq!(
+                digest_of("options.digest", &written).unwrap().to_string(),
+                written
+            );
+        }
         for wrong in [
             digits.clone(),
             format!("sha-512:{digits}"),
@@ -575,12 +658,20 @@ mod tests {
             format!("sha-256: {}", &digits[..63]),
             format!("sha-256:{}zz", &digits[..62]),
             "sha-256:".to_owned(),
+            // Of an algorithm the engine does not compute, or in another length than its own.
+            format!("sha-384:{}", &digits.repeat(2)[..96]),
+            format!("md5:{digits}"),
+            format!("sha-1:{}", &digits[..32]),
+            format!("crc32:{}", &digits[..7]),
+            format!("sha256:{digits}"),
         ] {
             let error = digest_of("options.digest", &wrong).unwrap_err();
             assert_eq!(error.code, ErrorCode::BadRequest, "{wrong}");
             assert_eq!(
                 error.message,
-                "options.digest must be `sha-256:` and 64 hexadecimal digits"
+                "options.digest must be the name of an algorithm, a colon and its digest in \
+                 hexadecimal, as `sha-256:` and 64 digits are; the algorithms are sha-512, sha-256, sha-1, \
+                 md5, crc32c and crc32"
             );
         }
     }

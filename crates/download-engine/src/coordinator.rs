@@ -19,7 +19,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use ipc_protocol::{AttentionKind, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, RangeSupport};
+use ipc_protocol::{
+    AttentionKind, Digest, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, RangeSupport,
+};
 use network_manager::headers::{ContentCoding, ContentRange, EntityTag, LastModified, Validators};
 use network_manager::{
     Accepted, AddressPolicy, Body, ByteRange, CheckedUrl, Credentials, DownloadSlot, Expectation, Fetched,
@@ -29,7 +31,7 @@ use network_manager::{
 use platform_services::{OriginMark, SparseFiles, mark_as_downloaded};
 use resource_manager::{Controller, Epoch, Reason, Sampler, Tuning};
 use segment_manager::{
-    Allocation, FileSink, PoolShare, SegmentMap, Sha256Digest, Span, WorkerId, WriteFailure, Writer,
+    Allocation, FileSink, PoolShare, SegmentMap, Span, WorkerId, WriteFailure, Writer, digest_of_file,
     held_ranges, next_span,
 };
 use tokio::sync::{mpsc, watch};
@@ -54,7 +56,7 @@ use crate::restore::{Found, Whole, compares, holds_the_whole_file, look, number_
 use crate::running::{Asked, Ending, Place};
 use crate::types::{
     Completed, DownloadRequest, Event, Failure, Finished, LARGEST_FILE, OneConnection, Outcome, Progress,
-    Report, Resume, TransferMode,
+    Reference, Report, Resume, TransferMode,
 };
 
 /// A controller that is always due would leave no turn for anything else.
@@ -63,7 +65,9 @@ const SHORTEST_EPOCH: Duration = Duration::from_millis(10);
 /// How a download ends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Halt {
-    Completed(Completed),
+    /// What a completed download says of its file. It is the one large thing a download can end
+    /// with, and it is kept apart from the value that every step of a download hands back.
+    Completed(Box<Completed>),
     /// A file of that name exists and the user asked for such downloads to be left alone.
     Skipped {
         existing: PathBuf,
@@ -310,12 +314,12 @@ enum Finishing {
     /// The partial file holds the whole file: it is finished from its checks.
     FromTheChecks,
     /// The file is under its final name: the run before had moved it, after its checks. What is
-    /// left is the mark, and the record. `integrity` and `sha256` are what that run had put on
+    /// left is the mark, and the record. `integrity` and `digest` are what that run had put on
     /// record of the checks.
     InPlace {
         path: PathBuf,
         integrity: IntegrityLevel,
-        sha256: Option<Sha256Digest>,
+        digest: Option<Digest>,
     },
 }
 
@@ -590,7 +594,10 @@ pub(crate) struct Coordinator {
     /// the record says that the check found that. The file is finished without another check.
     keeps_despite_mismatch: bool,
     /// The digest the file was found to have, when it was checked and did not match.
-    kept_digest: Option<Sha256Digest>,
+    kept_digest: Option<Digest>,
+    /// The digest the file must have: the one the download was given or, where it was given
+    /// none, the strongest its server stated with the file (section 11). At most one.
+    reference: Option<Reference>,
     /// The download was given a new address: it asks before it gives up what it holds.
     asks_before_starting_over: bool,
     /// The record has been told that the download is at work and has not stopped in order.
@@ -684,6 +691,9 @@ impl Coordinator {
         let range_support = on_record.map_or(RangeSupport::Unknown, |record| record.range_support);
         let final_url = on_record.and_then(|record| record.final_url.clone());
         let media_type = on_record.and_then(|record| record.media_type.clone());
+        // What the download was given, or what its record holds: the request of a download
+        // that is taken up again is made from its record.
+        let reference = request.reference;
         Self {
             config,
             live,
@@ -727,6 +737,7 @@ impl Coordinator {
             due: None,
             keeps_despite_mismatch: false,
             kept_digest: None,
+            reference,
             asks_before_starting_over: false,
             at_work: false,
         }
@@ -979,13 +990,14 @@ impl Coordinator {
                     // the file is to have is another than the one it has: if the two are equal
                     // by now, because the digest on record was corrected since, there is nothing
                     // to keep the file against, and it is checked as any whole file is.
-                    let agrees_by_now = record.sha256.is_some() && record.sha256 == record.expected_sha256;
+                    let agrees_by_now = record.digest.is_some()
+                        && record.digest == record.reference.map(|reference| reference.digest);
                     if how.keep_despite_mismatch
                         && record.integrity == IntegrityLevel::Mismatch
                         && !agrees_by_now
                     {
                         self.keeps_despite_mismatch = true;
-                        self.kept_digest = record.sha256;
+                        self.kept_digest = record.digest;
                     }
                     // Nothing is missing, so nothing is asked of any server: the file is
                     // finished from its checks. Whether its size was one a server had stated
@@ -1097,7 +1109,7 @@ impl Coordinator {
         self.finishing = Some(Finishing::InPlace {
             path,
             integrity: record.integrity,
-            sha256: record.sha256,
+            digest: record.digest,
         });
     }
 
@@ -1167,7 +1179,7 @@ impl Coordinator {
     async fn transfer(&mut self, net: &Arc<Net>) -> Halt {
         loop {
             let stop = match self.attempt(net).await {
-                Ok(completed) => return Halt::Completed(completed),
+                Ok(completed) => return Halt::Completed(Box::new(completed)),
                 Err(stop) => stop,
             };
             let recovered = match stop {
@@ -1190,11 +1202,11 @@ impl Coordinator {
                 Some(Finishing::InPlace {
                     path,
                     integrity,
-                    sha256,
+                    digest,
                 }),
                 _,
             ) => {
-                return self.complete_in_place(path, integrity, sha256).await;
+                return self.complete_in_place(path, integrity, digest).await;
             }
             // Every byte is there: what follows is the end of any download.
             (Some(Finishing::FromTheChecks), _) => {}
@@ -1342,8 +1354,15 @@ impl Coordinator {
             })
             .with(Field::Identity(IdentityStrength::None))
             .with(Field::Integrity(IntegrityLevel::Pending))
-            .with(Field::Sha256(None))
+            .with(Field::Digest(None))
             .with(Field::Happened(Happened::StartedOver { reason }));
+        // A digest that the server stated was of the file that is given up here. What the file
+        // is to be compared with from now on is said by the first answer that is taken next. A
+        // digest the user gave stands, whatever the server sends.
+        if self.reference.is_some_and(|reference| !reference.is_the_users()) {
+            self.reference = None;
+            change = change.with(Field::Reference(None));
+        }
         if self.file.is_none() {
             change = change.with(Field::PartialPath(None));
         }
@@ -1582,6 +1601,11 @@ impl Coordinator {
             .with(Field::FinalUrl(self.final_url.clone()))
             .with(Field::RangeSupport(self.range_support))
             .with(Field::Error(None));
+        // And what the file is compared with at its end, where the user gave no digest.
+        let source = match self.take_what_the_server_states(head) {
+            Some(stated) => source.with(Field::Reference(stated)),
+            None => source,
+        };
 
         if self.file.is_none() {
             let name = self.name_for(head);
@@ -1679,6 +1703,49 @@ impl Coordinator {
         });
         self.board.enter(DownloadState::Downloading);
         Ok(())
+    }
+
+    /// Looks at what the first answer of a generation states of the digest of the file
+    /// (docs/download-engine.md, section 11).
+    ///
+    /// A download that was given a digest by the user is compared with that one, and nothing
+    /// its server states is looked at. Every other download takes the strongest digest the
+    /// answer states, if the file is stored exactly as it was sent: such a digest is of the
+    /// bytes of the answer. It shows that the file arrived as the server holds it.
+    ///
+    /// Returns what the record is to say of it from here on, if that is another than it says
+    /// now: a digest of the server's, or that there is none any more.
+    fn take_what_the_server_states(&mut self, head: &ResponseHead) -> Option<Option<Reference>> {
+        if self.reference.is_some_and(|reference| reference.is_the_users()) {
+            return None;
+        }
+        let stated = &head.digests;
+        let strongest = if self.is_stored_as_sent(head) {
+            for note in stated.left_out() {
+                self.board.note(note.clone());
+            }
+            stated.strongest()
+        } else {
+            if !stated.is_empty() {
+                self.board.note(
+                    "the server states a digest of the file as it was sent, which is not how it is stored; \
+                     it is not used",
+                );
+            }
+            None
+        };
+        let reference = strongest.map(Reference::of_the_server);
+        if let Some(reference) = reference {
+            self.board.note(format!(
+                "the server states the {} of the file; the file is compared with it when it is whole",
+                reference.digest.algorithm().label()
+            ));
+        }
+        if reference == self.reference {
+            return None;
+        }
+        self.reference = reference;
+        Some(reference)
     }
 
     /// The name of the file: the one it has, or the one the first answer gives it.
@@ -2308,7 +2375,8 @@ impl Coordinator {
         if !syncs {
             self.unsynced_noted = true;
             self.board.note(
-                "the volume cannot put a file on the disk on request;                  what is on record of this download may not survive a power cut",
+                "the volume cannot put a file on the disk on request; \
+                 what is on record of this download may not survive a power cut",
             );
         }
     }
@@ -2425,7 +2493,7 @@ impl Coordinator {
             } else {
                 reached
             }));
-        if self.request.expected_sha256.is_none() && !keeping {
+        if self.reference.is_none() && !keeping {
             // Nothing is to be compared with: the size is all that was checked, and the history
             // says what that came to. (A file that is kept against a digest was checked, and its
             // history says what that came to.)
@@ -2457,18 +2525,21 @@ impl Coordinator {
             .done(crate::config::testing::Step::OnRecord)
             .await;
 
-        // 2. The digest, if the user gave one to compare with. Hashing reads the whole file and
-        //    runs on a blocking thread, never in the path of the network.
+        // 2. The digest, if there is one to compare with: the one the user gave or, without
+        //    one, the one the server stated with the file. Hashing reads the whole file, once,
+        //    and runs on a blocking thread, never in the path of the network. A download that
+        //    has nothing to be compared with is not read a second time.
         let mut integrity = reached;
-        let mut sha256 = None;
+        let mut digest = None;
         if keeping {
             // The user has seen that the digest is not the one the file should have, and keeps
             // the file: it is not compared again, and it is complete as what it is.
             integrity = IntegrityLevel::Mismatch;
-            sha256 = self.kept_digest;
+            digest = self.kept_digest;
             self.board
                 .note("the file is kept although its digest is not the one it should have");
-        } else if let Some(expected) = self.request.expected_sha256 {
+        } else if let Some(reference) = self.reference {
+            let expected = reference.digest;
             let path = partial.clone();
             #[cfg(feature = "testing")]
             let slowed_by = self.environment.hooks.hashing_takes;
@@ -2477,7 +2548,7 @@ impl Coordinator {
                 if let Some(delay) = slowed_by {
                     std::thread::sleep(delay);
                 }
-                Sha256Digest::of_file(&path)
+                digest_of_file(&path, expected.algorithm())
             });
             let computed = tokio::select! {
                 biased;
@@ -2493,7 +2564,7 @@ impl Coordinator {
                 self.record(
                     Change::new()
                         .with(Field::Integrity(IntegrityLevel::Mismatch))
-                        .with(Field::Sha256(Some(computed)))
+                        .with(Field::Digest(Some(computed)))
                         .with(Field::Happened(Happened::Verified {
                             integrity: IntegrityLevel::Mismatch,
                         })),
@@ -2502,20 +2573,17 @@ impl Coordinator {
                 .await?;
                 return Err(Stop::Halt(Halt::Attention(
                     AttentionKind::DigestMismatch,
-                    Failure::new(
-                        ErrorCode::HashMismatch,
-                        format!("the SHA-256 of the file is {computed}, not {expected}"),
-                    ),
+                    Failure::new(ErrorCode::HashMismatch, mismatch_in_words(&reference, &computed)),
                 )));
             }
             integrity = IntegrityLevel::HashVerified;
-            sha256 = Some(computed);
+            digest = Some(computed);
             // On record before the file is given its name: a file under its final name is one
             // whose record says that it was the file that was asked for.
             self.record(
                 Change::new()
                     .with(Field::Integrity(integrity))
-                    .with(Field::Sha256(sha256))
+                    .with(Field::Digest(digest))
                     .with(Field::Happened(Happened::Verified { integrity })),
                 Durability::Full,
             )
@@ -2590,7 +2658,7 @@ impl Coordinator {
             path: placed.path,
             bytes: self.cursor,
             integrity,
-            sha256,
+            digest,
             origin_mark,
         })
     }
@@ -2602,7 +2670,7 @@ impl Coordinator {
         &self,
         path: PathBuf,
         integrity: IntegrityLevel,
-        sha256: Option<Sha256Digest>,
+        digest: Option<Digest>,
     ) -> Result<Completed, Stop> {
         self.board.enter(DownloadState::Verifying);
         let origin_mark = self.mark(path.clone()).await?;
@@ -2615,7 +2683,7 @@ impl Coordinator {
             path,
             bytes: self.cursor,
             integrity,
-            sha256,
+            digest,
             origin_mark,
         })
     }
@@ -2713,7 +2781,7 @@ impl Coordinator {
         }
 
         let (state, outcome) = match halt {
-            Halt::Completed(completed) => (DownloadState::Completed, Outcome::Completed(completed)),
+            Halt::Completed(completed) => (DownloadState::Completed, Outcome::Completed(*completed)),
             // Nothing was fetched, by the user's own rule: the download is at rest.
             Halt::Skipped { existing } => (DownloadState::Stopped, Outcome::Skipped { existing }),
             Halt::Failed(failure) => (DownloadState::Failed, Outcome::Failed(failure)),
@@ -2736,7 +2804,8 @@ impl Coordinator {
         {
             // Said when it happens, so that nobody waits for a file to go on from where it was.
             self.board.note(
-                "the server sends this file as one stream only, so what was fetched cannot be                  continued: the download starts over when it is taken up again",
+                "the server sends this file as one stream only, so what was fetched cannot be \
+                 continued: the download starts over when it is taken up again",
             );
         }
         match &outcome {
@@ -2789,7 +2858,7 @@ impl Coordinator {
                         .with(Field::Error(None))
                         .with(Field::Attention(None))
                         .with(Field::Integrity(completed.integrity))
-                        .with(Field::Sha256(completed.sha256))
+                        .with(Field::Digest(completed.digest))
                         .with(Field::CompletedAt(Some(unix_milliseconds(
                             self.environment.clock.now(),
                         ))));
@@ -2847,6 +2916,23 @@ impl Coordinator {
                 proxy_notes: net.map(|net| net.proxy_notes.clone()).unwrap_or_default(),
             },
         }
+    }
+}
+
+/// What is said of a file that is whole and does not have the digest it should have. The
+/// digests are no secret: they say what the file is, and nothing of where it came from.
+fn mismatch_in_words(reference: &Reference, computed: &Digest) -> String {
+    let said = format!(
+        "the {} of the file is {}, not {}",
+        reference.digest.algorithm().label(),
+        computed.hex(),
+        reference.digest.hex()
+    );
+    if reference.is_the_users() {
+        said
+    } else {
+        // The file did not arrive as the server holds it, or the server states what is not so.
+        format!("{said} as its server states")
     }
 }
 

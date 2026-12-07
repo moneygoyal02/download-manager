@@ -10,8 +10,8 @@
 //! A file that is fetched over several connections is divided by its [`SegmentMap`]: which
 //! connection fetches which part, how far each has come, and which part a new connection takes.
 //!
-//! The crate also holds the arithmetic of request [`spans`] and the [`Sha256Digest`] of a finished
-//! file.
+//! The crate also holds the arithmetic of request [`spans`] and the digests of a finished file:
+//! [`digests_of_file`] computes as many as are asked for in one reading of it.
 
 mod hash;
 mod map;
@@ -21,7 +21,7 @@ pub mod spans;
 mod waits;
 mod writer;
 
-pub use hash::Sha256Digest;
+pub use hash::{Hasher, Sha256Digest, digest_of_file, digests_of_file};
 pub use map::{
     MapError, SMALLEST_SEGMENT, Segment, SegmentId, SegmentMap, StoredPart, WorkerId, held_ranges,
     stored_parts,

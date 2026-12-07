@@ -11,7 +11,9 @@ export type AddBatchParams = {
 urls: Array<string>,
 /**
  * What every download of the batch is given. A file name and a digest are for one file,
- * and are refused for a batch of several addresses.
+ * and are refused for a batch of several addresses. The text of a checksum file is for
+ * all of them: each address finds its own line in it, and one that finds none is refused
+ * by itself.
  */
 options?: AddOptions,
 /**

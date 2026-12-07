@@ -19,10 +19,13 @@
 use std::fmt;
 
 use ipc_protocol::{
-    AttentionKind, ConflictPolicy, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, RangeSupport,
+    AttentionKind, ConflictPolicy, Digest, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel,
+    RangeSupport,
 };
 use network_manager::RequestOrigin;
-use segment_manager::{Sha256Digest, StoredPart};
+use segment_manager::StoredPart;
+
+use crate::types::Reference;
 
 /// The number a download is known by in the records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -108,7 +111,8 @@ pub struct NewRecord {
     /// The page the address was found on, without credentials.
     pub referrer: Option<String>,
     pub conflict: ConflictPolicy,
-    pub expected_sha256: Option<Sha256Digest>,
+    /// The digest the finished file must have, if the download was given one.
+    pub reference: Option<Reference>,
     pub size_cap: Option<u64>,
     pub max_connections: Option<u32>,
 }
@@ -149,9 +153,11 @@ pub struct Record {
     pub generation: u64,
     pub max_connections: Option<u32>,
     pub conflict: ConflictPolicy,
-    pub expected_sha256: Option<Sha256Digest>,
+    /// The digest the finished file must have, and where it came from: what the download was
+    /// given, or what its server stated with the file.
+    pub reference: Option<Reference>,
     /// The digest of the finished file, if one was computed.
-    pub sha256: Option<Sha256Digest>,
+    pub digest: Option<Digest>,
     pub integrity: IntegrityLevel,
     /// Failures in a row without progress, and when the next attempt is due, in milliseconds
     /// since 1970.
@@ -201,8 +207,8 @@ impl Record {
             generation: 0,
             max_connections: new.max_connections,
             conflict: new.conflict,
-            expected_sha256: new.expected_sha256,
-            sha256: None,
+            reference: new.reference,
+            digest: None,
             integrity: IntegrityLevel::Pending,
             failures: 0,
             next_retry_at: None,
@@ -263,7 +269,13 @@ pub enum Field {
     Identity(IdentityStrength),
     Generation(u64),
     Conflict(ConflictPolicy),
-    Sha256(Option<Sha256Digest>),
+    /// The digest the finished file must have, with where it came from, or that there is
+    /// none. A download writes it for a digest its server states with the file, and takes
+    /// such a one back when the file starts over. What the user gives is written by whoever
+    /// keeps the records.
+    Reference(Option<Reference>),
+    /// The digest of the finished file, if one was computed.
+    Digest(Option<Digest>),
     Integrity(IntegrityLevel),
     /// Failures in a row without progress, and when the next attempt is due, in milliseconds
     /// since 1970.
@@ -365,7 +377,8 @@ impl Change {
                 Field::Identity(identity) => record.identity = identity,
                 Field::Generation(generation) => record.generation = generation,
                 Field::Conflict(policy) => record.conflict = policy,
-                Field::Sha256(digest) => record.sha256 = digest,
+                Field::Reference(reference) => record.reference = reference,
+                Field::Digest(digest) => record.digest = digest,
                 Field::Integrity(integrity) => record.integrity = integrity,
                 Field::Retry { failures, next_at } => {
                     record.failures = failures;
@@ -793,7 +806,7 @@ mod tests {
             origin: RequestOrigin::Typed,
             referrer: None,
             conflict: ConflictPolicy::Ask,
-            expected_sha256: None,
+            reference: None,
             size_cap: None,
             max_connections: None,
         }

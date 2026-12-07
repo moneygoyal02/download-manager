@@ -316,6 +316,54 @@ pub fn remove_plain_file(path: &Path, length: Option<u64>) -> Result<Removal, Re
     }
 }
 
+/// Why what is under a name is not the plain file that was meant.
+#[derive(Debug, thiserror::Error)]
+pub enum NotTheFile {
+    #[error("nothing is under the name any more")]
+    NotThere,
+    #[error("a link is under the name, and nothing is read through a link")]
+    Link,
+    #[error("what is under the name is not a file")]
+    NotAFile,
+    #[error("the file under the name has {found} bytes, not the {expected} of the file that was meant")]
+    AnotherLength { expected: u64, found: u64 },
+    #[error("the system refused: {0}")]
+    Refused(#[source] io::Error),
+}
+
+/// Whether the plain file under `path` is there and has exactly `length` bytes: for whoever is
+/// about to read a file by a name that is on record. What stands under the name by now may have
+/// been put there by somebody else.
+///
+/// The name itself is asked, as when such a file is removed ([`remove_plain_file`]): a link
+/// under it is refused whatever it points to, and so are a folder and a file of another length.
+/// The size is all that is compared. A file that was changed since and kept its length counts
+/// as the file that was meant.
+///
+/// # Errors
+///
+/// Why it is not that file.
+pub fn is_the_plain_file(path: &Path, length: u64) -> Result<(), NotTheFile> {
+    let named = match std::fs::symlink_metadata(path) {
+        Ok(named) => named,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(NotTheFile::NotThere),
+        Err(error) => return Err(NotTheFile::Refused(error)),
+    };
+    if named.file_type().is_symlink() {
+        return Err(NotTheFile::Link);
+    }
+    if !named.is_file() {
+        return Err(NotTheFile::NotAFile);
+    }
+    if named.len() != length {
+        return Err(NotTheFile::AnotherLength {
+            expected: length,
+            found: named.len(),
+        });
+    }
+    Ok(())
+}
+
 /// How many bytes of each file [`same_content`] holds at a time.
 const COMPARED_AT_ONCE: usize = 64 * 1024;
 
@@ -639,6 +687,37 @@ mod tests {
             assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
             assert_eq!(std::fs::read(&elsewhere).unwrap(), b"twelve bytes");
         }
+        // Nor is it the file that is meant by whoever is about to read under that name.
+        assert!(matches!(is_the_plain_file(&link, 12), Err(NotTheFile::Link)));
+    }
+
+    #[test]
+    fn only_a_plain_file_of_the_length_that_is_meant_is_the_file_that_is_meant() {
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("report.pdf");
+        assert!(matches!(is_the_plain_file(&path, 12), Err(NotTheFile::NotThere)));
+
+        std::fs::write(&path, b"twelve bytes").unwrap();
+        assert!(is_the_plain_file(&path, 12).is_ok());
+        for expected in [0, 11, 13, u64::MAX] {
+            let refused = is_the_plain_file(&path, expected).unwrap_err();
+            assert!(
+                matches!(refused, NotTheFile::AnotherLength { expected: wanted, found: 12 } if wanted == expected),
+                "{refused}"
+            );
+        }
+        // Asking changes nothing.
+        assert_eq!(std::fs::read(&path).unwrap(), b"twelve bytes");
+
+        // A folder under the name is no file, whatever length is meant.
+        let inside = folder.path().join("a-folder");
+        std::fs::create_dir(&inside).unwrap();
+        assert!(matches!(is_the_plain_file(&inside, 0), Err(NotTheFile::NotAFile)));
+        // An empty file is the file that was meant when no byte was meant.
+        let empty = folder.path().join("empty.bin");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(is_the_plain_file(&empty, 0).is_ok());
+        assert!(is_the_plain_file(&empty, 1).is_err());
     }
 
     #[test]

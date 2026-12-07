@@ -14,7 +14,7 @@ use crate::common::{
 use download_engine::testing::SinkWrapper;
 use download_engine::{
     AttentionKind, ConflictPolicy, DownloadState, Environment, ErrorCode, Event, IntegrityLevel,
-    LARGEST_FILE, Outcome, PARTIAL_EXTENSION, Sha256Digest, SystemClock, TransferMode,
+    LARGEST_FILE, Outcome, PARTIAL_EXTENSION, Reference, Sha256Digest, SystemClock, TransferMode,
 };
 use segment_manager::testing::Faulty;
 use test_support::{Content, FileResource, Ranges, Reply, TestServer, scratch_dir};
@@ -585,15 +585,19 @@ async fn a_matching_digest_makes_the_file_hash_verified() {
         let lab = Lab::new();
         let mut request = lab.request(&server.url("/release.iso"));
         // Upper case, as some publishers print it.
-        request.expected_sha256 = Sha256Digest::from_hex(&content.sha256_hex().to_ascii_uppercase());
-        assert!(request.expected_sha256.is_some());
+        request.reference =
+            Sha256Digest::from_hex(&content.sha256_hex().to_ascii_uppercase()).map(Reference::from);
+        assert!(request.reference.is_some());
 
         let run = lab.run(request).await;
 
         let completed = run.completed();
         assert_file_is(&completed.path, content);
         assert_eq!(completed.integrity, IntegrityLevel::HashVerified);
-        assert_eq!(completed.sha256.unwrap().to_string(), content.sha256_hex());
+        assert_eq!(
+            completed.digest.unwrap().to_string(),
+            format!("sha-256:{}", content.sha256_hex())
+        );
         assert!(run.states().contains(&DownloadState::Verifying));
         assert_private(&run.report, &[&server]);
     }
@@ -605,7 +609,7 @@ async fn a_digest_that_does_not_match_keeps_the_file_a_partial_file() {
     let server = file_server(content);
     let lab = Lab::new();
     let mut request = lab.request(&server.url("/tampered.iso"));
-    request.expected_sha256 = Sha256Digest::from_hex(&Content::new(193, 300_000).sha256_hex());
+    request.reference = Sha256Digest::from_hex(&Content::new(193, 300_000).sha256_hex()).map(Reference::from);
 
     let run = lab.run(request).await;
 
@@ -621,8 +625,8 @@ async fn a_digest_that_does_not_match_keeps_the_file_a_partial_file() {
     if let Some(record) = &run.record {
         assert_eq!(record.integrity, IntegrityLevel::Mismatch);
         assert_eq!(
-            record.sha256.map(|digest| digest.to_string()),
-            Some(content.sha256_hex())
+            record.digest.map(|digest| digest.to_string()),
+            Some(format!("sha-256:{}", content.sha256_hex()))
         );
         assert_eq!(record.attention, Some(AttentionKind::DigestMismatch));
     }

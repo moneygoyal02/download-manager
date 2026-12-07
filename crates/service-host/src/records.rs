@@ -7,8 +7,10 @@
 //! take typed values only, and neither has a field that could hold a byte of a file or a
 //! credential.
 //!
-//! One thing is written differently on the two sides: a digest is the engine's 32 bytes here and
-//! `sha-256:<hex>` there, so that a column can hold a digest of another kind one day. A moment
+//! One thing is written differently on the two sides: a digest is an algorithm and its bytes
+//! here and a text there, the name of the algorithm, a colon and the bytes in hexadecimal, as
+//! in `sha-256:<hex>`; a column holds a digest of any algorithm the engine computes
+//! (docs/roadmap.md, D53). A moment
 //! is milliseconds since 1970 on both; until step 6 of Phase 5A the engine counted in seconds
 //! (docs/roadmap.md, D62). What the history of a download keeps beside its states, the engine
 //! says in its own words and the database writes in its own, as rows of `events`.
@@ -26,8 +28,7 @@ use std::sync::Arc;
 use download_engine::records::{
     Change, Durability, Field, Happened, NewRecord, Record, RecordError, Records, Recovered,
 };
-use download_engine::{DownloadId, RequestOrigin, Sha256Digest, StoredPart};
-use ipc_protocol::DigestOrigin;
+use download_engine::{Digest, DownloadId, Reference, RequestOrigin, StoredPart};
 /// What a program that holds the join needs of the database it hands to it: it opens the
 /// database of its data folder, hears how it was found, lists its rows, and in a test changes
 /// one. It names them through here, so that this crate stays the only one that names both the
@@ -38,9 +39,6 @@ pub use storage::{
 };
 use storage::{DownloadRecord, NewDownload, ReferenceDigest, RequestedBy, SegmentRow};
 use tokio::runtime::Handle;
-
-/// How a SHA-256 digest begins in the database.
-const SHA_256: &str = "sha-256:";
 
 /// The records of an engine, kept in a database.
 pub struct SqliteRecords {
@@ -121,20 +119,29 @@ const fn origin(requested_by: RequestedBy) -> RequestOrigin {
     }
 }
 
-/// A digest as the database holds it.
-pub fn digest_text(digest: Sha256Digest) -> String {
-    format!("{SHA_256}{digest}")
+/// A digest as the database holds it: the name of its algorithm, a colon, and its bytes in
+/// hexadecimal.
+pub fn digest_text(digest: Digest) -> String {
+    digest.to_string()
 }
 
 /// A digest as the engine holds it.
 ///
 /// # Errors
 ///
-/// If the text is not `sha-256:` and 64 hexadecimal digits.
-fn digest_of(text: &str, column: &str) -> Result<Sha256Digest, RecordError> {
-    text.strip_prefix(SHA_256)
-        .and_then(Sha256Digest::from_hex)
-        .ok_or_else(|| RecordError(format!("`{column}` on record is not a SHA-256 digest")))
+/// If the text is not the name of an algorithm the engine computes, a colon, and as many
+/// hexadecimal digits as a digest of it has.
+fn digest_of(text: &str, column: &str) -> Result<Digest, RecordError> {
+    Digest::parse(text)
+        .ok_or_else(|| RecordError(format!("`{column}` on record is not a digest the engine reads")))
+}
+
+/// The digest the finished file must have, as the database holds it: with where it came from.
+fn reference_digest(reference: Reference) -> ReferenceDigest {
+    ReferenceDigest {
+        text: digest_text(reference.digest),
+        origin: reference.origin,
+    }
 }
 
 /// What the engine says happened to a download, as the history of the database keeps it.
@@ -154,12 +161,9 @@ pub(crate) fn new_download(new: &NewRecord) -> NewDownload {
         requested_by: requested_by(new.origin),
         referrer: new.referrer.clone(),
         conflict_policy: new.conflict,
-        // The engine takes a digest from whoever asks for the download. Digests that a server
-        // states arrive with step 9 of Phase 5A, and the record says then which it was.
-        expected_digest: new.expected_sha256.map(|digest| ReferenceDigest {
-            text: digest_text(digest),
-            origin: DigestOrigin::User,
-        }),
+        // What the download was given, by the user or in the text of a checksum file. A
+        // digest its server states is put on record by the download, when it sees one.
+        expected_digest: new.reference.map(reference_digest),
         size_cap: new.size_cap,
         max_connections: new.max_connections,
         // A download the engine puts on record by itself has no priority of its own and is to
@@ -211,7 +215,15 @@ fn patch(change: &Change) -> Result<DownloadPatch, StorageError> {
             Field::Identity(identity) => patch.identity(*identity),
             Field::Generation(generation) => patch.generation(*generation)?,
             Field::Conflict(policy) => patch.conflict_policy(*policy),
-            Field::Sha256(digest) => patch.actual_digest(digest.map(digest_text).as_deref()),
+            Field::Reference(reference) => {
+                let stored = reference.map(reference_digest);
+                patch.expected_digest(
+                    stored
+                        .as_ref()
+                        .map(|stored| (stored.text.as_str(), stored.origin)),
+                )
+            }
+            Field::Digest(digest) => patch.actual_digest(digest.map(digest_text).as_deref()),
             Field::Integrity(integrity) => patch.integrity(*integrity),
             Field::Retry { failures, next_at } => patch.retry(*failures, *next_at),
             Field::CleanStop { clean, fingerprint } => patch.clean_stop(*clean, fingerprint.as_deref()),
@@ -234,12 +246,20 @@ pub fn record(stored: DownloadRecord) -> Result<Record, RecordError> {
 }
 
 fn record_of(row: DownloadRow, parts: Vec<StoredPart>) -> Result<Record, RecordError> {
-    let expected_sha256 = row
-        .expected_digest
-        .as_deref()
-        .map(|text| digest_of(text, "expected_digest"))
-        .transpose()?;
-    let sha256 = row
+    // The two are on record together or not at all: the table holds them to that.
+    let reference = match (row.expected_digest.as_deref(), row.digest_origin) {
+        (Some(text), Some(origin)) => Some(Reference {
+            digest: digest_of(text, "expected_digest")?,
+            origin,
+        }),
+        (None, None) => None,
+        _ => {
+            return Err(RecordError(
+                "`expected_digest` and `digest_origin` on record do not go together".to_owned(),
+            ));
+        }
+    };
+    let digest = row
         .actual_digest
         .as_deref()
         .map(|text| digest_of(text, "actual_digest"))
@@ -270,8 +290,8 @@ fn record_of(row: DownloadRow, parts: Vec<StoredPart>) -> Result<Record, RecordE
         generation: row.generation,
         max_connections: row.max_connections,
         conflict: row.conflict_policy,
-        expected_sha256,
-        sha256,
+        reference,
+        digest,
         integrity: row.integrity,
         failures: row.retry_count,
         next_retry_at: row.next_retry_at,
@@ -356,8 +376,8 @@ mod tests {
         tokio::task::spawn_blocking(move || call(&records)).await.unwrap()
     }
 
-    fn digest(byte: u8) -> Sha256Digest {
-        Sha256Digest::from_bytes([byte; 32])
+    fn digest(byte: u8) -> Digest {
+        Digest::sha256([byte; 32])
     }
 
     fn asked() -> NewRecord {
@@ -368,7 +388,7 @@ mod tests {
             origin: RequestOrigin::Captured,
             referrer: Some("https://files.test/page".to_owned()),
             conflict: ConflictPolicy::Rename,
-            expected_sha256: Some(digest(0xAB)),
+            reference: Some(Reference::of_the_user(digest(0xAB))),
             size_cap: Some(5_000_000),
             max_connections: Some(4),
         }
@@ -418,7 +438,10 @@ mod tests {
             .with(Field::Identity(IdentityStrength::Strong))
             .with(Field::Generation(3))
             .with(Field::Conflict(ConflictPolicy::Overwrite))
-            .with(Field::Sha256(Some(digest(0xCD))))
+            .with(Field::Reference(Some(Reference::of_the_server(Digest::md5(
+                [0xEF; 16],
+            )))))
+            .with(Field::Digest(Some(digest(0xCD))))
             .with(Field::Integrity(IntegrityLevel::HashVerified))
             .with(Field::Retry {
                 failures: 2,
@@ -446,10 +469,26 @@ mod tests {
             storage::text_limit("error_detail"),
             Some(TEXT_LIMITS.error_detail)
         );
-        // A digest, a fingerprint and a code as the engine writes them fit with room to spare.
-        assert!(digest_text(digest(0xFF)).len() <= storage::text_limit("expected_digest").unwrap());
-        assert!(digest_text(digest(0xFF)).len() <= storage::text_limit("actual_digest").unwrap());
+        // A digest, a fingerprint and a code as the engine writes them fit with room to spare:
+        // the longest digest the engine computes too.
+        let longest = Digest::sha512([0xFF; 64]);
+        for digest in [digest(0xFF), longest] {
+            assert!(digest_text(digest).len() <= storage::text_limit("expected_digest").unwrap());
+            assert!(digest_text(digest).len() <= storage::text_limit("actual_digest").unwrap());
+        }
         assert_eq!(digest_text(digest(0x0F)), format!("sha-256:{}", "0f".repeat(32)));
+        assert_eq!(digest_text(longest), format!("sha-512:{}", "ff".repeat(64)));
+        // And what is written is read back, of every algorithm; what is none is refused.
+        for algorithm in ipc_protocol::DigestAlgorithm::ALL {
+            let digest = Digest::new(*algorithm, &vec![0x5A; algorithm.length()]).unwrap();
+            assert_eq!(digest_of(&digest_text(digest), "actual_digest"), Ok(digest));
+        }
+        assert_eq!(
+            digest_of("sha-256:5a", "expected_digest"),
+            Err(RecordError(
+                "`expected_digest` on record is not a digest the engine reads".to_owned()
+            ))
+        );
     }
 
     #[tokio::test]
@@ -470,7 +509,7 @@ mod tests {
             origin: RequestOrigin::Typed,
             referrer: None,
             conflict: ConflictPolicy::Ask,
-            expected_sha256: None,
+            reference: None,
             size_cap: None,
             max_connections: None,
             ..asked()
@@ -521,9 +560,14 @@ mod tests {
         assert_eq!(raw.row.completed_at, Some(1_796_300_123_456));
         assert_eq!(raw.row.next_retry_at, Some(1_796_300_456_789));
         assert!(raw.row.private_allowed);
+        // The digest the file must have is the one the change named, of the server's and in
+        // another algorithm than the one the download was given; with it, where it came from.
         assert_eq!(
-            raw.row.expected_digest.as_deref(),
-            Some(format!("sha-256:{}", "ab".repeat(32)).as_str())
+            (raw.row.expected_digest.as_deref(), raw.row.digest_origin),
+            (
+                Some(format!("md5:{}", "ef".repeat(16)).as_str()),
+                Some(ipc_protocol::DigestOrigin::Server)
+            )
         );
         assert_eq!(
             raw.row.actual_digest.as_deref(),
@@ -563,7 +607,8 @@ mod tests {
             .with(Field::FinalUrl(None))
             .with(Field::PartialPath(None))
             .with(Field::CompletedAt(None))
-            .with(Field::Sha256(None))
+            .with(Field::Reference(None))
+            .with(Field::Digest(None))
             .with(Field::Retry {
                 failures: 0,
                 next_at: None,
@@ -785,13 +830,24 @@ mod tests {
 
     #[tokio::test]
     async fn a_digest_the_engine_was_given_is_on_record_as_the_users() {
+        use ipc_protocol::DigestOrigin;
+
         let (_folder, records) = records();
         let id = blocking(&records, |records| records.add(&asked())).await.unwrap();
         let without = NewRecord {
-            expected_sha256: None,
+            reference: None,
             ..asked()
         };
         let other = blocking(&records, move |records| records.add(&without))
+            .await
+            .unwrap();
+        // One that was found in the text of a checksum file is on record as that (step 9 of
+        // Phase 5A), in the algorithm of the list it was found in.
+        let listed = NewRecord {
+            reference: Some(Reference::of_a_checksum_text(Digest::sha1([0x11; 20]))),
+            ..asked()
+        };
+        let from_a_list = blocking(&records, move |records| records.add(&listed))
             .await
             .unwrap();
 
@@ -802,10 +858,52 @@ mod tests {
         };
         assert_eq!(origin_of(id), (true, Some(DigestOrigin::User)));
         assert_eq!(origin_of(other), (false, None));
+        assert_eq!(origin_of(from_a_list), (true, Some(DigestOrigin::ChecksumText)));
+        let row = rows.iter().find(|row| row.id == from_a_list.get()).unwrap();
+        assert_eq!(
+            row.expected_digest.as_deref(),
+            Some(format!("sha-1:{}", "11".repeat(20)).as_str())
+        );
+
+        // What a download sees its server state is written by the download, and read back as
+        // the server's; taken back, the record holds no digest and no origin.
+        let stated = Reference::of_the_server(Digest::crc32c(0x364B_3FB7));
+        let applied = blocking(&records, move |records| {
+            records.update(
+                other,
+                &Change::new().with(Field::Reference(Some(stated))),
+                Durability::Full,
+            )
+        })
+        .await
+        .unwrap();
+        assert!(applied);
+        let read = blocking(&records, move |records| records.load(other))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(read.reference, Some(stated));
+        let raw = records.database().download(other.get()).await.unwrap().unwrap();
+        assert_eq!(
+            (raw.row.expected_digest.as_deref(), raw.row.digest_origin),
+            (Some("crc32c:364b3fb7"), Some(DigestOrigin::Server))
+        );
+        let applied = blocking(&records, move |records| {
+            records.update(
+                other,
+                &Change::new().with(Field::Reference(None)),
+                Durability::Full,
+            )
+        })
+        .await
+        .unwrap();
+        assert!(applied);
+        let raw = records.database().download(other.get()).await.unwrap().unwrap();
+        assert_eq!((raw.row.expected_digest, raw.row.digest_origin), (None, None));
     }
 
     #[tokio::test]
-    async fn a_digest_of_another_kind_is_not_read_as_a_sha_256() {
+    async fn a_digest_of_an_algorithm_the_engine_does_not_compute_is_not_read() {
         let (_folder, records) = records();
         let id = blocking(&records, |records| records.add(&asked())).await.unwrap();
         // Written past the engine, as a later version of the application might.

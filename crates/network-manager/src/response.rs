@@ -15,7 +15,7 @@ use crate::connection::Connection;
 use crate::decode::{DecodeError, Decoder};
 use crate::error::{NetworkError, Phase, transport_error};
 use crate::headers::{
-    ContentCoding, ContentRange, EntityTag, HeaderError, LastModified, RetryAfter, Validators,
+    ContentCoding, ContentRange, EntityTag, HeaderError, LastModified, RetryAfter, StatedDigests, Validators,
     accepts_byte_ranges, file_name_from_content_disposition, media_type, parse_content_encoding,
     parse_content_length, parse_content_range,
 };
@@ -59,6 +59,9 @@ pub struct ResponseHead {
     pub retry_after: Option<RetryAfter>,
     /// The target of a redirect, as sent. An error when the response names two different ones.
     pub location: Option<Result<String, HeaderError>>,
+    /// What the answer states of the digest of the whole file, of the bytes as they were sent.
+    /// Nothing, for an answer that carries no file.
+    pub digests: StatedDigests,
     pub framing: Framing,
     /// How long the server took to answer: from sending the request to receiving the headers.
     pub time_to_headers: Duration,
@@ -117,6 +120,7 @@ impl ResponseHead {
                     Err(_) => bytes.iter().map(|byte| char::from(*byte)).collect(),
                 })
             }),
+            digests: StatedDigests::read(status, headers),
             framing,
             time_to_headers,
         }
@@ -531,6 +535,25 @@ mod tests {
             head(200, &[("Content-Length", b"nonsense")]).framing,
             Framing::UntilClose
         );
+    }
+
+    #[test]
+    fn the_head_holds_what_the_answer_states_of_the_digest_of_the_file() {
+        // The MD5 of the three letters `abc`, in base64.
+        let md5: &[u8] = b"kAFQmDzST7DWlj99KOF/cg==";
+        let whole = head(200, &[("Content-MD5", md5)]);
+        assert_eq!(
+            whole.digests.strongest().unwrap().to_string(),
+            "md5:900150983cd24fb0d6963f7d28e17f72"
+        );
+        // With a part of the file that header is not read, and the head says why.
+        let part = head(206, &[("Content-Range", b"bytes 0-0/3"), ("Content-MD5", md5)]);
+        assert_eq!(part.digests.strongest(), None);
+        assert_eq!(part.digests.left_out().len(), 1);
+        // An answer that carries no file states nothing, and neither does one without such a
+        // header.
+        assert!(head(404, &[("Content-MD5", md5)]).digests.is_empty());
+        assert!(head(200, &[("Content-Length", b"3")]).digests.is_empty());
     }
 
     #[test]

@@ -7,8 +7,8 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use download_engine::{
-    AttentionKind, Completed, ConnectionRecord, DownloadId, Event, Failure, Finished, Inspection, Mode,
-    OneConnection, OriginMark, Outcome, Progress, ProxySetting, Report, TransferMode,
+    AttentionKind, Completed, ConnectionRecord, DigestAlgorithm, DownloadId, Event, Failure, Finished,
+    Inspection, Mode, OneConnection, OriginMark, Outcome, Progress, ProxySetting, Report, TransferMode,
 };
 use serde_json::{Value, json};
 use service_host::records::DownloadRow;
@@ -706,9 +706,11 @@ fn report_lines(report: &Report, asked: &Asked, elapsed: Duration, at_start: u64
 fn finished_as_text(finished: &Finished, asked: &Asked, elapsed: Duration, at_start: u64) -> String {
     let headline = match &finished.outcome {
         Outcome::Completed(completed) => {
-            let digest = completed
-                .sha256
-                .map_or_else(String::new, |digest| format!("\n  SHA-256 {digest}"));
+            // The digest the file was compared with: the user's SHA-256, or what the server
+            // stated of the file, in the algorithm it stated.
+            let digest = completed.digest.map_or_else(String::new, |digest| {
+                format!("\n  {} {}", digest.algorithm().label(), digest.hex())
+            });
             let mark = match &completed.origin_mark {
                 OriginMark::Applied => "marked as downloaded".to_owned(),
                 OriginMark::NotApplied { reason } => format!("not marked as downloaded ({reason})"),
@@ -755,7 +757,14 @@ fn completed_as_json(completed: &Completed) -> Value {
         "outcome": "completed",
         "path": completed.path.to_string_lossy(),
         "integrity": completed.integrity.as_str(),
-        "sha256": completed.sha256.map(|digest| digest.to_string()),
+        // The SHA-256 of the file in hexadecimal, as since Phase 4A, where that is what was
+        // computed; and the digest that was computed whatever its algorithm, written as every
+        // digest is, with the name of its algorithm in front.
+        "sha256": completed
+            .digest
+            .filter(|digest| digest.algorithm() == DigestAlgorithm::Sha256)
+            .map(|digest| digest.hex()),
+        "digest": completed.digest.map(|digest| digest.to_string()),
         "origin_mark": mark,
         "origin_mark_reason": reason,
     })
@@ -923,7 +932,7 @@ mod tests {
                 path: std::path::PathBuf::from("file.bin"),
                 bytes: 1_000,
                 integrity: download_engine::IntegrityLevel::SizeVerified,
-                sha256: None,
+                digest: None,
                 origin_mark: OriginMark::Applied,
             }),
             report: Report {
@@ -969,6 +978,43 @@ mod tests {
         let mut printed = Vec::new();
         Printer::new(&mut printed, EventFormat::Text).finished(finished, asked, 0);
         String::from_utf8(printed).unwrap()
+    }
+
+    #[test]
+    fn a_completed_download_says_which_digest_its_file_was_compared_with() {
+        let with = |digest: Option<download_engine::Digest>| {
+            let mut finished = finished_with(1, 1, None);
+            if let Outcome::Completed(completed) = &mut finished.outcome {
+                completed.integrity = download_engine::IntegrityLevel::HashVerified;
+                completed.digest = digest;
+            }
+            finished
+        };
+        // The SHA-256 the user gave: named as since Phase 4A, and as every digest is written.
+        let digits = "ab".repeat(32);
+        let sha256 = download_engine::Digest::sha256([0xAB; 32]);
+        let object = final_object(&with(Some(sha256)), &AS_IT_COMES);
+        assert_eq!(object["sha256"], digits.as_str());
+        assert_eq!(object["digest"], format!("sha-256:{digits}").as_str());
+        let text = final_text(&with(Some(sha256)), &AS_IT_COMES);
+        assert!(text.contains(&format!("\n  SHA-256 {digits}\n")), "{text}");
+
+        // What a server stated of the file, in the algorithm it stated: no SHA-256 was
+        // computed, and none is claimed.
+        let md5 = download_engine::Digest::md5([0xCD; 16]);
+        let object = final_object(&with(Some(md5)), &AS_IT_COMES);
+        assert_eq!(object["sha256"], Value::Null);
+        assert_eq!(object["digest"], format!("md5:{}", "cd".repeat(16)).as_str());
+        let text = final_text(&with(Some(md5)), &AS_IT_COMES);
+        assert!(text.contains(&format!("\n  MD5 {}\n", "cd".repeat(16))), "{text}");
+        assert!(!text.contains("SHA-256"), "{text}");
+
+        // A file that was compared with nothing names no digest.
+        let object = final_object(&with(None), &AS_IT_COMES);
+        assert_eq!(
+            (&object["sha256"], &object["digest"]),
+            (&Value::Null, &Value::Null)
+        );
     }
 
     #[test]

@@ -33,7 +33,7 @@ async fn a_file_is_fetched_in_spans_over_one_connection() {
     assert_eq!(completed.path, lab.path().join("report.bin"));
     assert_eq!(completed.bytes, 300_000);
     assert_eq!(completed.integrity, IntegrityLevel::SizeVerified);
-    assert_eq!(completed.sha256, None);
+    assert_eq!(completed.digest, None);
     assert_file_is(&completed.path, content);
 
     assert_eq!(run.report.state, DownloadState::Completed);

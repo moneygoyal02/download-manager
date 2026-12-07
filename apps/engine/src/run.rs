@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use download_engine::{
     Download, DownloadId, DownloadRequest, DownloadState, Engine, EngineConfig, Environment, ErrorCode,
-    Event, Finished, Mode, Outcome, Progress, ProxySetting, Records, RequestOrigin, Resume, ResumeError,
+    Event, Finished, Mode, Outcome, Progress, ProxySetting, Records, Reference, RequestOrigin, Resume,
+    ResumeError,
 };
 use platform_services::{AppIdentity, AppPaths, FolderLock};
 use service_host::records::{Database, SqliteRecords};
@@ -673,7 +674,7 @@ async fn download(arguments: DownloadArguments, out: impl Write, keyboard: Keybo
 
     let mut request = DownloadRequest::new(arguments.url, arguments.folder);
     request.file_name = arguments.name;
-    request.expected_sha256 = arguments.sha256;
+    request.reference = arguments.sha256.map(Reference::from);
     request.conflict = arguments.on_conflict;
     request.referrer = arguments.referrer;
     request.size_cap = arguments.max_bytes;
@@ -1014,6 +1015,8 @@ mod tests {
         let finished = last_object(&printed);
         assert_eq!(finished["integrity"], "hash_verified");
         assert_eq!(finished["sha256"], digest.as_str());
+        // And as every digest is written since step 9 of Phase 5A, with its algorithm in front.
+        assert_eq!(finished["digest"], format!("sha-256:{digest}").as_str());
         // Every line of the json format is an object with the name of its event.
         for line in printed.lines() {
             let object: Value = serde_json::from_str(line).unwrap();
@@ -1050,6 +1053,77 @@ mod tests {
                 .any(|name| name.starts_with("second.iso.") && name.ends_with(".dlmpart"))
         );
         assert!(finished["partial_path"].is_string());
+        server.assert_downloads_only();
+    }
+
+    #[tokio::test]
+    async fn a_file_is_compared_with_the_digest_its_server_states() {
+        use download_engine::{DigestAlgorithm, Hasher};
+        use test_support::encoding::base64;
+
+        let md5_of = |content: Content| {
+            let mut hasher = Hasher::new(&[DigestAlgorithm::Md5]);
+            hasher.update(&content.to_vec());
+            hasher.finish().remove(0)
+        };
+        // A server that states an MD5 with its file, as Google's storage does.
+        let serving = |content: Content, stated: download_engine::Digest| {
+            let file = FileResource::new(content);
+            let header = format!("md5={}", base64(stated.as_bytes()));
+            TestServer::start(move |request| {
+                let reply = file.respond(request);
+                if matches!(reply.status, 200 | 206) {
+                    reply.with_header("x-goog-hash", &header)
+                } else {
+                    reply
+                }
+            })
+        };
+        let content = Content::new(304, 200_000);
+        let folder = scratch_dir();
+
+        // The digest of the file: the download is complete and says what it was compared with.
+        let server = serving(content, md5_of(content));
+        let (code, printed) = harness(&[
+            "download",
+            &server.url("/stated.bin"),
+            "--dir",
+            folder.path().to_str().unwrap(),
+            "--events=none",
+        ])
+        .await;
+        assert_eq!(code, EXIT_COMPLETED, "{printed}");
+        let finished = last_object(&printed);
+        assert_eq!(finished["integrity"], "hash_verified");
+        assert_eq!(finished["digest"], md5_of(content).to_string().as_str());
+        assert_eq!(finished["sha256"], Value::Null);
+        assert_eq!(
+            hex(&sha256_of_file(&folder.path().join("stated.bin")).unwrap()),
+            content.sha256_hex()
+        );
+        server.assert_downloads_only();
+
+        // The digest of another file: the code of a checksum that did not match, as for a
+        // digest the user gave.
+        let server = serving(content, md5_of(Content::new(305, 200_000)));
+        let (code, printed) = harness(&[
+            "download",
+            &server.url("/damaged.bin"),
+            "--dir",
+            folder.path().to_str().unwrap(),
+            "--events=none",
+        ])
+        .await;
+        assert_eq!(code, EXIT_CHECKSUM, "{printed}");
+        let finished = last_object(&printed);
+        assert_eq!(finished["kind"], "digest_mismatch");
+        assert_eq!(finished["code"], "hash_mismatch");
+        assert!(
+            finished["detail"]
+                .as_str()
+                .is_some_and(|detail| detail.ends_with("as its server states")),
+            "{printed}"
+        );
         server.assert_downloads_only();
     }
 

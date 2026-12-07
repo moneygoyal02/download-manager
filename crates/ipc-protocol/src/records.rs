@@ -74,7 +74,8 @@ pub struct FilePart {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
 pub struct ReferenceDigest {
-    /// The algorithm and the digest, as `sha-256:` and the digest in hexadecimal.
+    /// The name of the algorithm, a colon and the digest in hexadecimal, as `sha-256:` and 64
+    /// digits are. The algorithms are those of `DigestAlgorithm`.
     pub digest: String,
     pub origin: DigestOrigin,
 }

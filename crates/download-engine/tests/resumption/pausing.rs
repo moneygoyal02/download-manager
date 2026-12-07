@@ -13,7 +13,7 @@ use download_engine::records::Record;
 use download_engine::testing::{MemoryRecords, SinkWrapper};
 use download_engine::{
     Download, DownloadId, DownloadState, Engine, Environment, Event, Finished, Outcome, Progress,
-    RangeSupport, Sha256Digest, SystemClock, TransferMode,
+    RangeSupport, Reference, Sha256Digest, SystemClock, TransferMode,
 };
 use segment_manager::testing::Faulty;
 use test_support::{Content, FileResource, Limits, Options, Ranges, Reply, TestServer};
@@ -394,7 +394,7 @@ async fn a_pause_during_the_final_hash_keeps_the_whole_file_as_a_partial_file() 
     lab.environment.hooks.hashing_takes = Some(Duration::from_millis(600));
     let engine = lab.engine();
     let mut request = lab.request(&server.url("/hashed.bin"));
-    request.expected_sha256 = Sha256Digest::from_hex(&content.sha256_hex());
+    request.reference = Sha256Digest::from_hex(&content.sha256_hex()).map(Reference::from);
 
     let download = engine.start(request);
     let ended = end_in_state(

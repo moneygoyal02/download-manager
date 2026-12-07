@@ -28,8 +28,15 @@
 //! - **The settings of the engine** are read at a start, before the engine is made, and are
 //!   the service's to answer for and to change from then on ([`settings`];
 //!   docs/phase-5a-plan.md, section 4.8).
+//! - **Digests** (docs/phase-5a-plan.md, section 4.7). A download is compared with the digest
+//!   the user gave it, by itself or as the line for its file in the text of a checksum file
+//!   ([`checksums`]); without one, with the strongest digest its server states, which the
+//!   engine sees and puts on record. A digest that is given to a download whose file did not
+//!   have the one it should have has the file compared again, and the digest of a completed
+//!   file is computed on request, beside this task ([`commands`]).
 
 mod adding;
+mod checksums;
 mod commands;
 mod rows;
 mod secrets;
@@ -702,6 +709,7 @@ impl Service {
                 let answer = self.refresh_url(params).await;
                 respond.answer(answer);
             }
+            Command::DownloadsComputeDigest(params) => self.compute_digest(params, respond).await,
             Command::EngineSetMode(params) => {
                 let answer = self.set_mode(params.mode).await;
                 respond.answer(answer);
@@ -723,13 +731,11 @@ impl Service {
                 });
                 tracing::info!(mode = %params.mode, "the engine was asked to shut down");
             }
-            // The router answers these itself, or they are of a step to come: nothing of them
-            // is this task's to do.
+            // The router answers these itself: nothing of them is this task's to do.
             other @ (Command::EngineHello(_)
             | Command::EngineInfo
             | Command::EventsSubscribe(_)
-            | Command::EventsUnsubscribe(_)
-            | Command::DownloadsComputeDigest(_)) => {
+            | Command::EventsUnsubscribe(_)) => {
                 respond.answer(Err(ErrorBody::unsupported(other.method())));
             }
         }

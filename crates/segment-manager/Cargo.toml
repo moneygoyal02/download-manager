@@ -12,8 +12,12 @@ publish.workspace = true
 testing = []
 
 [dependencies]
+# The digests a server can state of a file beside SHA-256 and SHA-512 (docs/roadmap.md, D53).
+crc = { workspace = true }
 ipc-protocol = { workspace = true }
+md-5 = { workspace = true }
 platform-services = { workspace = true }
+sha1 = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync"] }

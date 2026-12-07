@@ -19,9 +19,9 @@ use std::time::Duration;
 use download_engine::records::Record;
 use download_engine::testing::{Hooks, MemoryRecords, RecordingClock, Witness};
 use download_engine::{
-    AttentionKind, BypassList, Completed, ConnectionRecord, Credentials, DownloadRequest, Engine,
-    EngineConfig, Environment, ErrorCode, Event, Failure, Finished, Outcome, Proxy, ProxySetting, Report,
-    SpanLimits, SystemProxy, TransferMode,
+    AttentionKind, BypassList, Completed, ConnectionRecord, Credentials, Digest, DigestAlgorithm,
+    DownloadRequest, Engine, EngineConfig, Environment, ErrorCode, Event, Failure, Finished, Hasher, Outcome,
+    Proxy, ProxySetting, Report, SpanLimits, SystemProxy, TransferMode,
 };
 use network_manager::testing::StaticResolver;
 use network_manager::{Resolver, Resolving};
@@ -444,7 +444,7 @@ report: {report:#?}"
             assert_eq!(record.bytes, completed.bytes, "{}", said());
             assert_eq!(record.total, Some(completed.bytes), "{}", said());
             assert_eq!(record.integrity, completed.integrity, "{}", said());
-            assert_eq!(record.sha256, completed.sha256, "{}", said());
+            assert_eq!(record.digest, completed.digest, "{}", said());
             assert!(record.completed_at.is_some(), "{}", said());
             assert_eq!(record.partial_path, None, "{}", said());
             assert_eq!((&record.error, record.attention), (&None, None), "{}", said());
@@ -1064,4 +1064,31 @@ pub fn assert_private_through(reports: &[&Report], proxy: &TestProxy, servers: &
             "{peak} connections at once, and the engine says it had {most} at most"
         );
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Digests a server states (Phase 5A, step 9)
+// ---------------------------------------------------------------------------------------------
+
+/// The digest of `bytes` of `algorithm`, computed as the engine computes one. The tests of
+/// `segment-manager` hold that to the known answers of every algorithm.
+pub fn digest_of_bytes(bytes: &[u8], algorithm: DigestAlgorithm) -> Digest {
+    let mut hasher = Hasher::new(&[algorithm]);
+    hasher.update(bytes);
+    hasher.finish().pop().unwrap()
+}
+
+/// The digest of `content` of `algorithm`. The SHA-256 is compared with the one the generator
+/// of the content computes of itself.
+pub fn digest_of(content: Content, algorithm: DigestAlgorithm) -> Digest {
+    let digest = digest_of_bytes(&content.to_vec(), algorithm);
+    if algorithm == DigestAlgorithm::Sha256 {
+        assert_eq!(digest, Digest::sha256(content.sha256()));
+    }
+    digest
+}
+
+/// The bytes of a digest in base64, as a header of a server carries them.
+pub fn in_base64(digest: &Digest) -> String {
+    test_support::encoding::base64(digest.as_bytes())
 }

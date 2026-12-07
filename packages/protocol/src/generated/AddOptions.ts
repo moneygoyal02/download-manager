@@ -16,12 +16,17 @@ folder?: string,
  */
 file_name?: string,
 /**
- * The digest the finished file must have, as `sha-256:` and the digest in hexadecimal.
+ * The digest the finished file must have: the name of its algorithm, a colon and the
+ * digest in hexadecimal, as `sha-256:` and 64 digits are. The algorithms are those of
+ * `DigestAlgorithm`.
  */
 digest?: string,
 /**
- * The text of a checksum file, in which the engine finds the line for the file. In place
- * of a digest, never beside one.
+ * The text of a checksum file, in which the engine finds the line for the file: by the
+ * name its address ends with, or else by the name the request gives the file. A text
+ * that states one digest and no more, or digests without names, is for the one file of
+ * a request whatever its name. In place of a digest, never beside one. A text in which
+ * no line is found for the file is refused, and nothing is put on record.
  */
 checksum_text?: string,
 /**

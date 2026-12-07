@@ -15,7 +15,8 @@ use download_engine::records::{Durability, Field, Record};
 use download_engine::testing::{MemoryRecords, SinkWrapper, Write};
 use download_engine::{
     AttentionKind, ConflictPolicy, DownloadId, DownloadState, Engine, Environment, ErrorCode, Event,
-    IdentityStrength, IntegrityLevel, Outcome, RangeSupport, Resume, ResumeError, Sha256Digest, SystemClock,
+    IdentityStrength, IntegrityLevel, Outcome, RangeSupport, Reference, Resume, ResumeError, Sha256Digest,
+    SystemClock,
 };
 use segment_manager::testing::Faulty;
 use test_support::encoding::gzip;
@@ -251,7 +252,7 @@ async fn a_download_that_was_paused_with_every_byte_on_the_disk_is_finished_with
     lab.environment.hooks.hashing_takes = Some(Duration::from_millis(500));
     let engine = lab.engine();
     let mut request = lab.request(&server.url("/hashed.bin"));
-    request.expected_sha256 = Sha256Digest::from_hex(&content.sha256_hex());
+    request.reference = Sha256Digest::from_hex(&content.sha256_hex()).map(Reference::from);
 
     // Paused during the final hash.
     let mut download = engine.start(request);

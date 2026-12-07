@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use download_engine::{
     AttentionKind, Credentials, DownloadState, EnvironmentSetting, ErrorCode, Finished, IntegrityLevel,
-    Outcome, Proxy, ProxySetting, RequestOrigin, Sha256Digest, SystemProxy, TransferMode, WindowsSetting,
+    Outcome, Proxy, ProxySetting, Reference, RequestOrigin, Sha256Digest, SystemProxy, TransferMode,
+    WindowsSetting,
 };
 use test_support::{
     Answer, Content, FileResource, Leaf, Limits, Offered, Options, ProxyKind, ProxyOptions, Ranges, Reply,
@@ -92,7 +93,7 @@ async fn a_file_goes_through_a_proxy_on_one_connection_over_http_and_over_https(
             let lab = lab.trusting(&authority);
 
             let mut request = lab.request(&server.url_for_host("files.test", "/through/file.bin?token=abc"));
-            request.expected_sha256 = Sha256Digest::from_hex(&content.sha256_hex());
+            request.reference = Sha256Digest::from_hex(&content.sha256_hex()).map(Reference::from);
             let run = lab.run(request).await;
 
             let completed = run.completed();

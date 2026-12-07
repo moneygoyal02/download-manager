@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use download_engine::{DownloadState, EngineConfig, ErrorCode, Event, Failure, Outcome, Report};
 use network_manager::AddressClass;
-use test_support::{Outcome as Passed, Request, TestAuthority, TestServer};
+use test_support::{FileResource, Outcome as Passed, Request, TestAuthority, TestServer};
 
 pub use crate::shared::*;
 
@@ -137,6 +137,20 @@ pub fn answered_from(report: &Report) -> Vec<SocketAddr> {
         }
     }
     answered
+}
+
+/// A server that serves `file` and states `headers` with every answer that carries the file or
+/// a part of it.
+pub fn stating(file: FileResource, headers: Vec<(&'static str, String)>) -> TestServer {
+    TestServer::start(move |request| {
+        let mut reply = file.respond(request);
+        if matches!(reply.status, 200 | 206) {
+            for (name, value) in &headers {
+                reply = reply.with_header(name, value);
+            }
+        }
+        reply
+    })
 }
 
 /// The ranges the requests asked for, in order. `None` for a request without a range.

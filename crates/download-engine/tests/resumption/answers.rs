@@ -14,8 +14,8 @@ use std::time::Duration;
 use download_engine::records::{Change, Durability, Field, Happened};
 use download_engine::testing::{MemoryRecords, Write};
 use download_engine::{
-    AttentionKind, DownloadId, DownloadState, ErrorCode, Event, IntegrityLevel, Records, RequestOrigin,
-    Resume, Sha256Digest,
+    AttentionKind, DownloadId, DownloadState, ErrorCode, Event, IntegrityLevel, Records, Reference,
+    RequestOrigin, Resume, Sha256Digest,
 };
 use test_support::{Content, FileResource, TestServer};
 
@@ -108,7 +108,7 @@ async fn a_file_whose_digest_does_not_match_is_kept_only_when_the_user_says_so()
     let (lab, records) = lab();
     let mut request = lab.request(&server.url("/tampered.iso"));
     let expected = Sha256Digest::from_hex(&Content::new(1202, 600 * KIB).sha256_hex()).unwrap();
-    request.expected_sha256 = Some(expected);
+    request.reference = Some(expected.into());
 
     let waiting = lab.run(request).await;
     let (kind, failure) = waiting.attention();
@@ -128,8 +128,8 @@ async fn a_file_whose_digest_does_not_match_is_kept_only_when_the_user_says_so()
         )
     );
     assert_eq!(
-        on_record.sha256.map(|digest| digest.to_string()),
-        Some(content.sha256_hex())
+        on_record.digest.map(|digest| digest.to_string()),
+        Some(format!("sha-256:{}", content.sha256_hex()))
     );
     assert_eq!(
         (on_record.bytes, on_record.total),
@@ -155,8 +155,8 @@ async fn a_file_whose_digest_does_not_match_is_kept_only_when_the_user_says_so()
     assert_file_is(&completed.path, content);
     assert_eq!(completed.integrity, IntegrityLevel::Mismatch);
     assert_eq!(
-        completed.sha256.map(|digest| digest.to_string()),
-        Some(content.sha256_hex())
+        completed.digest.map(|digest| digest.to_string()),
+        Some(format!("sha-256:{}", content.sha256_hex()))
     );
     assert!(
         run.notes()
@@ -171,7 +171,8 @@ async fn a_file_whose_digest_does_not_match_is_kept_only_when_the_user_says_so()
         (record.state, record.integrity, record.attention, &record.error),
         (DownloadState::Completed, IntegrityLevel::Mismatch, None, &None)
     );
-    assert_eq!(record.expected_sha256, Some(expected));
+    // The user's, as it was given.
+    assert_eq!(record.reference, Some(Reference::of_the_user(expected.into())));
     assert!(record.completed_at.is_some());
     // No server was asked anything after the file had arrived.
     assert_eq!(server.requests().len(), asked_before);
@@ -204,7 +205,8 @@ async fn keeping_is_the_answer_to_a_check_that_was_made_and_to_nothing_else() {
     let shelf = Shelf::new(content).slowly();
     let (lab, records) = lab();
     let mut request = lab.request(&shelf.server.url("/unchecked.iso"));
-    request.expected_sha256 = Sha256Digest::from_hex(&Content::new(1204, 2 * 1024 * KIB).sha256_hex());
+    request.reference =
+        Sha256Digest::from_hex(&Content::new(1204, 2 * 1024 * KIB).sha256_hex()).map(Reference::from);
     let (id, paused) = paused_at(&lab.engine(), request, 512 * KIB).await;
     shelf.now_holds(content);
 
@@ -230,7 +232,8 @@ async fn keeping_is_the_answer_to_a_check_that_was_made_and_to_nothing_else() {
     let server = file_server(content);
     let (lab, records) = self::lab();
     let mut request = lab.request(&server.url("/unfinished.iso"));
-    request.expected_sha256 = Sha256Digest::from_hex(&Content::new(1214, 600 * KIB).sha256_hex());
+    request.reference =
+        Sha256Digest::from_hex(&Content::new(1214, 600 * KIB).sha256_hex()).map(Reference::from);
     let waiting = lab.run(request).await;
     assert_eq!(waiting.attention().0, AttentionKind::DigestMismatch);
     let id = waiting.record.as_ref().unwrap().id;
@@ -240,7 +243,7 @@ async fn keeping_is_the_answer_to_a_check_that_was_made_and_to_nothing_else() {
         record.error = None;
         record.attention = None;
         record.integrity = IntegrityLevel::SizeVerified;
-        record.sha256 = None;
+        record.digest = None;
         record.clean_stop = false;
         record.fingerprint = None;
     });
@@ -260,8 +263,8 @@ async fn keeping_is_the_answer_to_a_check_that_was_made_and_to_nothing_else() {
     let record = records.get(id);
     assert_eq!(record.integrity, IntegrityLevel::Mismatch);
     assert_eq!(
-        record.sha256.map(|digest| digest.to_string()),
-        Some(content.sha256_hex())
+        record.digest.map(|digest| digest.to_string()),
+        Some(format!("sha-256:{}", content.sha256_hex()))
     );
     assert_eq!(lab.files().len(), 1);
     assert!(lab.files()[0].ends_with(".dlmpart"), "{:?}", lab.files());
@@ -287,12 +290,12 @@ async fn a_file_is_kept_against_the_digest_it_is_to_have_and_not_against_the_one
         let server = file_server(content);
         let (lab, records) = lab();
         let mut request = lab.request(&server.url("/mistyped.iso"));
-        request.expected_sha256 = Some(mistyped);
+        request.reference = Some(mistyped.into());
         let waiting = lab.run(request).await;
         assert_eq!(waiting.attention().0, AttentionKind::DigestMismatch, "{case}");
         let id = waiting.record.as_ref().unwrap().id;
         let asked_before = server.requests().len();
-        records.amend(id, |record| record.expected_sha256 = corrected_to);
+        records.amend(id, |record| record.reference = corrected_to.map(Reference::from));
 
         let keep = Resume {
             keep_despite_mismatch: true,
@@ -350,8 +353,12 @@ async fn a_file_is_kept_against_the_digest_it_is_to_have_and_not_against_the_one
         }
         // Either way the digest on record is the file's, beside the one it is to have.
         assert_eq!(
-            (completed.sha256, record.sha256, record.expected_sha256),
-            (Some(of_the_file), Some(of_the_file), corrected_to),
+            (completed.digest, record.digest, record.reference),
+            (
+                Some(of_the_file.into()),
+                Some(of_the_file.into()),
+                corrected_to.map(Reference::from)
+            ),
             "{case}"
         );
         assert_eq!(lab.files(), ["mistyped.iso"], "{case}");
@@ -368,7 +375,7 @@ async fn a_file_whose_digest_does_not_match_is_fetched_again_when_the_user_says_
     let shelf = Shelf::new(wrong);
     let (lab, records) = lab();
     let mut request = lab.request(&shelf.server.url("/release.iso"));
-    request.expected_sha256 = Sha256Digest::from_hex(&right.sha256_hex());
+    request.reference = Sha256Digest::from_hex(&right.sha256_hex()).map(Reference::from);
 
     let waiting = lab.run(request).await;
     assert_eq!(waiting.attention().0, AttentionKind::DigestMismatch);
@@ -396,8 +403,8 @@ async fn a_file_whose_digest_does_not_match_is_fetched_again_when_the_user_says_
         (DownloadState::Completed, IntegrityLevel::HashVerified, 1)
     );
     assert_eq!(
-        record.sha256.map(|digest| digest.to_string()),
-        Some(right.sha256_hex())
+        record.digest.map(|digest| digest.to_string()),
+        Some(format!("sha-256:{}", right.sha256_hex()))
     );
     assert_eq!(
         happened(&records, id),

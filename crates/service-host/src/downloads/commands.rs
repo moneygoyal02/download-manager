@@ -11,13 +11,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use download_engine::{
-    Credentials, DownloadId, NotRemoved, PARTIAL_EXTENSION, Removal, remove_completed_file,
-    remove_partial_file,
+    Credentials, DigestAlgorithm, DownloadId, NotRead, NotRemoved, PARTIAL_EXTENSION, Removal,
+    digest_of_completed_file, remove_completed_file, remove_partial_file,
 };
 use ipc_protocol::{
-    Answer, AnswerKind, AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorBody, ErrorCode,
-    GetParams, IdsResult, ListParams, ListResult, RefreshUrlParams, RefusedId, RemoveParams, ResolveParams,
-    UpdateClear, UpdateParams,
+    Answer, AnswerKind, AttentionKind, ComputeDigestParams, ComputedDigest, ConflictPolicy, DigestOrigin,
+    DownloadState, ErrorBody, ErrorCode, GetParams, IdsResult, ListParams, ListResult, RefreshUrlParams,
+    RefusedId, RemoveParams, ResolveParams, UpdateClear, UpdateParams,
 };
 use serde_json::Value;
 use storage::{DownloadPatch, DownloadRow, Durability, ListOrder, ListQuery, ListSort, Occasion};
@@ -211,6 +211,44 @@ fn left_on_the_disk(row: &DownloadRow, delete_file: bool) -> Result<Vec<Left>, E
         left.push(Left::Completed(folder.join(&row.file_name), row.downloaded_size));
     }
     Ok(left)
+}
+
+/// The file a download completed, as its record names it: where it is, and how many bytes it
+/// had when the download completed it.
+///
+/// # Errors
+///
+/// `conflict` for a download that is not complete, and for a record that does not say which
+/// file it completed.
+fn completed_file(row: &DownloadRow) -> Result<(PathBuf, u64), ErrorBody> {
+    if row.status != DownloadState::Completed {
+        return Err(ErrorBody::conflict(format!(
+            "download {} is `{}`: the digest of a file is computed when its download has completed it",
+            row.id, row.status
+        )));
+    }
+    let folder = Path::new(&row.destination);
+    if !folder.is_absolute() || !is_one_name(&row.file_name) {
+        return Err(ErrorBody::conflict(format!(
+            "the record of download {} does not say which file it completed; nothing is read",
+            row.id
+        )));
+    }
+    Ok((folder.join(&row.file_name), row.downloaded_size))
+}
+
+/// Why the file a download completed was not read, as a refusal. Nothing of a path is in it.
+fn not_read(id: u64, why: &NotRead) -> ErrorBody {
+    match why {
+        NotRead::Refused(error) => ErrorBody::new(
+            ErrorCode::FsPermission,
+            format!("the file of download {id} could not be read: {error}"),
+        ),
+        // What is under the name by now is not the file the download left.
+        not_the_file => ErrorBody::conflict(format!(
+            "the digest of the file of download {id} is not computed: {not_the_file}"
+        )),
+    }
 }
 
 /// Removes what a download left. Blocks.
@@ -746,10 +784,23 @@ impl Service {
             patch = patch.conflict_policy(policy);
         }
         if let Some(digest) = params.digest.as_deref() {
+            // The user's from here on, whatever the download was to be compared with before:
+            // a digest its server stated, or one that was found in a list.
             let digest = digest_text(digest_of("digest", digest)?);
             patch = patch.expected_digest(Some((digest.as_str(), DigestOrigin::User)));
         } else if clears_the_digest {
             patch = patch.expected_digest(None);
+        }
+        // A download that waits because its file did not have the digest it should have is
+        // answered by a digest that is given now: the file is on the disk, whole, and is
+        // compared again, with this one (docs/roadmap.md, D63). It either is the file that was
+        // asked for after all, or the download waits again. A digest that is taken away
+        // answers nothing: the download goes on waiting for one of its two answers (D66).
+        let checks_again = params.digest.is_some()
+            && row.status == DownloadState::NeedsAttention
+            && row.attention_kind == Some(AttentionKind::DigestMismatch);
+        if checks_again {
+            patch = patch.status(DownloadState::Queued).error(None).attention(None);
         }
         if params.file_name.is_some() || params.folder.is_some() || clears_the_name {
             if row.part_path.is_some() || row.downloaded_size > 0 {
@@ -791,7 +842,82 @@ impl Service {
             let limit = limit.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX));
             self.tell(id, Tell::Limit(limit));
         }
+        if checks_again {
+            // The file is on the disk and needs no connection: it goes before the others, and
+            // is read when its turn comes.
+            self.waiting.push(id, Rank::Finishing, true);
+            self.give_places().await;
+        }
         encode(rows::summary(&row))
+    }
+
+    /// `downloads.compute_digest`: the SHA-256 of the file a download completed, read from the
+    /// disk on request (docs/phase-5a-plan.md, section 4.2). It reads a whole file, so it is
+    /// answered beside this task.
+    ///
+    /// The file is the one the record names: this name, in this folder. It is read only if it
+    /// is still a file of its own and of the size the download left, and never through a link:
+    /// what is under the name by now may be somebody else's, and its digest would be shown as
+    /// this download's.
+    ///
+    /// What is answered is a computed value: it says what the file is now, and verifies
+    /// nothing. The integrity on record stays what the download reached. A download that was
+    /// compared with no digest keeps the value as the digest that was computed of its file; one
+    /// that was compared with a digest keeps the one it was compared with.
+    pub(super) async fn compute_digest(&mut self, params: ComputeDigestParams, respond: Responder) {
+        let id = params.id;
+        let row = match self.rows_at_rest(&[id]).await {
+            Ok(mut rows) => rows.pop().flatten(),
+            Err(error) => {
+                respond.answer(Err(error));
+                return;
+            }
+        };
+        let Some(row) = row else {
+            respond.answer(Err(ErrorBody::not_found(id)));
+            return;
+        };
+        let (path, bytes) = match completed_file(&row) {
+            Ok(file) => file,
+            Err(error) => {
+                respond.answer(Err(error));
+                return;
+            }
+        };
+        let is_kept = row.expected_digest.is_none();
+        let database = Arc::clone(&self.database);
+        let faults = self.faults.clone();
+        self.beside(async move {
+            let read = tokio::task::spawn_blocking(move || {
+                digest_of_completed_file(&path, bytes, DigestAlgorithm::Sha256)
+            })
+            .await;
+            let answer = match read {
+                Ok(Ok(digest)) => {
+                    let digest = digest_text(digest);
+                    let kept = if is_kept {
+                        let computed = DownloadPatch::new().actual_digest(Some(digest.as_str()));
+                        database
+                            .update_downloads(vec![(row.id, computed)], Durability::Full)
+                            .await
+                            .map(|written| written.into_iter().next().flatten().is_some())
+                    } else {
+                        Ok(true)
+                    };
+                    match kept {
+                        Ok(true) => encode(ComputedDigest { id, digest }),
+                        // Removed while its file was read.
+                        Ok(false) => Err(ErrorBody::not_found(id)),
+                        Err(error) => Err(faults.internal("downloads.compute_digest", &error)),
+                    }
+                }
+                Ok(Err(why)) => Err(not_read(id, &why)),
+                Err(error) => Err(faults.internal("downloads.compute_digest", &error)),
+            };
+            // Let go of before the answer is given, as after a list.
+            drop(database);
+            respond.answer(answer);
+        });
     }
 
     /// `downloads.list`: a window of the downloads on record. It is read on the connection

@@ -6,6 +6,7 @@
 
 mod adding;
 mod commands;
+mod digest;
 mod downloads;
 mod envelope;
 mod error;
@@ -25,6 +26,7 @@ pub use commands::{
     ModeChanged, RefreshUrlParams, RefusedId, RemoveParams, ResolveParams, SetModeParams, ShutdownParams,
     ShutdownResult, UpdateParams,
 };
+pub use digest::{Digest, DigestAlgorithm};
 pub use downloads::{
     AnswerKind, AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, HistoryKind, IdentityStrength,
     IntegrityLevel, ListOrder, ListSort, Priority, RangeSupport, ResourceMode, ShutdownMode, UpdateClear,

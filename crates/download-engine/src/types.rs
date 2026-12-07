@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use ipc_protocol::{
-    AttentionKind, ConflictPolicy, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, RangeSupport,
+    AttentionKind, ConflictPolicy, Digest, DigestOrigin, DownloadState, ErrorCode, IdentityStrength,
+    IntegrityLevel, RangeSupport,
 };
 use network_manager::{ConnectionRecord, NetworkError, RequestOrigin, TrustSummary};
 use platform_services::OriginMark;
@@ -18,6 +19,57 @@ use segment_manager::{PoolStatistics, Sha256Digest, WriteFailure};
 /// given.
 pub const LARGEST_FILE: u64 = ipc_protocol::MAX_SAFE_INTEGER;
 
+/// The digest the finished file must have, and where it came from
+/// (docs/download-engine.md, section 11).
+///
+/// A download has at most one. What the user gave, by itself or as the text of a checksum
+/// file, decides whether the file is the one that was asked for. Where the user gave none, the
+/// strongest digest that the server states with the file is taken: it shows that the file
+/// arrived and was stored as the server holds it, and not that the server is honest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reference {
+    pub digest: Digest,
+    pub origin: DigestOrigin,
+}
+
+impl Reference {
+    /// A digest the user gave.
+    pub const fn of_the_user(digest: Digest) -> Self {
+        Self {
+            digest,
+            origin: DigestOrigin::User,
+        }
+    }
+
+    /// A digest that was found in the text of a checksum file the user supplied.
+    pub const fn of_a_checksum_text(digest: Digest) -> Self {
+        Self {
+            digest,
+            origin: DigestOrigin::ChecksumText,
+        }
+    }
+
+    /// A digest a server stated with the file.
+    pub const fn of_the_server(digest: Digest) -> Self {
+        Self {
+            digest,
+            origin: DigestOrigin::Server,
+        }
+    }
+
+    /// Whether the user stands behind it, and not only the server the file comes from.
+    pub fn is_the_users(&self) -> bool {
+        self.origin != DigestOrigin::Server
+    }
+}
+
+impl From<Sha256Digest> for Reference {
+    /// A SHA-256 the user gave.
+    fn from(digest: Sha256Digest) -> Self {
+        Self::of_the_user(digest.into())
+    }
+}
+
 /// Everything the engine is told about a download.
 #[derive(Debug, Clone)]
 pub struct DownloadRequest {
@@ -27,8 +79,9 @@ pub struct DownloadRequest {
     pub destination: PathBuf,
     /// The name the user wants. Without one the server's proposal or the address decides.
     pub file_name: Option<String>,
-    /// The SHA-256 the finished file must have.
-    pub expected_sha256: Option<Sha256Digest>,
+    /// The digest the finished file must have. Without one, the download takes the strongest
+    /// digest its server states with the file, if it states one.
+    pub reference: Option<Reference>,
     /// What to do when a file of that name exists.
     pub conflict: ConflictPolicy,
     /// Who asked: decides which addresses the download may reach.
@@ -55,7 +108,7 @@ impl DownloadRequest {
             url: url.into(),
             destination: destination.into(),
             file_name: None,
-            expected_sha256: None,
+            reference: None,
             conflict: ConflictPolicy::Ask,
             origin: RequestOrigin::Typed,
             referrer: None,
@@ -215,8 +268,9 @@ pub struct Completed {
     pub bytes: u64,
     /// The integrity the download actually reached.
     pub integrity: IntegrityLevel,
-    /// The digest of the file, if one was computed.
-    pub sha256: Option<Sha256Digest>,
+    /// The digest of the file, if one was computed: of the algorithm of the digest the file
+    /// was compared with.
+    pub digest: Option<Digest>,
     /// Whether the file carries the operating system's mark for downloaded files.
     pub origin_mark: OriginMark,
 }
