@@ -104,6 +104,28 @@ cpufeatures    # asks the processor whether it has instructions for SHA-256
 unicode-normalization  # one way of writing each accented letter in a file name (docs/security.md, section 5, step 3). Tables and arithmetic only
 tinyvec                # small vectors for unicode-normalization
 
+# The cipher of the stored credentials (storage, behind its feature `secrets`; docs/roadmap.md, D50,
+# and docs/security.md, section 8). These were crates of network-manager alone until Phase 5A, where
+# they do the cryptography of TLS; they are the same versions. None of them can open a connection
+# or start a program
+ring       # AES-256-GCM for the stored credentials, and random numbers from the system for their key and their nonces. The one crate here with native code; on Windows it links objects it ships prebuilt
+untrusted  # part of ring: reading untrusted input
+getrandom  # random numbers from the operating system, for ring
+zeroize    # wipes a key, a user and a password from memory when they are let go of
+
+# Present in the graph for platforms this project does not build for, or for an older version of a
+# crate above. Never compiled on its own account
+windows-targets          # import libraries for the older windows-sys that ring names
+windows_aarch64_gnullvm  # part of windows-targets
+windows_aarch64_msvc     # part of windows-targets
+windows_i686_gnu         # part of windows-targets
+windows_i686_gnullvm     # part of windows-targets
+windows_i686_msvc        # part of windows-targets
+windows_x86_64_gnu       # part of windows-targets
+windows_x86_64_gnullvm   # part of windows-targets
+windows_x86_64_msvc      # part of windows-targets
+wasi                     # WASI only: part of getrandom, and of mio in network-manager
+
 # -------------------------------------------------------------------------------------------------
 # Crates that only the harness `dlm-engine` may be built from, and the features it may ask of a
 # crate that the [crates] section pins more tightly. The harness is a program, judged like a
@@ -177,14 +199,11 @@ stable_deref_trait   # part of yoke
 synstructure         # macro support for the derive crates above; runs at build time
 
 # TLS and certificates (docs/roadmap.md, D19)
-rustls = ring, std, tls12  # TLS 1.2 and 1.3, with ring as the only cryptography provider
+rustls = ring, std, tls12  # TLS 1.2 and 1.3, with ring as the only cryptography provider. `ring`, and what it is
+                           # built from, are in [crates] since Phase 5A: `storage` seals the stored credentials with it
 rustls-pki-types           # the types of certificates and keys
 rustls-webpki              # certificate checking, done by rustls itself: it contacts nobody
-ring                       # cryptography. The one crate here with native code; on Windows it links objects it ships prebuilt
-untrusted                  # part of ring: reading untrusted input
 subtle                     # constant-time comparisons for rustls
-zeroize                    # wipes key material from memory
-getrandom                  # random numbers from the operating system, for ring
 tokio-rustls = tls12       # joins rustls to a socket: the TLS handshake and the encrypted stream
 webpki-roots               # Mozilla's list of certificate authorities, compiled in. CDLA-Permissive-2.0: see xtask/baselines/licences.txt
 rustls-native-certs        # reads the operating system's list of certificate authorities. It reads a local store and contacts nobody
@@ -207,16 +226,3 @@ tokio = default, libc, mio, net, rt, socket2, sync, time, windows-sys  # the run
 mio = net, os-ext, os-poll  # tokio's event loop with sockets
 socket2 = all               # socket options for hyper-util's connector and for tokio
 windows-sys = Wdk, Wdk_Foundation, Wdk_Storage, Wdk_Storage_FileSystem, Wdk_System, Wdk_System_IO, Win32, Win32_Foundation, Win32_Networking, Win32_Networking_WinSock, Win32_Security, Win32_Security_Authentication, Win32_Security_Authentication_Identity, Win32_Security_Credentials, Win32_Security_Cryptography, Win32_Storage, Win32_Storage_FileSystem, Win32_System, Win32_System_IO, Win32_System_LibraryLoader, Win32_System_Memory, Win32_System_Pipes, Win32_System_SystemInformation, Win32_System_SystemServices, Win32_System_Threading, Win32_System_WindowsProgramming, default  # Windows declarations: sockets for mio and socket2, the certificate store for schannel. Calling any of it needs `unsafe`, which no file of this project but platform-services' windows.rs may contain
-
-# Present in the graph for platforms this project does not build for, or for an older version of a
-# crate above. Never compiled on its own account
-windows-targets                   # import libraries for the older windows-sys that ring names
-windows_aarch64_gnullvm           # part of windows-targets
-windows_aarch64_msvc              # part of windows-targets
-windows_i686_gnu                  # part of windows-targets
-windows_i686_gnullvm              # part of windows-targets
-windows_i686_msvc                 # part of windows-targets
-windows_x86_64_gnu                # part of windows-targets
-windows_x86_64_gnullvm            # part of windows-targets
-windows_x86_64_msvc               # part of windows-targets
-wasi                              # WASI only: part of getrandom and mio

@@ -228,7 +228,7 @@ fn patch(change: &Change) -> Result<DownloadPatch, StorageError> {
 ///
 /// If a digest on record is not one the engine can read.
 pub fn record(stored: DownloadRecord) -> Result<Record, RecordError> {
-    let DownloadRecord { row, segments } = stored;
+    let DownloadRecord { row, segments, .. } = stored;
     record_of(row, segments.iter().map(part).collect())
 }
 

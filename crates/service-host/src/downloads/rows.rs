@@ -79,6 +79,8 @@ pub(crate) fn detail(record: &DownloadRecord, history: &[EventRow]) -> DownloadD
             .map(|(digest, origin)| ReferenceDigest { digest, origin }),
         computed_digest: row.actual_digest.clone(),
         private_allowed: row.private_allowed,
+        // That a user and a password are stored, and nothing of them.
+        credentials_stored: record.credentials_stored,
     }
 }
 
@@ -298,6 +300,7 @@ mod tests {
                     completed: 500,
                 },
             ],
+            credentials_stored: false,
         };
         let event = |id: i64, kind: HistoryKind, details: Option<&str>| EventRow {
             id,
@@ -377,6 +380,13 @@ mod tests {
             })
         );
         assert_eq!(said.computed_digest, None);
+        // That a user and a password are stored is said as the record says it.
+        assert!(!said.credentials_stored);
+        let with_a_secret = DownloadRecord {
+            credentials_stored: true,
+            ..record
+        };
+        assert!(detail(&with_a_secret, &history).credentials_stored);
     }
 
     #[test]
@@ -384,6 +394,7 @@ mod tests {
         let record = DownloadRecord {
             row: row(),
             segments: Vec::new(),
+            credentials_stored: false,
         };
         let event = |id: i64, kind: HistoryKind, details: Option<&str>| EventRow {
             id,

@@ -14,4 +14,11 @@ schema_version: number, paths: PathsInfo,
 /**
  * The resource mode the engine is in. Left out by an engine that runs no downloads.
  */
-mode?: ResourceMode, };
+mode?: ResourceMode,
+/**
+ * Whether this engine keeps the user and the password of a download for its next run:
+ * sealed in its database, under a key that this system keeps for its user. `false` where
+ * it does not: they are then held in memory until the engine ends, and a download that
+ * needs them asks again after that. Left out by an engine that runs no downloads.
+ */
+credentials_kept?: boolean, };

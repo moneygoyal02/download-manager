@@ -4,7 +4,9 @@
 //! The service puts a download on record itself: it checks what was asked with the engine, as a
 //! download checks it before its first request, and writes the record, with the priority and
 //! the state that are not the engine's to know. The engine then runs the download by taking it
-//! up. What is no part of a record, a user and a password, goes to the engine and nowhere else.
+//! up. What is no part of a record, a user and a password, goes to the engine, which asks the
+//! server with them; and, where a key is kept for it, into the database, sealed, in the write
+//! that puts the download on record (`secrets.rs`).
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -19,6 +21,7 @@ use ipc_protocol::{
 };
 use serde_json::Value;
 
+use super::secrets::to_be_stored;
 use super::waiting::Rank;
 use super::{Service, encode, rows, unsigned};
 use crate::records::new_download;
@@ -296,11 +299,21 @@ impl Service {
                 })
             })
             .collect();
+        // A user and a password are stored with their download, sealed, in the same write:
+        // where a key is kept for it. Where none is, they are the engine's for this run only.
+        let stored = if credentials.iter().any(Option::is_some) && self.can_store_a_secret().await {
+            credentials
+                .iter()
+                .map(|credentials| credentials.as_ref().map(to_be_stored))
+                .collect()
+        } else {
+            Vec::new()
+        };
         let added = if new.is_empty() {
             Vec::new()
         } else {
             self.database
-                .add_downloads(new)
+                .add_downloads_with_credentials(new, stored)
                 .await
                 .map_err(|error| self.faults.internal("putting downloads on record", &error))?
         };

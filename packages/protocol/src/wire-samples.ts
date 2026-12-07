@@ -172,7 +172,8 @@ export const results = {
     schema_version: 1,
     paths: folders,
   } satisfies Result<"engine.info">,
-  // One that runs them says which mode it is in, and lists the capability.
+  // One that runs them says which mode it is in, lists the capability, and says whether the
+  // user and the password of a download are kept for its next run.
   info: {
     engine_version: "0.1.0",
     protocol: 1,
@@ -180,6 +181,7 @@ export const results = {
     schema_version: 1,
     paths: folders,
     mode: "economy",
+    credentials_kept: true,
   } satisfies Result<"engine.info">,
   probe: {
     file_name: "file.iso",
@@ -217,6 +219,7 @@ export const results = {
     retry_count: 0,
     conflict_policy: "ask",
     private_allowed: false,
+    credentials_stored: false,
   } satisfies Result<"downloads.get">,
   get: {
     download: fullRow,
@@ -248,6 +251,8 @@ export const results = {
     reference_digest: { digest, origin: "checksum_text" },
     computed_digest: digest,
     private_allowed: true,
+    // That a user and a password are stored is said; what they are has no field.
+    credentials_stored: true,
   } satisfies Result<"downloads.get">,
   getOfADownloadWithMoreToSay: {
     download: plainRow,
@@ -258,6 +263,7 @@ export const results = {
     retry_count: 0,
     conflict_policy: "ask",
     private_allowed: false,
+    credentials_stored: false,
   } satisfies Result<"downloads.get">,
   pause: {
     accepted: [17, 19],

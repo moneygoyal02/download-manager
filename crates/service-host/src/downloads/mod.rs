@@ -29,6 +29,7 @@
 mod adding;
 mod commands;
 mod rows;
+mod secrets;
 mod waiting;
 
 use std::collections::{HashMap, HashSet};
@@ -50,6 +51,7 @@ use tokio::task::JoinSet;
 
 use crate::records::SqliteRecords;
 use crate::router::{Responder, RouterMessage};
+pub(crate) use secrets::Secrets;
 use waiting::{Next, Rank, Waiting};
 
 /// How long the end of the service waits for what it cannot go on without: the downloads to
@@ -65,6 +67,8 @@ pub(crate) struct Setup {
     pub(crate) config: EngineConfig,
     pub(crate) environment: Environment,
     pub(crate) database: Arc<Database>,
+    /// What is known of the key under which credentials are stored.
+    pub(crate) secrets: Secrets,
     /// Set to `true` when the service has ended and the database is closed.
     pub(crate) ended: watch::Sender<bool>,
 }
@@ -189,6 +193,9 @@ struct Service {
     new_addresses: HashSet<u64>,
     /// What is being answered beside this task: a preflight, a list, one download.
     side_tasks: JoinSet<()>,
+    /// The key under which the user and the password of a download are stored, and who keeps
+    /// it ([`secrets`]).
+    secrets: Secrets,
     ending: Option<Ending>,
     /// Told when the service has ended and the database is closed.
     say_ended: watch::Sender<bool>,
@@ -207,6 +214,7 @@ pub(crate) async fn run(
         config,
         environment,
         database,
+        secrets,
         ended: say_ended,
     } = setup;
     // Asked for before anything is written: the first thing told is the first thing written.
@@ -228,6 +236,7 @@ pub(crate) async fn run(
         numbers_wanted: false,
         new_addresses: HashSet::new(),
         side_tasks: JoinSet::new(),
+        secrets,
         ending: None,
         say_ended,
         broken: None,
@@ -331,10 +340,13 @@ impl Service {
         }
     }
 
-    /// What a start does before anything is served: the records of the run before are sorted
+    /// What a start does before anything is served: the engine is given the credentials that
+    /// are stored ([`secrets`]), the records of the run before are sorted
     /// (docs/download-engine.md, section 9), and everything that is to run gets its place in
     /// the line ([`line_of_a_start`]).
     async fn start_up(&mut self) {
+        // First: a download that is taken up below asks its server with them.
+        self.take_up_the_secrets().await;
         let recovered = match self.engine.recover().await {
             Ok(recovered) => recovered,
             Err(error) => {
@@ -481,6 +493,11 @@ impl Service {
             && failure.code == ErrorCode::Internal
         {
             self.note_an_end_without_a_record(end.id, &failure.detail).await;
+        }
+        if matches!(end.outcome, Outcome::Completed(_)) {
+            // A download that is complete asks no server anything any more. What was stored
+            // for it went with the write that said so; what the engine held goes here.
+            self.engine.forget_credentials(DownloadId::new(number(end.id)));
         }
         if let Some(delete_file) = active.remove {
             self.remove_what_was_stopped_for_it(end.id, delete_file).await;

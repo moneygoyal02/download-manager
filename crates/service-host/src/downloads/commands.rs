@@ -23,6 +23,7 @@ use serde_json::Value;
 use storage::{DownloadPatch, DownloadRow, Durability, ListOrder, ListQuery, ListSort, Occasion};
 
 use super::adding::{absolute_folder, digest_of, file_name_of, refusal};
+use super::secrets::to_be_stored;
 use super::waiting::{How, Rank};
 use super::{Service, Tell, encode, number, rows};
 use crate::records::digest_text;
@@ -393,8 +394,9 @@ impl Service {
     /// - "try again", a user and a password, "rename", "overwrite", "start over", "allow" and
     ///   "keep anyway" put the download back in the line, where it waits for a place like any
     ///   other. A policy for a file of the same name, and the word for the local network, are
-    ///   on record from here on. A user and a password are the engine's to keep. That the file
-    ///   is to start over, or to be kept as it is, waits with the download for its turn.
+    ///   on record from here on. A user and a password are the engine's to ask with, and are
+    ///   stored sealed, in the same write, where a key is kept for it (`secrets.rs`). That the
+    ///   file is to start over, or to be kept as it is, waits with the download for its turn.
     /// - "skip" leaves the file that is there and the download at rest: it is `stopped`, as a
     ///   download is that meets such a file under the policy `skip`.
     pub(super) async fn resolve(&mut self, params: ResolveParams) -> Result<Value, ErrorBody> {
@@ -461,6 +463,12 @@ impl Service {
         } else {
             DownloadState::Stopped
         });
+        // The user and the password that were given take the place of what was stored.
+        if let Some(credentials) = &credentials
+            && self.can_store_a_secret().await
+        {
+            patch = patch.credentials(to_be_stored(credentials));
+        }
 
         let written = self
             .database
@@ -496,6 +504,11 @@ impl Service {
     /// What the download has fetched is kept. The first time it asks the new address, it finds
     /// out as every download that is taken up does whether the file there is the one it holds
     /// part of; if that is not shown, it waits again, and the user says whether to start over.
+    ///
+    /// A user and a password follow the address, in memory and in what is stored: those that
+    /// are written into the new address take the place of what was kept; an address that
+    /// names none and leads to the same party leaves them; one that leads to another party
+    /// takes them away, because they were given for the first.
     pub(super) async fn refresh_url(&mut self, params: RefreshUrlParams) -> Result<Value, ErrorBody> {
         let id = params.id;
         let row = self
@@ -536,6 +549,18 @@ impl Service {
             .happened(Occasion::NewAddress);
         if goes_on {
             patch = patch.status(DownloadState::Queued).error(None).attention(None);
+        }
+        // What is stored of a user and a password follows the address, as what the engine
+        // holds in memory does (`Engine::take_new_address`).
+        if let Some(credentials) = address.credentials().map(to_be_stored) {
+            patch = if self.can_store_a_secret().await {
+                patch.credentials(credentials)
+            } else {
+                // Nothing can be stored here, and what was stored was given with the old address.
+                patch.without_credentials()
+            };
+        } else if !address.same_origin() {
+            patch = patch.without_credentials();
         }
         let written = self
             .database

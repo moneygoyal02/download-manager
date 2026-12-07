@@ -159,4 +159,8 @@ pub struct DownloadDetail {
     pub computed_digest: Option<String>,
     /// The user let this one download reach the local network.
     pub private_allowed: bool,
+    /// Whether a user and a password are stored for the download, sealed, so that it goes on
+    /// with them after the engine was started again. That they are stored is all that is said
+    /// of them: no answer and no event carries a credential back.
+    pub credentials_stored: bool,
 }

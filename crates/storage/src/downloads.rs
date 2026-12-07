@@ -4,6 +4,10 @@
 //! Everything here is metadata in typed values: text with a limit in bytes, whole numbers, and
 //! words of the vocabulary of `ipc-protocol`. There is no way to hand the content of a file to this
 //! module, and the tables could not hold it (section 3.1).
+//!
+//! A record holds no secret. The user and the password of a download are written beside it,
+//! sealed, in a table of their own (`secrets.rs`), by the write that adds the download or by a
+//! patch that names them; the record says that they are stored, and no more.
 
 use ipc_protocol::{
     AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel,
@@ -14,6 +18,7 @@ use rusqlite::{Connection, OptionalExtension, Row, Transaction, params, params_f
 
 use crate::StorageError;
 use crate::events::{self, EventKind, Occasion, StateChange};
+use crate::secrets::{self, Credentials, Seal, SecretChange};
 
 /// The limit in bytes of every column of `downloads` that takes text from outside
 /// (docs/database.md, section 3.1). The table has the same limits as constraints; a test compares
@@ -233,6 +238,9 @@ pub struct DownloadRecord {
     pub row: DownloadRow,
     /// In the order of the file.
     pub segments: Vec<SegmentRow>,
+    /// Whether a user and a password are stored for the download, sealed. That they are is all
+    /// a record says of them (docs/phase-5a-plan.md, section 4.6).
+    pub credentials_stored: bool,
 }
 
 /// What the start of an engine found of the run before it (docs/database.md, section 8).
@@ -261,6 +269,8 @@ pub struct DownloadPatch {
     /// What happened beside a change of state: each is a row of `events`, written before the
     /// row of the state, which it explains.
     happened: Vec<Occasion>,
+    /// What becomes of the secret of the download with this write.
+    secret: Option<SecretChange>,
 }
 
 fn text(value: &str) -> Value {
@@ -290,7 +300,27 @@ impl DownloadPatch {
 
     /// Whether nothing would be written.
     pub fn is_empty(&self) -> bool {
-        self.columns.is_empty() && self.segments.is_none() && self.happened.is_empty()
+        self.columns.is_empty()
+            && self.segments.is_none()
+            && self.happened.is_empty()
+            && self.secret.is_none()
+    }
+
+    /// A user and a password for the server of the download. They are sealed and stored in the
+    /// transaction of this patch, in place of what was stored for the download, or the patch
+    /// is not written at all: a database that has no key refuses it
+    /// ([`StorageError::NoKey`]). Nothing of them is written anywhere else.
+    #[must_use]
+    pub fn credentials(mut self, credentials: Credentials) -> Self {
+        self.secret = Some(SecretChange::Store(credentials));
+        self
+    }
+
+    /// What is stored of a user and a password for the download goes with this write.
+    #[must_use]
+    pub fn without_credentials(mut self) -> Self {
+        self.secret = Some(SecretChange::Remove);
+        self
     }
 
     /// Something happened to the download that its history keeps beside its states. It is
@@ -686,21 +716,32 @@ fn written(transaction: &Transaction<'_>, id: i64) -> Result<DownloadRow, Storag
 /// ever given, and the transaction that gives it writes down how far the numbers have come. The
 /// table by itself would give the number after the highest it holds, and so give a number again
 /// whose download was the newest and has been removed, in this run or in an earlier one.
+///
+/// **A download and its secret are on record together, or neither is.** Each download whose
+/// place in `credentials` holds a user and a password has them sealed by `sealer` and stored
+/// with it, in the same transaction. A place that holds nothing, or that is not there, is a
+/// download without a secret; a secret where there is nothing to seal it with refuses the
+/// whole call ([`StorageError::NoKey`]).
 pub(crate) fn add(
     connection: &mut Connection,
     new: &[NewDownload],
+    credentials: &[Option<Credentials>],
+    sealer: Option<&dyn Seal>,
     now: i64,
 ) -> Result<Vec<DownloadRow>, StorageError> {
     with_durability(connection, Durability::Full, |connection| {
         let transaction = connection.transaction()?;
         let mut id = highest_number_given(&transaction)?;
         let mut rows = Vec::with_capacity(new.len());
-        for one in new {
+        for (place, one) in new.iter().enumerate() {
             id = id.checked_add(1).ok_or(StorageError::OutOfRange {
                 column: "id",
                 value: u64::MAX,
             })?;
             insert(&transaction, id, one, now)?;
+            if let Some(Some(credentials)) = credentials.get(place) {
+                secrets::store_for_download(&transaction, sealer, id, credentials)?;
+            }
             rows.push(written(&transaction, id)?);
         }
         if !rows.is_empty() {
@@ -717,6 +758,7 @@ fn apply(
     transaction: &rusqlite::Transaction<'_>,
     id: i64,
     patch: &DownloadPatch,
+    sealer: Option<&dyn Seal>,
     now: i64,
 ) -> Result<bool, StorageError> {
     patch.check_limits()?;
@@ -760,6 +802,21 @@ fn apply(
         events::insert(transaction, Some(id), EventKind::State, Some(&details), now)?;
     }
 
+    // The secret of the download, with the same write.
+    match &patch.secret {
+        Some(SecretChange::Store(credentials)) => {
+            secrets::store_for_download(transaction, sealer, id, credentials)?;
+        }
+        Some(SecretChange::Remove) => secrets::remove_for_download(transaction, id)?,
+        None => {}
+    }
+    // A download that is complete asks no server anything any more: what was stored for it
+    // goes in the write that says so, whoever makes that write
+    // (docs/phase-5a-plan.md, section 4.6).
+    if patch.state == Some(DownloadState::Completed) {
+        secrets::remove_for_download(transaction, id)?;
+    }
+
     if let Some(segments) = &patch.segments {
         transaction.execute("DELETE FROM segments WHERE download_id = ?1", params![id])?;
         let mut insert = transaction.prepare_cached(
@@ -789,17 +846,22 @@ fn apply(
 /// none if one of them cannot be written. Returns, for each, the row as the write left it, read
 /// in the transaction that wrote it; `None` for a download that was not there, or not in the
 /// generation its patch asked for.
+///
+/// A patch that names a user and a password has them sealed by `sealer`. Where there is nothing
+/// to seal them with, the patch is refused ([`StorageError::NoKey`]), and no patch of the call
+/// is written.
 pub(crate) fn update(
     connection: &mut Connection,
     changes: &[(i64, DownloadPatch)],
     durability: Durability,
+    sealer: Option<&dyn Seal>,
     now: i64,
 ) -> Result<Vec<Option<DownloadRow>>, StorageError> {
     with_durability(connection, durability, |connection| {
         let transaction = connection.transaction()?;
         let mut rows = Vec::with_capacity(changes.len());
         for (id, patch) in changes {
-            rows.push(if apply(&transaction, *id, patch, now)? {
+            rows.push(if apply(&transaction, *id, patch, sealer, now)? {
                 Some(written(&transaction, *id)?)
             } else {
                 None
@@ -844,7 +906,8 @@ pub(crate) fn checkpoint(
     let transaction = connection.transaction()?;
     let mut applied = 0;
     for (id, patch) in checkpoints {
-        if apply(&transaction, *id, patch, now)? {
+        // A checkpoint says how far a file has come, and names no secret.
+        if apply(&transaction, *id, patch, None, now)? {
             applied += 1;
         }
     }
@@ -1062,7 +1125,12 @@ pub(crate) fn load(connection: &Connection, id: i64) -> Result<Option<DownloadRe
             completed: unsigned("completed_bytes", completed)?,
         });
     }
-    Ok(Some(DownloadRecord { row, segments }))
+    let credentials_stored = secrets::is_stored_for_download(connection, id)?;
+    Ok(Some(DownloadRecord {
+        row,
+        segments,
+        credentials_stored,
+    }))
 }
 
 /// The rows of the downloads of these numbers, in the order given. `None` for a number that is

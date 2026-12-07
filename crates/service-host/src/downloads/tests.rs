@@ -17,7 +17,8 @@ use test_support::{
 use tokio::sync::{mpsc, watch};
 
 use super::waiting::Rank;
-use super::{Setup, ToService, line_of_a_start, run};
+use super::{Secrets, Setup, ToService, line_of_a_start, run};
+use crate::keeping::NoStore;
 use crate::router::{Responder, RouterMessage};
 
 const KIB: u64 = 1024;
@@ -94,6 +95,8 @@ impl Bench {
         let setup = Setup {
             config,
             environment: Environment::system(None),
+            // Nobody keeps a key for this service: a user and a password stay in memory.
+            secrets: Secrets::begin(Arc::new(NoStore), &database),
             database: Arc::new(database),
             ended: say_ended,
         };

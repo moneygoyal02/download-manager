@@ -203,6 +203,12 @@ impl NewAddress {
         self.credentials.is_some()
     }
 
+    /// The user and the password that were written into it, for whoever keeps the credentials
+    /// of the download beside the engine. They are no part of the address a record holds.
+    pub const fn credentials(&self) -> Option<&Credentials> {
+        self.credentials.as_ref()
+    }
+
     /// Whether it leads to the party the download asked before: the same scheme, host and
     /// port. Credentials that were kept for the download belong to that party and to no other.
     pub const fn same_origin(&self) -> bool {

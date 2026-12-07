@@ -42,6 +42,12 @@ pub struct HostConfig {
     /// is put in force later replaces what a mode sets, and leaves the rest as it is here.
     #[cfg(feature = "engine")]
     pub engine: download_engine::EngineConfig,
+    /// Who keeps the key under which the user and the password of a download are stored, for
+    /// the user of this machine (docs/roadmap.md, D50). Where nobody does
+    /// ([`crate::keeping::NoStore`]), they are held in memory until the engine ends and are
+    /// stored nowhere.
+    #[cfg(feature = "engine")]
+    pub keeper: Arc<dyn crate::keeping::KeyKeeper>,
 }
 
 impl HostConfig {
@@ -54,6 +60,10 @@ impl HostConfig {
             cloud_sync_roots: cloud::cloud_sync_roots(),
             #[cfg(feature = "engine")]
             engine: download_engine::EngineConfig::default(),
+            // Until the keeping of the key that Windows offers is built (docs/roadmap.md,
+            // section 2.1), no system has a store: nothing is stored, on any of them.
+            #[cfg(feature = "engine")]
+            keeper: Arc::new(crate::keeping::NoStore),
         }
     }
 }
@@ -133,6 +143,10 @@ impl ServiceHost {
         let (service, ended) = {
             let (requests, asked) = mpsc::unbounded_channel();
             let (say_ended, ended) = tokio::sync::watch::channel(false);
+            // Before anything is served: the key, if one is kept, is the database's from here
+            // on, and whoever asks about the engine is told whether credentials are kept.
+            let secrets = crate::downloads::Secrets::begin(config.keeper, &database);
+            let credentials_kept = secrets.kept();
             // The engine's surroundings are the system's: its resolver, its clock and its
             // setting for proxies. Partial files that may not sit beside their destination go
             // into the data folder.
@@ -142,12 +156,14 @@ impl ServiceHost {
                 config: config.engine,
                 environment,
                 database: Arc::clone(&database),
+                secrets,
                 ended: say_ended,
             };
             runtime.spawn(crate::downloads::run(setup, router.clone(), asked));
             let service = router::Service {
                 requests,
                 ended: ended.clone(),
+                credentials_kept,
             };
             (service, ended)
         };

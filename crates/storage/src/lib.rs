@@ -2,7 +2,9 @@
 //!
 //! The database holds application metadata only: settings, since Phase 4C the record of each
 //! download and of the parts of its file that are on the disk for sure, and since Phase 5A what
-//! happened to a download, for the user to read. Queue information follows in later phases. It
+//! happened to a download, for the user to read, and the user and the password of a download or
+//! of the proxy, sealed under a key that is never in the database (`secrets.rs`). Queue
+//! information follows in later phases. It
 //! never holds the contents of downloaded files. Three things keep that true by construction:
 //!
 //! - the public functions accept typed records, never arbitrary bytes;
@@ -17,6 +19,8 @@
 //! ([`Database::watch_downloads`]): the thread that writes says so after each write, in the order
 //! of the writes, which is the only order in which two changes to one download can be told apart.
 
+#[cfg(feature = "secrets")]
+mod cipher;
 mod connection;
 mod downloads;
 mod error;
@@ -24,6 +28,7 @@ mod events;
 mod health;
 mod lists;
 mod migrations;
+mod secrets;
 mod settings;
 mod worker;
 
@@ -34,6 +39,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ipc_protocol::{Priority, Settings, SettingsPatch};
 use tokio::sync::mpsc;
 
+#[cfg(feature = "secrets")]
+pub use cipher::SecretKey;
 pub use downloads::{
     DownloadPatch, DownloadRecord, DownloadRow, Durability, NewDownload, Recovered, ReferenceDigest,
     RequestedBy, SegmentRow, TEXT_LIMITS, text_limit,
@@ -43,6 +50,8 @@ pub use events::{EVENT_DETAILS_LIMIT, EventKind, EventRetention, EventRow, Occas
 pub use health::Opened;
 pub use lists::{LIST_TEXT_LIMIT, LIST_WINDOW_LIMIT, ListOrder, ListQuery, ListSort, ListWindow};
 pub use migrations::LATEST_SCHEMA_VERSION;
+use secrets::Seal;
+pub use secrets::{Credentials, EngineSecret, ForgottenSecrets, OpenedSecrets, SECRET_FIELD_LIMIT};
 use worker::Worker;
 
 /// Something that was written of a download, as whoever listens is told of it
@@ -61,6 +70,9 @@ pub enum DownloadChange {
 /// Who listens to what is written of the downloads, if anybody does.
 type Listener = Arc<Mutex<Option<mpsc::UnboundedSender<DownloadChange>>>>;
 
+/// What seals and opens the secrets, once the database has been given its key.
+type KeptSeal = Arc<Mutex<Option<Arc<dyn Seal>>>>;
+
 pub struct Database {
     // Declared in the order they must stop: the reader first, so that the writer is the last
     // connection to close and can remove the write-ahead log.
@@ -69,6 +81,7 @@ pub struct Database {
     path: PathBuf,
     opened: Opened,
     listener: Listener,
+    sealer: KeptSeal,
 }
 
 impl Database {
@@ -97,7 +110,34 @@ impl Database {
             path: path.to_path_buf(),
             opened,
             listener: Listener::default(),
+            sealer: KeptSeal::default(),
         })
+    }
+
+    /// Hands the database the key its secrets are sealed under (docs/phase-5a-plan.md, section
+    /// 4.6). From now on a user and a password can be stored and opened. The key is held by
+    /// the cipher, in memory, and is written nowhere by this crate: whoever keeps it for the
+    /// user of this machine does that outside the database (docs/roadmap.md, D50).
+    ///
+    /// # Errors
+    ///
+    /// If the cipher does not take the key.
+    #[cfg(feature = "secrets")]
+    pub fn use_key(&self, key: &SecretKey) -> Result<(), StorageError> {
+        let sealer: Arc<dyn Seal> = Arc::new(cipher::Sealer::new(key)?);
+        *self.sealer.lock().unwrap_or_else(PoisonError::into_inner) = Some(sealer);
+        Ok(())
+    }
+
+    /// Whether the database has been given a key. Without one nothing is sealed and nothing
+    /// is opened, and a write that names a secret is refused ([`StorageError::NoKey`]).
+    pub fn has_key(&self) -> bool {
+        self.sealer().is_some()
+    }
+
+    /// What seals at this moment, for a write to use.
+    fn sealer(&self) -> Option<Arc<dyn Seal>> {
+        self.sealer.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
 
     /// From now on, whatever is written of a download is sent to the receiver that is returned:
@@ -172,11 +212,29 @@ impl Database {
     /// nothing, and never another download (docs/database.md, section 3.4; the fifth
     /// migration).
     pub async fn add_downloads(&self, new: Vec<NewDownload>) -> Result<Vec<DownloadRow>, StorageError> {
+        self.add_downloads_with_credentials(new, Vec::new()).await
+    }
+
+    /// As [`Database::add_downloads`], and each download whose place in `credentials` holds a
+    /// user and a password has them sealed and stored with it, in the same transaction: the
+    /// download and its secret are on record together, or neither is. A place that holds
+    /// nothing, or that is not there, is a download without a secret.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::NoKey`] if a secret is to be stored and the database has no key. No
+    /// download of the call is put on record then.
+    pub async fn add_downloads_with_credentials(
+        &self,
+        new: Vec<NewDownload>,
+        credentials: Vec<Option<Credentials>>,
+    ) -> Result<Vec<DownloadRow>, StorageError> {
         let now = unix_milliseconds();
         let listener = self.listener();
+        let sealer = self.sealer();
         self.writer
             .call(move |connection| {
-                let rows = downloads::add(connection, &new, now)?;
+                let rows = downloads::add(connection, &new, &credentials, sealer.as_deref(), now)?;
                 tell(listener.as_ref(), rows.iter().cloned().map(DownloadChange::Added));
                 Ok(rows)
             })
@@ -207,9 +265,10 @@ impl Database {
     ) -> Result<Vec<Option<DownloadRow>>, StorageError> {
         let now = unix_milliseconds();
         let listener = self.listener();
+        let sealer = self.sealer();
         self.writer
             .call(move |connection| {
-                let rows = downloads::update(connection, &changes, durability, now)?;
+                let rows = downloads::update(connection, &changes, durability, sealer.as_deref(), now)?;
                 tell(
                     listener.as_ref(),
                     rows.iter().flatten().cloned().map(DownloadChange::Updated),
@@ -321,6 +380,83 @@ impl Database {
             .await
     }
 
+    /// Opens the secret of every download that has one, under the key the database was given.
+    /// A sealed secret that does not open, because it was sealed under another key or for
+    /// another download or was changed, is removed in the same transaction and named: nothing
+    /// is kept that nobody can read.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::NoKey`] if the database has no key. Nothing is removed then: see
+    /// [`Database::forget_secrets`].
+    pub async fn open_download_secrets(&self) -> Result<OpenedSecrets, StorageError> {
+        let sealer = self.sealer().ok_or(StorageError::NoKey)?;
+        self.writer
+            .call(move |connection| secrets::open_for_downloads(connection, sealer.as_ref()))
+            .await
+    }
+
+    /// Stores a user and a password for download `id`, sealed, in place of what was stored for
+    /// it. Returns whether the download is on record: nothing is stored for one that is not.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::NoKey`] if the database has no key.
+    pub async fn store_download_secret(
+        &self,
+        id: i64,
+        credentials: Credentials,
+    ) -> Result<bool, StorageError> {
+        let patch = DownloadPatch::new().credentials(credentials);
+        self.update_download(id, patch, Durability::Full).await
+    }
+
+    /// Stores the secret `which` of the engine, sealed, in place of what was stored under that
+    /// name.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::NoKey`] if the database has no key.
+    pub async fn store_engine_secret(
+        &self,
+        which: EngineSecret,
+        credentials: Credentials,
+    ) -> Result<(), StorageError> {
+        let sealer = self.sealer();
+        self.writer
+            .call(move |connection| {
+                secrets::store_for_engine(connection, sealer.as_deref(), which, &credentials)
+            })
+            .await
+    }
+
+    /// The secret `which` of the engine, opened. `None` if none is stored, and if what is
+    /// stored does not open under the key the database was given: such a row is removed.
+    ///
+    /// # Errors
+    ///
+    /// [`StorageError::NoKey`] if the database has no key.
+    pub async fn engine_secret(&self, which: EngineSecret) -> Result<Option<Credentials>, StorageError> {
+        let sealer = self.sealer().ok_or(StorageError::NoKey)?;
+        self.writer
+            .call(move |connection| secrets::open_for_engine(connection, sealer.as_ref(), which))
+            .await
+    }
+
+    /// Removes the secret `which` of the engine. Returns whether one was stored.
+    pub async fn remove_engine_secret(&self, which: EngineSecret) -> Result<bool, StorageError> {
+        self.writer
+            .call(move |connection| secrets::remove_for_engine(connection, which))
+            .await
+    }
+
+    /// Removes every sealed secret, of the downloads and of the engine, and says which they
+    /// were: what is done where the key is gone, or cannot be opened on this machine, and with
+    /// it every way to read them (docs/phase-5a-plan.md, section 4.6). It needs no key.
+    pub async fn forget_secrets(&self) -> Result<ForgottenSecrets, StorageError> {
+        self.writer.call(secrets::forget_all).await
+    }
+
     /// Stops both threads and closes the file. The write-ahead log is folded back into the database.
     pub fn close(mut self) {
         self.reader.stop();
@@ -353,6 +489,9 @@ mod download_tests;
 mod event_tests;
 #[cfg(test)]
 mod list_tests;
+#[cfg(test)]
+#[cfg(feature = "secrets")]
+mod secret_tests;
 #[cfg(test)]
 mod service_tests;
 #[cfg(test)]

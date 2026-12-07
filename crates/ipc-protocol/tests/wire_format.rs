@@ -393,8 +393,10 @@ fn engine_info_has_the_documented_shape() {
             database_file: "F".into(),
         },
         mode: None,
+        credentials_kept: None,
     };
-    // An engine that runs no downloads has no mode to tell, and leaves the field out.
+    // An engine that runs no downloads has no mode to tell and keeps no credentials, and leaves
+    // both fields out.
     let without_downloads = concat!(
         r#"{"engine_version":"0.1.0","protocol":1,"capabilities":["settings"],"schema_version":1,"#,
         r#""paths":{"data_dir":"D","logs_dir":"L","cache_dir":"C","database_file":"F"}}"#
@@ -405,10 +407,12 @@ fn engine_info_has_the_documented_shape() {
         info
     );
 
-    // One that runs them says which mode it is in, and lists the capability.
+    // One that runs them says which mode it is in, lists the capability, and says whether the
+    // user and the password of a download are kept for its next run.
     let with_downloads = EngineInfo {
         capabilities: vec![Capability::Settings, Capability::Downloads],
         mode: Some(ResourceMode::Economy),
+        credentials_kept: Some(true),
         ..info
     };
     let written = to_json(&with_downloads);
@@ -417,13 +421,19 @@ fn engine_info_has_the_documented_shape() {
         concat!(
             r#"{"engine_version":"0.1.0","protocol":1,"capabilities":["settings","downloads"],"#,
             r#""schema_version":1,"paths":{"data_dir":"D","logs_dir":"L","cache_dir":"C","#,
-            r#""database_file":"F"},"mode":"economy"}"#
+            r#""database_file":"F"},"mode":"economy","credentials_kept":true}"#
         )
     );
     assert_eq!(
         serde_json::from_str::<EngineInfo>(&written).unwrap(),
         with_downloads
     );
+    // Where the system has no place for the key, the engine says that it keeps none.
+    let in_memory_only = EngineInfo {
+        credentials_kept: Some(false),
+        ..with_downloads
+    };
+    assert!(to_json(&in_memory_only).ends_with(r#","mode":"economy","credentials_kept":false}"#));
 }
 
 #[test]

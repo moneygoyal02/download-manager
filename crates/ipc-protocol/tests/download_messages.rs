@@ -145,12 +145,13 @@ fn a_download_in_full_has_the_documented_shape() {
         reference_digest: None,
         computed_digest: None,
         private_allowed: false,
+        credentials_stored: false,
     };
     let plain_text = format!(
         concat!(
             r#"{{"download":{},"parts":[],"history":[{{"at":1796124537000,"kind":"added"}}],"#,
             r#""identity":"none","generation":0,"retry_count":0,"conflict_policy":"ask","#,
-            r#""private_allowed":false}}"#
+            r#""private_allowed":false,"credentials_stored":false}}"#
         ),
         PLAIN_ROW
     );
@@ -218,6 +219,8 @@ fn a_download_in_full_has_the_documented_shape() {
         }),
         computed_digest: Some(digest.clone()),
         private_allowed: true,
+        // That a user and a password are stored is said; what they are has no field.
+        credentials_stored: true,
     };
     assert_eq!(
         serde_json::to_value(&full).unwrap(),
@@ -250,7 +253,8 @@ fn a_download_in_full_has_the_documented_shape() {
             "size_cap": 209_715_200,
             "reference_digest": { "digest": digest, "origin": "checksum_text" },
             "computed_digest": digest,
-            "private_allowed": true
+            "private_allowed": true,
+            "credentials_stored": true
         })
     );
     assert_eq!(
@@ -1290,6 +1294,7 @@ fn what_the_engine_has_nothing_to_say_for_is_left_out_and_never_null() {
         reference_digest: None,
         computed_digest: None,
         private_allowed: false,
+        credentials_stored: false,
     };
     let silent_probe = ProbeResult {
         file_name: "a".into(),

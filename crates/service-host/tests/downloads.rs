@@ -10,11 +10,12 @@
 // Test helpers outside `#[test]` functions may unwrap: a failure there should fail the test.
 #![allow(clippy::unwrap_used)]
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use download_engine::{ProxySetting, SpanLimits};
@@ -27,7 +28,10 @@ use ipc_protocol::{
 };
 use platform_services::{AppIdentity, AppPaths, LockError, paths};
 use serde_json::{Value, json};
+use service_host::keeping::{KeepError, Kept, KeyKeeper};
 use service_host::{EngineClient, HostConfig, HostError, InProcessClient, ServiceHost};
+use storage::SecretKey;
+use test_support::encoding::base64;
 use test_support::{
     Content, FileResource, Limits, Options, Reply, Request, TempDir, TestServer, scratch_dir, sha256_of_file,
 };
@@ -93,6 +97,13 @@ impl Lab {
         ServiceHost::start(self.config()).unwrap()
     }
 
+    /// A host whose key of the stored credentials is kept by `keeper`.
+    fn start_with(&self, keeper: Arc<dyn KeyKeeper>) -> ServiceHost {
+        let mut config = self.config();
+        config.keeper = keeper;
+        ServiceHost::start(config).unwrap()
+    }
+
     /// The folder downloads go into.
     fn downloads(&self) -> PathBuf {
         self.folder.path().join("downloads")
@@ -136,17 +147,33 @@ impl Lab {
         std::fs::metadata(log).map_or(0, |metadata| metadata.len())
     }
 
+    /// Whether the database or its write-ahead log holds `text`, at this moment: for a look
+    /// while the engine runs, when the lock of the data folder cannot be read.
+    fn the_database_or_its_log_holds(&self, text: &str) -> bool {
+        let database = self.paths().database_file();
+        let log = PathBuf::from(format!("{}-wal", database.display()));
+        [database, log].iter().any(|file| {
+            let bytes = std::fs::read(file).unwrap();
+            bytes.windows(text.len()).any(|window| window == text.as_bytes())
+        })
+    }
+
     /// Whether any file of the application's own folders holds `text`: its database, and
-    /// whatever else it has written there.
+    /// whatever else it has written there. For a look after the engine has ended.
     fn anything_on_the_disk_holds(&self, text: &str) -> bool {
-        fn holds(folder: &Path, text: &[u8]) -> bool {
+        self.anything_on_the_disk_holds_bytes(text.as_bytes())
+    }
+
+    /// The same for bytes that are no text: a key.
+    fn anything_on_the_disk_holds_bytes(&self, bytes: &[u8]) -> bool {
+        fn holds(folder: &Path, wanted: &[u8]) -> bool {
             std::fs::read_dir(folder).unwrap().any(|entry| {
                 let path = entry.unwrap().path();
                 if path.is_dir() {
-                    holds(&path, text)
+                    holds(&path, wanted)
                 } else {
                     let bytes = std::fs::read(&path).unwrap();
-                    bytes.windows(text.len()).any(|window| window == text)
+                    bytes.windows(wanted.len()).any(|window| window == wanted)
                 }
             })
         }
@@ -154,7 +181,7 @@ impl Lab {
             .into_iter()
             .map(|name| self.folder.path().join(name))
             .filter(|folder| folder.is_dir())
-            .any(|folder| holds(&folder, text.as_bytes()))
+            .any(|folder| holds(&folder, bytes))
     }
 }
 
@@ -289,6 +316,9 @@ struct Session {
     client: InProcessClient,
     events: mpsc::Receiver<EventEnvelope>,
     asked: Cell<u64>,
+    /// Every answer and every event the session was given, as it came: what a test of the
+    /// secrets searches for what must be in none of them.
+    given: RefCell<String>,
 }
 
 impl Session {
@@ -300,6 +330,7 @@ impl Session {
             client,
             events,
             asked: Cell::new(0),
+            given: RefCell::new(String::new()),
         };
         let hello: HelloResult = session
             .ok(
@@ -325,7 +356,20 @@ impl Session {
             .await
             .unwrap_or_else(|_| panic!("{method_name} was not answered"));
         assert_eq!(response.id, id, "{method_name}");
+        self.note(&response);
         response
+    }
+
+    /// Keeps an answer or an event as the session was given it.
+    fn note(&self, message: &impl serde::Serialize) {
+        let mut given = self.given.borrow_mut();
+        given.push_str(&serde_json::to_string(message).unwrap());
+        given.push('\n');
+    }
+
+    /// Every answer and every event the session was given so far, each on a line of its own.
+    fn given(&self) -> String {
+        self.given.borrow().clone()
     }
 
     /// The answer to a request that has to be taken.
@@ -374,11 +418,12 @@ impl Session {
 
     /// What the session is told next, if it is told anything within `patience`.
     async fn hear_within(&mut self, patience: Duration) -> Option<Heard> {
-        tokio::time::timeout(patience, self.events.recv())
+        let event = tokio::time::timeout(patience, self.events.recv())
             .await
             .ok()
-            .flatten()
-            .map(Heard::of)
+            .flatten()?;
+        self.note(&event);
+        Some(Heard::of(event))
     }
 
     /// Everything the session is told up to the first thing of which `enough` says that it is
@@ -434,8 +479,13 @@ impl Session {
 
     /// What the session has been told and has not read yet.
     fn told_so_far(&mut self) -> Vec<Heard> {
-        std::iter::from_fn(|| self.events.try_recv().ok())
-            .map(Heard::of)
+        let events: Vec<EventEnvelope> = std::iter::from_fn(|| self.events.try_recv().ok()).collect();
+        events
+            .into_iter()
+            .map(|event| {
+                self.note(&event);
+                Heard::of(event)
+            })
             .collect()
     }
 
@@ -4612,4 +4662,820 @@ fn an_answer_the_record_holds_outlasts_the_engine_and_one_it_does_not_is_asked_f
             .await;
     });
     host.shutdown();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Stored credentials (docs/phase-5a-plan.md, section 4.6, and section 8, checks 2 to 4)
+// ---------------------------------------------------------------------------------------------
+
+// Values that exist nowhere but in these tests, so that finding one anywhere says where it went.
+const SECRET_USER: &str = "canary-user-3e9b";
+const SECRET_PASSWORD: &str = "canary-password-81c6";
+const OTHER_USER: &str = "canary-user-b7d2";
+const OTHER_PASSWORD: &str = "canary-password-04fa";
+const WRONG_PASSWORD: &str = "canary-not-it-5d1c";
+
+/// A user and a password as a server is sent them.
+fn sign_in(user: &str, password: &str) -> String {
+    format!("Basic {}", base64(format!("{user}:{password}").as_bytes()))
+}
+
+/// What a user and a password could be found as: each by itself, and the two as a server is
+/// sent them.
+fn written_forms(user: &str, password: &str) -> Vec<String> {
+    let together = base64(format!("{user}:{password}").as_bytes());
+    vec![
+        user.to_owned(),
+        password.to_owned(),
+        together.trim_end_matches('=').to_owned(),
+    ]
+}
+
+/// What a key could be found as in a text: its bytes in hexadecimal, in base64, and as a list
+/// of numbers.
+fn written_forms_of_a_key(key: &[u8]) -> Vec<String> {
+    let hexadecimal: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
+    vec![
+        hexadecimal.to_uppercase(),
+        hexadecimal,
+        base64(key).trim_end_matches('=').to_owned(),
+        format!("{key:?}"),
+    ]
+}
+
+/// A server that has `content` under every path for whoever sends `wanted`, and asks everybody
+/// else for a user and a password. A slow one sends [`SLOW`] bytes a second on each connection.
+fn locked_server(content: Content, wanted: String, slow: bool) -> TestServer {
+    let file = FileResource::new(content);
+    let options = if slow {
+        Options::new().limits(Limits::none().per_connection(SLOW))
+    } else {
+        Options::new()
+    };
+    TestServer::start_with(options, move |request| {
+        if request.header("authorization") != Some(wanted.as_str()) {
+            return Reply::empty(401).with_header("WWW-Authenticate", "Basic realm=\"files\"");
+        }
+        file.respond(request)
+    })
+}
+
+/// Keeps the key in the memory of the test, as the store of a system keeps it for its user:
+/// outside the folders of the application.
+#[derive(Default)]
+struct MemoryKeeper {
+    keeping: Mutex<Keeping>,
+}
+
+#[derive(Default)]
+struct Keeping {
+    holds: Holds,
+    /// How many keys were handed over to be kept.
+    taken: usize,
+    /// Nothing can be kept, as on a disk that is full.
+    fails: bool,
+}
+
+#[derive(Default, Clone, Copy)]
+enum Holds {
+    #[default]
+    Nothing,
+    Key([u8; SecretKey::LENGTH]),
+    /// What is kept was sealed for somebody else.
+    Unopenable,
+}
+
+impl MemoryKeeper {
+    /// A keeper that has a place for a key and can keep none.
+    fn failing() -> Self {
+        let keeper = Self::default();
+        keeper.keeping.lock().unwrap().fails = true;
+        keeper
+    }
+
+    /// The key that is kept.
+    fn key(&self) -> Option<[u8; SecretKey::LENGTH]> {
+        match self.keeping.lock().unwrap().holds {
+            Holds::Key(key) => Some(key),
+            Holds::Nothing | Holds::Unopenable => None,
+        }
+    }
+
+    /// How many keys the engine has handed over to be kept.
+    fn taken(&self) -> usize {
+        self.keeping.lock().unwrap().taken
+    }
+
+    /// From now on something else is kept, as after the key was lost, replaced or sealed for
+    /// another user.
+    fn now_holds(&self, holds: Holds) {
+        self.keeping.lock().unwrap().holds = holds;
+    }
+}
+
+impl KeyKeeper for MemoryKeeper {
+    fn kept(&self) -> Kept {
+        match self.keeping.lock().unwrap().holds {
+            Holds::Nothing => Kept::Nothing,
+            Holds::Key(key) => Kept::Key(SecretKey::from_bytes(&key).unwrap()),
+            Holds::Unopenable => Kept::Unopenable("it was sealed for another user".to_owned()),
+        }
+    }
+
+    fn keep(&self, key: &SecretKey) -> Result<(), KeepError> {
+        let mut keeping = self.keeping.lock().unwrap();
+        if keeping.fails {
+            return Err(KeepError::new("the disk is full"));
+        }
+        keeping.holds = Holds::Key(*key.expose());
+        keeping.taken += 1;
+        Ok(())
+    }
+}
+
+/// What this program logs: every line of every level, more than the log file of the product
+/// holds, which begins at `info`.
+///
+/// There is one for the whole program, as there is one log of a program: the tests of this
+/// file run beside each other, and each looks for values that only it uses.
+#[derive(Default)]
+struct Log {
+    lines: Mutex<Vec<String>>,
+}
+
+/// The fields of one event or span, written out as a log line writes them.
+struct Line(String);
+
+impl tracing::field::Visit for Line {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        let _ = write!(self.0, " {}={value:?}", field.name());
+    }
+}
+
+impl Log {
+    /// The log of this program. The first test that asks starts it.
+    fn of_this_program() -> &'static Self {
+        static LOG: OnceLock<&'static Log> = OnceLock::new();
+        LOG.get_or_init(|| {
+            let log: &'static Log = Box::leak(Box::default());
+            tracing::subscriber::set_global_default(Forwarded(log))
+                .expect("nothing else in this program reads the log");
+            log
+        })
+    }
+
+    fn read(&self, line: Line) {
+        self.lines.lock().unwrap().push(line.0);
+    }
+
+    /// The lines that hold `text`.
+    fn lines_with(&self, text: &str) -> Vec<String> {
+        let lines = self.lines.lock().unwrap();
+        lines.iter().filter(|line| line.contains(text)).cloned().collect()
+    }
+
+    /// How many lines were logged so far.
+    fn length(&self) -> usize {
+        self.lines.lock().unwrap().len()
+    }
+}
+
+/// The subscriber that hands every line to the log of the program.
+struct Forwarded(&'static Log);
+
+impl tracing::Subscriber for Forwarded {
+    fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+        true
+    }
+
+    fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        let mut line = Line(format!("span {}", span.metadata().name()));
+        span.record(&mut line);
+        self.0.read(line);
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+        let mut line = Line("span".to_owned());
+        values.record(&mut line);
+        self.0.read(line);
+    }
+
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let metadata = event.metadata();
+        let mut line = Line(format!("{} {}", metadata.level(), metadata.target()));
+        event.record(&mut line);
+        self.0.read(line);
+    }
+
+    fn enter(&self, _: &tracing::span::Id) {}
+
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+/// Checks 2 and 4 of the plan's privacy checks: none of `secrets` and none of `keys` is in a
+/// file of the application's folders, in a line of the program's log, or in anything a session
+/// was answered or told (`said`).
+fn assert_they_are_nowhere(lab: &Lab, said: &[String], secrets: &[String], keys: &[[u8; SecretKey::LENGTH]]) {
+    let log = Log::of_this_program();
+    // What is searched is there to be searched: a database, lines of a log, answers.
+    assert!(lab.paths().database_file().is_file());
+    assert!(log.length() > 0, "nothing was logged");
+    assert!(
+        said.iter().all(|said| !said.is_empty()),
+        "a session was told nothing"
+    );
+
+    let mut texts: Vec<(String, String)> = secrets
+        .iter()
+        .map(|secret| (secret.clone(), secret.clone()))
+        .collect();
+    for (number, key) in keys.iter().enumerate() {
+        assert!(
+            !lab.anything_on_the_disk_holds_bytes(key),
+            "key {number} is on the disk"
+        );
+        // A key is not printed by a test that fails either.
+        let forms = [
+            "in capitals",
+            "in hexadecimal",
+            "in base64",
+            "as a list of numbers",
+        ];
+        texts.extend(
+            written_forms_of_a_key(key)
+                .into_iter()
+                .zip(forms)
+                .map(|(text, form)| (text, format!("key {number} {form}"))),
+        );
+    }
+    for (text, name) in &texts {
+        assert!(!lab.anything_on_the_disk_holds(text), "{name} is on the disk");
+        assert!(log.lines_with(text).is_empty(), "{name} is in the log");
+        for said in said {
+            let lines: Vec<&str> = said.lines().filter(|line| line.contains(text.as_str())).collect();
+            assert!(lines.is_empty(), "{name} was answered or told");
+        }
+    }
+}
+
+/// What is stored of users and passwords in the database of `lab`, opened under `key` as the
+/// next run of the engine opens it: each with the number of its download, in their order. The
+/// host of the lab has ended.
+fn stored_under(lab: &Lab, key: &[u8; SecretKey::LENGTH]) -> Vec<(u64, String, String)> {
+    run(async {
+        let database = storage::Database::open(&lab.paths().database_file()).unwrap();
+        database.use_key(&SecretKey::from_bytes(key).unwrap()).unwrap();
+        let found = database.open_download_secrets().await.unwrap();
+        assert!(
+            found.removed.is_empty(),
+            "what is stored for {:?} does not open under the key that is kept",
+            found.removed
+        );
+        let stored = found
+            .opened
+            .iter()
+            .map(|(id, credentials)| {
+                (
+                    u64::try_from(*id).unwrap(),
+                    credentials.user.clone(),
+                    credentials.password.clone(),
+                )
+            })
+            .collect();
+        database.close();
+        stored
+    })
+}
+
+/// The downloads that have a sealed secret in the database of `lab`, whatever it is sealed
+/// under. They are removed by the asking: for the end of a test, when the host has ended.
+fn sealed_secrets_left(lab: &Lab) -> Vec<i64> {
+    run(async {
+        let database = storage::Database::open(&lab.paths().database_file()).unwrap();
+        let forgotten = database.forget_secrets().await.unwrap();
+        database.close();
+        forgotten.downloads
+    })
+}
+
+/// Waits until download `id` is on record in `state`, and gives its row. For a session that
+/// was not there when the download got to it.
+async fn comes_to(session: &Session, id: u64, state: DownloadState) -> DownloadSummary {
+    let deadline = Instant::now() + PATIENCE;
+    loop {
+        let rows = session.list().await;
+        let row = rows.iter().find(|row| row.id == id);
+        if let Some(row) = row
+            && row.state == state
+        {
+            return row.clone();
+        }
+        assert!(
+            Instant::now() < deadline,
+            "download {id} did not come to {state}: {row:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn credentials_kept(session: &Session) -> Option<bool> {
+    let info: EngineInfo = session.ok(method::ENGINE_INFO, Value::Null).await;
+    info.credentials_kept
+}
+
+async fn resume(session: &Session, ids: &[u64]) {
+    let resumed: IdsResult = session.ok(method::DOWNLOADS_RESUME, json!({ "ids": ids })).await;
+    assert_eq!(resumed.accepted, ids);
+}
+
+#[test]
+fn stored_credentials_take_a_download_through_a_restart_and_are_nowhere_in_plain_text() {
+    Log::of_this_program();
+    let wanted = sign_in(SECRET_USER, SECRET_PASSWORD);
+    let content = Content::new(9300, 24 * SPAN);
+    let server = locked_server(content, wanted.clone(), true);
+    let lab = Lab::new();
+    let keeper = Arc::new(MemoryKeeper::default());
+    let secrets = written_forms(SECRET_USER, SECRET_PASSWORD);
+
+    // The first run: three downloads, of which two have a user and a password.
+    let host = lab.start_with(keeper.clone());
+    let (given, written, plain, said_in_the_first_run) = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        assert_eq!(credentials_kept(&session).await, Some(true));
+        // No key is made before there is something to seal under it.
+        assert_eq!(keeper.taken(), 0);
+
+        // Given with the request, to a download that starts at once.
+        let credentials = json!({ "user": SECRET_USER, "password": SECRET_PASSWORD });
+        let given = session
+            .add(
+                &lab,
+                &server.url("/given.bin"),
+                json!({ "credentials": credentials, "max_connections": 2 }),
+            )
+            .await
+            .id;
+        assert_eq!(keeper.taken(), 1);
+        // Written into the address, of a download that waits to be resumed.
+        let address = server
+            .url("/written.bin")
+            .replace("http://", &format!("http://{SECRET_USER}:{SECRET_PASSWORD}@"));
+        let written = session.add(&lab, &address, json!({ "start_paused": true })).await;
+        assert_eq!(written.url, server.url("/written.bin"));
+        // Neither: nothing is stored for it.
+        let plain = session
+            .add(&lab, &server.url("/plain.bin"), json!({ "start_paused": true }))
+            .await
+            .id;
+        // One key seals them all.
+        assert_eq!(keeper.taken(), 1);
+        for (id, stored) in [(given, true), (written.id, true), (plain, false)] {
+            assert_eq!(session.get(id).await.credentials_stored, stored, "download {id}");
+        }
+
+        session.until_state(given, DownloadState::Downloading).await;
+        eventually("a part of the file", || server.bytes_served() >= 4 * SPAN).await;
+        // While the engine is at work, with the log of the database beside it: the address
+        // of the download is there to be found, and its user and password are not.
+        assert!(lab.write_ahead_log() > 0);
+        assert!(lab.the_database_or_its_log_holds("/given.bin"));
+        for secret in &secrets {
+            assert!(
+                !lab.the_database_or_its_log_holds(secret),
+                "{secret} is in the database"
+            );
+        }
+        (given, written.id, plain, session.given())
+    });
+    // The engine ends in the middle of the download.
+    host.shutdown();
+    let key = keeper.key().unwrap();
+    assert!(!lab.downloads().join("given.bin").exists());
+    let asked_in_the_first_run = requests_for(&server, "/given.bin").len();
+    // What is stored opens under the key that is kept, as what was given.
+    assert_eq!(
+        stored_under(&lab, &key),
+        [
+            (given, SECRET_USER.to_owned(), SECRET_PASSWORD.to_owned()),
+            (written, SECRET_USER.to_owned(), SECRET_PASSWORD.to_owned()),
+        ]
+    );
+    assert_they_are_nowhere(&lab, &[said_in_the_first_run], &secrets, &[key]);
+
+    // The second run, of an engine that is given the key as it was kept.
+    let host = lab.start_with(keeper.clone());
+    let said_in_the_second_run = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        assert_eq!(credentials_kept(&session).await, Some(true));
+
+        // The download that was at work is taken up by itself, asks with what was stored, and
+        // is never turned away.
+        comes_to(&session, given, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("given.bin"), content);
+        let requests = requests_for(&server, "/given.bin");
+        assert!(requests.len() > asked_in_the_first_run);
+        assert!(
+            requests
+                .iter()
+                .all(|request| request.header("authorization") == Some(wanted.as_str()))
+        );
+        let detail = session.get(given).await;
+        assert!(
+            detail
+                .history
+                .iter()
+                .all(|entry| entry.state != Some(DownloadState::NeedsAttention)),
+            "{:?}",
+            detail.history
+        );
+        // What was stored for it went with the write that says it is complete.
+        assert!(!detail.credentials_stored);
+
+        // The one whose user and password were written into its address has them still.
+        assert!(session.get(written).await.credentials_stored);
+        resume(&session, &[written]).await;
+        session.until_state(written, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("written.bin"), content);
+        assert!(
+            requests_for(&server, "/written.bin")
+                .iter()
+                .all(|request| request.header("authorization") == Some(wanted.as_str()))
+        );
+        assert!(!session.get(written).await.credentials_stored);
+
+        // The one that was given none asks for them.
+        resume(&session, &[plain]).await;
+        let waiting = session.until_state(plain, DownloadState::NeedsAttention).await;
+        assert_eq!(last_row(&waiting).attention, Some(AttentionKind::Credentials));
+        assert!(
+            requests_for(&server, "/plain.bin")
+                .iter()
+                .all(|request| request.header("authorization").is_none())
+        );
+        // No further key was made.
+        assert_eq!(keeper.taken(), 1);
+        session.given()
+    });
+    host.shutdown();
+
+    assert_eq!(keeper.key(), Some(key));
+    assert_they_are_nowhere(&lab, &[said_in_the_second_run], &secrets, &[key]);
+    // Both downloads are complete, and nothing is stored for either any more.
+    assert_eq!(sealed_secrets_left(&lab), Vec::<i64>::new());
+}
+
+#[test]
+fn where_the_key_is_gone_what_was_stored_goes_too_and_the_download_asks_again() {
+    Log::of_this_program();
+    let wanted = sign_in(SECRET_USER, SECRET_PASSWORD);
+    let secrets = written_forms(SECRET_USER, SECRET_PASSWORD);
+    let another_key = [0x6b; SecretKey::LENGTH];
+
+    // The key is lost; what is kept cannot be opened by this user; another key is kept.
+    for (case, holds, keys_made) in [
+        ("the key is gone", Holds::Nothing, 2),
+        ("the key cannot be opened", Holds::Unopenable, 2),
+        ("another key is kept", Holds::Key(another_key), 1),
+    ] {
+        let content = Content::new(9310, 24 * SPAN);
+        let server = locked_server(content, wanted.clone(), true);
+        let lab = Lab::new();
+        let keeper = Arc::new(MemoryKeeper::default());
+
+        // The first run stores a user and a password and ends in the middle of the download.
+        let host = lab.start_with(keeper.clone());
+        let (id, said_in_the_first_run) = run(async {
+            let mut session = Session::connect(&host, &["downloads"]).await;
+            let credentials = json!({ "user": SECRET_USER, "password": SECRET_PASSWORD });
+            let id = session
+                .add(
+                    &lab,
+                    &server.url("/file.bin"),
+                    json!({ "credentials": credentials, "max_connections": 2 }),
+                )
+                .await
+                .id;
+            session.until_state(id, DownloadState::Downloading).await;
+            eventually("a part of the file", || server.bytes_served() >= 4 * SPAN).await;
+            (id, session.given())
+        });
+        host.shutdown();
+        let first_key = keeper.key().unwrap();
+        assert_eq!(
+            stored_under(&lab, &first_key),
+            [(id, SECRET_USER.to_owned(), SECRET_PASSWORD.to_owned())],
+            "{case}"
+        );
+
+        keeper.now_holds(holds);
+        let host = lab.start_with(keeper.clone());
+        let said_in_the_second_run = run(async {
+            let mut session = Session::connect(&host, &["downloads"]).await;
+            // There is a place for a key still: credentials are kept from the next one on.
+            assert_eq!(credentials_kept(&session).await, Some(true), "{case}");
+
+            // The download is taken up, without a user and a password, and its server asks.
+            let row = comes_to(&session, id, DownloadState::NeedsAttention).await;
+            assert_eq!(
+                (row.error, row.attention),
+                (Some(ErrorCode::AuthRequired), Some(AttentionKind::Credentials)),
+                "{case}"
+            );
+            // Nothing is lost but the secret: what was fetched is kept.
+            assert!(row.downloaded_size > 0, "{case}");
+            assert!(!session.get(id).await.credentials_stored, "{case}");
+
+            // The answer is stored again: under a new key where there was none to use.
+            let answered: DownloadSummary = session
+                .ok(
+                    method::DOWNLOADS_RESOLVE,
+                    json!({ "id": id, "answer": {
+                        "kind": "credentials", "user": SECRET_USER, "password": SECRET_PASSWORD,
+                    } }),
+                )
+                .await;
+            assert_eq!(answered.state, DownloadState::Queued, "{case}");
+            assert_eq!(keeper.taken(), keys_made, "{case}");
+            session.until_state(id, DownloadState::Completed).await;
+            assert_file_is(&lab.downloads().join("file.bin"), content);
+            session.given()
+        });
+        host.shutdown();
+
+        // The key that seals now is the one that is kept now.
+        let key_now = keeper.key().unwrap();
+        match holds {
+            Holds::Key(kept) => assert_eq!(key_now, kept, "{case}"),
+            Holds::Nothing | Holds::Unopenable => assert_ne!(key_now, first_key, "{case}"),
+        }
+        assert_they_are_nowhere(
+            &lab,
+            &[said_in_the_first_run, said_in_the_second_run],
+            &secrets,
+            &[first_key, key_now],
+        );
+        assert_eq!(sealed_secrets_left(&lab), Vec::<i64>::new(), "{case}");
+    }
+}
+
+#[test]
+fn where_no_key_can_be_kept_a_user_and_a_password_live_for_the_run_and_the_engine_says_so() {
+    Log::of_this_program();
+    let wanted = sign_in(SECRET_USER, SECRET_PASSWORD);
+    let secrets = written_forms(SECRET_USER, SECRET_PASSWORD);
+
+    // A system without a store, which is every system until one is built; and a store that
+    // cannot keep what it is handed.
+    for has_a_store in [false, true] {
+        let content = Content::new(9320, 24 * SPAN);
+        let server = locked_server(content, wanted.clone(), true);
+        let lab = Lab::new();
+        let keeper = Arc::new(MemoryKeeper::failing());
+        let start = || {
+            if has_a_store {
+                lab.start_with(keeper.clone())
+            } else {
+                lab.start()
+            }
+        };
+
+        let host = start();
+        let (id, said_in_the_first_run) = run(async {
+            let mut session = Session::connect(&host, &["downloads"]).await;
+            // A store that has not failed yet is a store.
+            assert_eq!(credentials_kept(&session).await, Some(has_a_store));
+            let credentials = json!({ "user": SECRET_USER, "password": SECRET_PASSWORD });
+            let id = session
+                .add(
+                    &lab,
+                    &server.url("/file.bin"),
+                    json!({ "credentials": credentials, "max_connections": 2 }),
+                )
+                .await
+                .id;
+            // Nothing is stored, and the engine says that nothing is kept.
+            assert!(!session.get(id).await.credentials_stored);
+            assert_eq!(credentials_kept(&session).await, Some(false));
+            // The download has them all the same, for as long as this engine runs.
+            session.until_state(id, DownloadState::Downloading).await;
+            eventually("a part of the file", || server.bytes_served() >= 4 * SPAN).await;
+            assert!(
+                requests_for(&server, "/file.bin")
+                    .iter()
+                    .all(|request| request.header("authorization") == Some(wanted.as_str()))
+            );
+            (id, session.given())
+        });
+        host.shutdown();
+        assert_eq!(keeper.taken(), 0);
+        assert_eq!(sealed_secrets_left(&lab), Vec::<i64>::new());
+        let asked_in_the_first_run = server.requests().len();
+
+        // The next engine knows no user and no password: the download asks.
+        let host = start();
+        let said_in_the_second_run = run(async {
+            let mut session = Session::connect(&host, &["downloads"]).await;
+            let row = comes_to(&session, id, DownloadState::NeedsAttention).await;
+            assert_eq!(row.attention, Some(AttentionKind::Credentials));
+            assert!(
+                server.requests()[asked_in_the_first_run..]
+                    .iter()
+                    .all(|request| request.header("authorization").is_none())
+            );
+            let _: DownloadSummary = session
+                .ok(
+                    method::DOWNLOADS_RESOLVE,
+                    json!({ "id": id, "answer": {
+                        "kind": "credentials", "user": SECRET_USER, "password": SECRET_PASSWORD,
+                    } }),
+                )
+                .await;
+            assert!(!session.get(id).await.credentials_stored);
+            session.until_state(id, DownloadState::Completed).await;
+            assert_file_is(&lab.downloads().join("file.bin"), content);
+            session.given()
+        });
+        host.shutdown();
+
+        assert_they_are_nowhere(
+            &lab,
+            &[said_in_the_first_run, said_in_the_second_run],
+            &secrets,
+            &[],
+        );
+        assert_eq!(sealed_secrets_left(&lab), Vec::<i64>::new());
+    }
+}
+
+#[test]
+fn what_is_stored_follows_the_answer_and_the_address_of_its_download() {
+    Log::of_this_program();
+    let content = Content::new(9330, 24 * SPAN);
+    // The party the downloads are added for, which wants a sign-in; a second, which asks for
+    // nothing; and a third, which wants another sign-in.
+    let first = locked_server(content, sign_in(SECRET_USER, SECRET_PASSWORD), true);
+    let open = server(content);
+    let third = locked_server(content, sign_in(OTHER_USER, OTHER_PASSWORD), false);
+    let lab = Lab::new();
+    let keeper = Arc::new(MemoryKeeper::default());
+    let mut secrets = written_forms(SECRET_USER, SECRET_PASSWORD);
+    secrets.extend(written_forms(OTHER_USER, OTHER_PASSWORD));
+    secrets.extend(written_forms(SECRET_USER, WRONG_PASSWORD));
+
+    let host = lab.start_with(keeper.clone());
+    let (answered, moved, same, signed, said_in_the_first_run) = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let right = json!({ "user": SECRET_USER, "password": SECRET_PASSWORD });
+        let waits = json!({ "credentials": right, "start_paused": true });
+
+        // A password that is not the server's is stored as it was given; the answer that
+        // follows takes its place.
+        let wrong = json!({ "user": SECRET_USER, "password": WRONG_PASSWORD });
+        let answered = session
+            .add(
+                &lab,
+                &first.url("/answered.bin"),
+                json!({ "credentials": wrong, "max_connections": 1 }),
+            )
+            .await
+            .id;
+        let waiting = session.until_state(answered, DownloadState::NeedsAttention).await;
+        assert_eq!(last_row(&waiting).attention, Some(AttentionKind::Credentials));
+        assert!(session.get(answered).await.credentials_stored);
+        let _: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_RESOLVE,
+                json!({ "id": answered, "answer": {
+                    "kind": "credentials", "user": SECRET_USER, "password": SECRET_PASSWORD,
+                } }),
+            )
+            .await;
+        session.until_state(answered, DownloadState::Downloading).await;
+
+        // Four that wait to be resumed, each with the sign-in of the first party.
+        let mut ids = Vec::new();
+        for name in ["moved.bin", "same.bin", "signed.bin", "removed.bin"] {
+            let id = session
+                .add(&lab, &first.url(&format!("/{name}")), waits.clone())
+                .await
+                .id;
+            assert!(session.get(id).await.credentials_stored, "{name}");
+            ids.push(id);
+        }
+        let [moved, same, signed, removed] = ids[..] else {
+            panic!("four downloads");
+        };
+
+        // A new address at another party, which names no user: what was stored was given for
+        // the first party, and goes.
+        let _: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_REFRESH_URL,
+                json!({ "id": moved, "url": open.url("/moved.bin") }),
+            )
+            .await;
+        assert!(!session.get(moved).await.credentials_stored);
+        // A new address at the same party: what was stored stays.
+        let _: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_REFRESH_URL,
+                json!({ "id": same, "url": first.url("/same-again.bin") }),
+            )
+            .await;
+        assert!(session.get(same).await.credentials_stored);
+        // A new address with a user and a password written into it: they are taken out of
+        // the address, and take the place of what was stored.
+        let with_sign_in = third
+            .url("/signed.bin")
+            .replace("http://", &format!("http://{OTHER_USER}:{OTHER_PASSWORD}@"));
+        let row: DownloadSummary = session
+            .ok(
+                method::DOWNLOADS_REFRESH_URL,
+                json!({ "id": signed, "url": with_sign_in }),
+            )
+            .await;
+        assert_eq!(row.url, third.url("/signed.bin"));
+        assert!(session.get(signed).await.credentials_stored);
+        // A download that is removed takes what was stored for it with it.
+        let gone: IdsResult = session
+            .ok(
+                method::DOWNLOADS_REMOVE,
+                json!({ "ids": [removed], "delete_file": false }),
+            )
+            .await;
+        assert_eq!(gone.accepted, [removed]);
+
+        eventually("a part of the file", || first.bytes_served() >= 2 * SPAN).await;
+        (answered, moved, same, signed, session.given())
+    });
+    host.shutdown();
+    let key = keeper.key().unwrap();
+    assert_eq!(keeper.taken(), 1);
+    assert_eq!(
+        stored_under(&lab, &key),
+        [
+            (answered, SECRET_USER.to_owned(), SECRET_PASSWORD.to_owned()),
+            (same, SECRET_USER.to_owned(), SECRET_PASSWORD.to_owned()),
+            (signed, OTHER_USER.to_owned(), OTHER_PASSWORD.to_owned()),
+        ]
+    );
+
+    // The next engine has what is stored, and no more.
+    let host = lab.start_with(keeper.clone());
+    let said_in_the_second_run = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        comes_to(&session, answered, DownloadState::Completed).await;
+        resume(&session, &[moved, same, signed]).await;
+        session
+            .until_all(&[moved, same, signed], DownloadState::Completed)
+            .await;
+        for name in ["answered.bin", "moved.bin", "same-again.bin", "signed.bin"] {
+            assert_file_is(&lab.downloads().join(name), content);
+        }
+        session.given()
+    });
+    host.shutdown();
+
+    // The second party was sent no sign-in, in either run; the first and the third each their own.
+    let unsigned = open.requests();
+    assert!(!unsigned.is_empty());
+    assert!(
+        unsigned
+            .iter()
+            .all(|request| request.header("authorization").is_none()),
+        "the sign-in of one party was sent to another"
+    );
+    let right = sign_in(SECRET_USER, SECRET_PASSWORD);
+    for path in ["/same-again.bin", "/answered.bin"] {
+        let requests = requests_for(&first, path);
+        // The one request with the password that was not the server's was the first.
+        let from = usize::from(path == "/answered.bin");
+        assert!(requests.len() > from, "{path}");
+        assert!(
+            requests[from..]
+                .iter()
+                .all(|request| request.header("authorization") == Some(right.as_str())),
+            "{path}"
+        );
+    }
+    let other = sign_in(OTHER_USER, OTHER_PASSWORD);
+    let signed_requests = third.requests();
+    assert!(!signed_requests.is_empty());
+    assert!(
+        signed_requests
+            .iter()
+            .all(|request| request.header("authorization") == Some(other.as_str()))
+    );
+
+    assert_they_are_nowhere(
+        &lab,
+        &[said_in_the_first_run, said_in_the_second_run],
+        &secrets,
+        &[key],
+    );
+    assert_eq!(sealed_secrets_left(&lab), Vec::<i64>::new());
 }

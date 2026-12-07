@@ -41,4 +41,14 @@ pub enum StorageError {
 
     #[error("a list is searched for a text of at most {limit} bytes; the text has {length}")]
     SearchTextTooLong { limit: usize, length: usize },
+
+    /// A secret was to be sealed or opened, and the database has not been given a key. Nothing
+    /// was written: a secret is stored sealed or not at all.
+    #[error("the database has no key to seal a secret with")]
+    NoKey,
+
+    /// The cipher or the system's generator of random numbers failed. The text names what was
+    /// being done, and nothing of a secret or of a key.
+    #[error("a secret could not be sealed: {0}")]
+    Sealing(&'static str),
 }

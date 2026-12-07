@@ -15,6 +15,12 @@ pub struct EngineInfo {
     /// The resource mode the engine is in. Left out by an engine that runs no downloads.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<ResourceMode>,
+    /// Whether this engine keeps the user and the password of a download for its next run:
+    /// sealed in its database, under a key that this system keeps for its user. `false` where
+    /// it does not: they are then held in memory until the engine ends, and a download that
+    /// needs them asks again after that. Left out by an engine that runs no downloads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credentials_kept: Option<bool>,
 }
 
 /// Where the application keeps its own files. All of them are on this computer.

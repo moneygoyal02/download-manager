@@ -70,6 +70,9 @@ pub(crate) struct Service {
     pub requests: mpsc::UnboundedSender<ToService>,
     /// Turns true when the service has ended and the database is closed.
     pub ended: tokio::sync::watch::Receiver<bool>,
+    /// Whether the user and the password of a download are kept for the next run, as the
+    /// service knows it (`crate::downloads::Secrets`).
+    pub credentials_kept: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// The way back to whoever sent a request: the answer goes where the request came from, with
@@ -147,6 +150,8 @@ struct Downloads {
     mode: ipc_protocol::ResourceMode,
     /// Whether the service was last told that a session wants the numbers of the downloads.
     numbers_wanted: bool,
+    /// Whether the user and the password of a download are kept for the next run.
+    credentials_kept: Arc<std::sync::atomic::AtomicBool>,
 }
 
 pub(crate) async fn run(mut inbox: mpsc::UnboundedReceiver<RouterMessage>, context: RouterContext) {
@@ -210,6 +215,7 @@ impl Router {
                 ended: context.service.ended,
                 mode: ipc_protocol::ResourceMode::default(),
                 numbers_wanted: false,
+                credentials_kept: context.service.credentials_kept,
             },
             #[cfg(test)]
             encoded: 0,
@@ -421,6 +427,7 @@ impl Router {
                 database_file: paths.database_file().to_string_lossy().into_owned(),
             },
             mode: self.mode(),
+            credentials_kept: self.credentials_kept(),
         })
     }
 
@@ -434,6 +441,23 @@ impl Router {
     #[cfg(feature = "engine")]
     const fn mode(&self) -> Option<ipc_protocol::ResourceMode> {
         Some(self.downloads.mode)
+    }
+
+    /// Whether the user and the password of a download are kept for the next run. An engine
+    /// that runs no downloads takes none, and says nothing.
+    #[cfg(not(feature = "engine"))]
+    const fn credentials_kept(&self) -> Option<bool> {
+        None
+    }
+
+    /// Whether the user and the password of a download are kept for the next run.
+    #[cfg(feature = "engine")]
+    fn credentials_kept(&self) -> Option<bool> {
+        Some(
+            self.downloads
+                .credentials_kept
+                .load(std::sync::atomic::Ordering::Relaxed),
+        )
     }
 
     async fn settings(&mut self) -> Result<Value, ErrorBody> {
@@ -562,6 +586,9 @@ mod tests {
         asked: mpsc::UnboundedReceiver<ToService>,
         #[cfg(feature = "engine")]
         _say_ended: tokio::sync::watch::Sender<bool>,
+        /// What the download service says of the keeping of credentials.
+        #[cfg(feature = "engine")]
+        credentials_kept: Arc<std::sync::atomic::AtomicBool>,
         _folder: TempDir,
     }
 
@@ -572,6 +599,8 @@ mod tests {
         let (requests, asked) = mpsc::unbounded_channel();
         #[cfg(feature = "engine")]
         let (say_ended, ended) = tokio::sync::watch::channel(false);
+        #[cfg(feature = "engine")]
+        let credentials_kept = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let context = RouterContext {
             database,
             engine_version: "0.0.0".to_owned(),
@@ -581,7 +610,11 @@ mod tests {
                 cache_dir: folder.path().join("cache"),
             },
             #[cfg(feature = "engine")]
-            service: Service { requests, ended },
+            service: Service {
+                requests,
+                ended,
+                credentials_kept: Arc::clone(&credentials_kept),
+            },
         };
         Bench {
             router: Router::new(context),
@@ -589,6 +622,8 @@ mod tests {
             asked,
             #[cfg(feature = "engine")]
             _say_ended: say_ended,
+            #[cfg(feature = "engine")]
+            credentials_kept,
             _folder: folder,
         }
     }
@@ -926,6 +961,23 @@ mod tests {
                 mode: ResourceMode::Economy,
             }));
             assert_eq!(info(&mut bench.router).await.mode, Some(ResourceMode::Economy));
+        }
+
+        #[tokio::test]
+        async fn what_the_service_knows_of_the_keeping_of_credentials_is_what_engine_info_says() {
+            let mut bench = bench();
+            let _events = session(&mut bench.router, 1);
+
+            // An engine that runs downloads always says it, and says what holds at that moment.
+            assert_eq!(info(&mut bench.router).await.credentials_kept, Some(false));
+            bench
+                .credentials_kept
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(info(&mut bench.router).await.credentials_kept, Some(true));
+            bench
+                .credentials_kept
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            assert_eq!(info(&mut bench.router).await.credentials_kept, Some(false));
         }
     }
 }
