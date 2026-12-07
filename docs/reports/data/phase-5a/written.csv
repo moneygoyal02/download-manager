@@ -317,3 +317,4 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-07T19:37:38,8,s8-closing-types-rules-audits,0,218,235.4,523.4,111
 2026-12-07T19:41:48,8,s8-closing-desktop-build-audit-and-tests,0,260,186.9,1438.4,76
 2026-12-07T19:46:30,8,s8-closing-harness-script,0,48,357.7,531.8,113
+2026-12-07T20:01:40,8,s8-rules-on-the-tree-as-committed,0,91,4.2,95.5,60
