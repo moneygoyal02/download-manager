@@ -43,9 +43,10 @@ pub struct HostConfig {
     #[cfg(feature = "engine")]
     pub engine: download_engine::EngineConfig,
     /// Who keeps the key under which the user and the password of a download are stored, for
-    /// the user of this machine (docs/roadmap.md, D50). Where nobody does
-    /// ([`crate::keeping::NoStore`]), they are held in memory until the engine ends and are
-    /// stored nowhere.
+    /// the user of this machine (docs/roadmap.md, D50): the system, with a file in the data
+    /// folder ([`crate::keeping::SystemKeeper`]), unless the host is told otherwise. Where
+    /// nobody keeps it ([`crate::keeping::NoStore`], and every system but Windows in this
+    /// phase), they are held in memory until the engine ends and are stored nowhere.
     #[cfg(feature = "engine")]
     pub keeper: Arc<dyn crate::keeping::KeyKeeper>,
 }
@@ -53,6 +54,10 @@ pub struct HostConfig {
 impl HostConfig {
     pub fn new(paths: AppPaths) -> Self {
         let available = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
+        // The system keeps the key, in a file of the data folder, where it has a way to seal
+        // one for the user (docs/roadmap.md, D50). Where it has none, nothing is stored.
+        #[cfg(feature = "engine")]
+        let keeper = Arc::new(crate::keeping::SystemKeeper::new(paths.key_file()));
         Self {
             paths,
             engine_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -60,10 +65,8 @@ impl HostConfig {
             cloud_sync_roots: cloud::cloud_sync_roots(),
             #[cfg(feature = "engine")]
             engine: download_engine::EngineConfig::default(),
-            // Until the keeping of the key that Windows offers is built (docs/roadmap.md,
-            // section 2.1), no system has a store: nothing is stored, on any of them.
             #[cfg(feature = "engine")]
-            keeper: Arc::new(crate::keeping::NoStore),
+            keeper,
         }
     }
 }

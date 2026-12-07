@@ -584,9 +584,18 @@ fn engine_info_reports_the_schema_and_folders_in_use() {
     let mode = cfg!(feature = "engine").then_some(ipc_protocol::ResourceMode::Balanced);
     assert_eq!(info.mode, mode);
     // An engine that runs downloads says whether it keeps their users and passwords for its
-    // next run. A host as it starts by itself has nobody who keeps the key for it, and keeps
-    // none; an engine that runs no downloads takes none, and says nothing.
-    assert_eq!(info.credentials_kept, cfg!(feature = "engine").then_some(false));
+    // next run: a host as it starts by itself has the system keep the key, and keeps them
+    // where the system has a way to. An engine that runs no downloads takes none, and says
+    // nothing.
+    #[cfg(feature = "engine")]
+    assert_eq!(
+        info.credentials_kept,
+        Some(platform_services::keys::KeyFile::HAS_A_STORE)
+    );
+    #[cfg(not(feature = "engine"))]
+    assert_eq!(info.credentials_kept, None);
+    // A question about the engine stores nothing: no key was made for it.
+    assert!(!expected.key_file().exists());
     assert_eq!(Path::new(&info.paths.data_dir), expected.data_dir);
     assert_eq!(Path::new(&info.paths.database_file), expected.database_file());
     assert!(

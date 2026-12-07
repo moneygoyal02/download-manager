@@ -298,11 +298,39 @@ const CONTENT_PROBES: &[ContentProbe] = &[
         with_the_approved: false,
         expected: "nothing may be called, dereferenced or computed inside an `unsafe` block",
     },
+    ContentProbe {
+        what: "a second read of what Windows hands out",
+        path: UNSAFE_FILE,
+        extra: "fn read_again(address: *mut u8, length: usize) {\n    let _ = unsafe { std::slice::from_raw_parts_mut(address, length) };\n}\n",
+        with_the_approved: true,
+        expected: "is used in 2 places",
+    },
+    ContentProbe {
+        what: "a read of something that is computed inside its block",
+        path: UNSAFE_FILE,
+        extra: "",
+        with_the_approved: false,
+        expected: "must be two names",
+    },
+    ContentProbe {
+        what: "a dereference in a block of its own",
+        path: UNSAFE_FILE,
+        extra: "fn first_byte(address: *const u8) -> u8 {\n    unsafe { *address }\n}\n",
+        with_the_approved: true,
+        expected: "an `unsafe` block that begins with `*address`",
+    },
+    ContentProbe {
+        what: "the bytes read by another function than the one that is approved",
+        path: UNSAFE_FILE,
+        extra: "fn copied(address: *const u8, target: *mut u8, length: usize) {\n    unsafe { std::ptr::copy_nonoverlapping(address, target, length) };\n}\n",
+        with_the_approved: true,
+        expected: "an `unsafe` block that begins with `std::ptr::copy_nonoverlapping",
+    },
 ];
 
-/// The approved calls, each in a block of its own, as a source text.
+/// The approved calls, each in a block of its own, and the one approved read, as a source text.
 fn the_approved_calls() -> String {
-    UNSAFE_CALLS
+    let mut text: String = UNSAFE_CALLS
         .iter()
         .map(|call| {
             format!(
@@ -310,7 +338,11 @@ fn the_approved_calls() -> String {
                 call.to_lowercase()
             )
         })
-        .collect()
+        .collect();
+    text.push_str(
+        "fn taken_over() {\n    let bytes = unsafe { std::slice::from_raw_parts_mut(address, length) };\n}\n",
+    );
+    text
 }
 
 /// The text of a content probe.
@@ -327,6 +359,8 @@ fn content_of(probe: &ContentProbe) -> String {
         "nothing may be called, dereferenced or computed inside an `unsafe` block" => {
             approved.replacen("(argument,", "(argument.as_ptr(),", 1)
         }
+        // The read gets a length that is computed where it is used.
+        "must be two names" => approved.replacen("(address, length)", "(address, length + 1)", 1),
         _ if probe.with_the_approved => format!("{approved}{}", probe.extra),
         _ => probe.extra.to_owned(),
     }

@@ -26,9 +26,10 @@ use ipc_protocol::{
     ModeChanged, Priority, ProbeResult, ProgressData, RangeSupport, RequestEnvelope, ResourceMode,
     ResponseEnvelope, ShutdownMode, ShutdownResult, TopicsResult, method,
 };
+use platform_services::keys::{KeptKey, KeyFile};
 use platform_services::{AppIdentity, AppPaths, LockError, paths};
 use serde_json::{Value, json};
-use service_host::keeping::{KeepError, Kept, KeyKeeper};
+use service_host::keeping::{KeepError, Kept, KeyKeeper, NoStore};
 use service_host::{EngineClient, HostConfig, HostError, InProcessClient, ServiceHost};
 use storage::SecretKey;
 use test_support::encoding::base64;
@@ -5228,7 +5229,7 @@ fn where_no_key_can_be_kept_a_user_and_a_password_live_for_the_run_and_the_engin
     let wanted = sign_in(SECRET_USER, SECRET_PASSWORD);
     let secrets = written_forms(SECRET_USER, SECRET_PASSWORD);
 
-    // A system without a store, which is every system until one is built; and a store that
+    // A system without a store, which macOS and Linux are in this phase; and a store that
     // cannot keep what it is handed.
     for has_a_store in [false, true] {
         let content = Content::new(9320, 24 * SPAN);
@@ -5239,7 +5240,7 @@ fn where_no_key_can_be_kept_a_user_and_a_password_live_for_the_run_and_the_engin
             if has_a_store {
                 lab.start_with(keeper.clone())
             } else {
-                lab.start()
+                lab.start_with(Arc::new(NoStore))
             }
         };
 
@@ -5478,4 +5479,159 @@ fn what_is_stored_follows_the_answer_and_the_address_of_its_download() {
         &[key],
     );
     assert_eq!(sealed_secrets_left(&lab), Vec::<i64>::new());
+}
+
+#[test]
+fn a_host_that_is_told_nothing_has_the_system_keep_the_key_in_the_data_folder() {
+    Log::of_this_program();
+    let wanted = sign_in(SECRET_USER, SECRET_PASSWORD);
+    let secrets = written_forms(SECRET_USER, SECRET_PASSWORD);
+    // Long enough to be interrupted twice: six seconds on its two connections.
+    let content = Content::new(9340, 48 * SPAN);
+    let server = locked_server(content, wanted.clone(), true);
+    let lab = Lab::new();
+    let key_file = lab.paths().key_file();
+    // The key as this user of this machine is handed it, by the system itself.
+    let key_that_is_kept = || match KeyFile::new(&key_file).load() {
+        KeptKey::Key(key) => <[u8; SecretKey::LENGTH]>::try_from(key.as_slice()).unwrap(),
+        other => panic!("no key is kept: {other:?}"),
+    };
+    let credentials = json!({ "user": SECRET_USER, "password": SECRET_PASSWORD });
+    let answer = json!({ "kind": "credentials", "user": SECRET_USER, "password": SECRET_PASSWORD });
+
+    // The first run, of a host as the product starts it.
+    let host = lab.start();
+    let (id, said_in_the_first_run) = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        assert_eq!(credentials_kept(&session).await, Some(KeyFile::HAS_A_STORE));
+        // Nothing is kept before there is something to seal.
+        assert!(!key_file.exists());
+        let id = session
+            .add(
+                &lab,
+                &server.url("/file.bin"),
+                json!({ "credentials": credentials, "max_connections": 2 }),
+            )
+            .await
+            .id;
+        assert_eq!(session.get(id).await.credentials_stored, KeyFile::HAS_A_STORE);
+        session.until_state(id, DownloadState::Downloading).await;
+        eventually("a part of the file", || server.bytes_served() >= 4 * SPAN).await;
+        (id, session.given())
+    });
+    host.shutdown();
+    // The key is a file of the data folder where the system seals one, and no file anywhere
+    // where it does not.
+    assert_eq!(key_file.exists(), KeyFile::HAS_A_STORE);
+    assert_eq!(key_file.parent(), Some(lab.paths().data_dir.as_path()));
+
+    if !KeyFile::HAS_A_STORE {
+        // As where nobody keeps a key: the next engine knows no user and no password.
+        let host = lab.start();
+        let said_in_the_second_run = run(async {
+            let mut session = Session::connect(&host, &["downloads"]).await;
+            let row = comes_to(&session, id, DownloadState::NeedsAttention).await;
+            assert_eq!(row.attention, Some(AttentionKind::Credentials));
+            let _: DownloadSummary = session
+                .ok(method::DOWNLOADS_RESOLVE, json!({ "id": id, "answer": answer }))
+                .await;
+            session.until_state(id, DownloadState::Completed).await;
+            assert_file_is(&lab.downloads().join("file.bin"), content);
+            session.given()
+        });
+        host.shutdown();
+        assert!(!key_file.exists());
+        assert_they_are_nowhere(
+            &lab,
+            &[said_in_the_first_run, said_in_the_second_run],
+            &secrets,
+            &[],
+        );
+        return;
+    }
+
+    // What the file holds is the key as the system sealed it: the key itself is in no file.
+    let first_key = key_that_is_kept();
+    assert_eq!(
+        stored_under(&lab, &first_key),
+        [(id, SECRET_USER.to_owned(), SECRET_PASSWORD.to_owned())]
+    );
+    assert_they_are_nowhere(&lab, &[said_in_the_first_run], &secrets, &[first_key]);
+
+    // The second run reads the file, is handed the key, and goes on without asking. It ends
+    // in the middle once more.
+    let asked_so_far = server.requests().len();
+    let host = lab.start();
+    let said_in_the_second_run = run(async {
+        let session = Session::connect(&host, &["downloads"]).await;
+        assert_eq!(credentials_kept(&session).await, Some(true));
+        let served_so_far = server.bytes_served();
+        eventually("a further part of the file", || {
+            server.bytes_served() >= served_so_far + 2 * SPAN
+        })
+        .await;
+        let detail = session.get(id).await;
+        assert!(detail.credentials_stored);
+        assert!(
+            detail
+                .history
+                .iter()
+                .all(|entry| entry.state != Some(DownloadState::NeedsAttention)),
+            "{:?}",
+            detail.history
+        );
+        session.given()
+    });
+    host.shutdown();
+    assert!(
+        server.requests()[asked_so_far..]
+            .iter()
+            .all(|request| request.header("authorization") == Some(wanted.as_str()))
+    );
+    assert_eq!(key_that_is_kept(), first_key);
+
+    // The file is damaged: what it holds opens for nobody. The third run lets go of what was
+    // stored, the download asks, and the answer is sealed under a new key, which takes the
+    // place of the file.
+    let damaged = b"this is no key that Windows sealed for anybody";
+    std::fs::write(&key_file, damaged).unwrap();
+    let host = lab.start();
+    let said_in_the_third_run = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        assert_eq!(credentials_kept(&session).await, Some(true));
+        let row = comes_to(&session, id, DownloadState::NeedsAttention).await;
+        assert_eq!(row.attention, Some(AttentionKind::Credentials));
+        assert!(!session.get(id).await.credentials_stored);
+        // The file is left as it is until there is a key to put in its place.
+        assert_eq!(std::fs::read(&key_file).unwrap(), damaged);
+
+        let _: DownloadSummary = session
+            .ok(method::DOWNLOADS_RESOLVE, json!({ "id": id, "answer": answer }))
+            .await;
+        assert!(session.get(id).await.credentials_stored);
+        session.until_state(id, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("file.bin"), content);
+        session.given()
+    });
+    host.shutdown();
+    let second_key = key_that_is_kept();
+    assert_ne!(second_key, first_key);
+    assert_they_are_nowhere(
+        &lab,
+        &[said_in_the_second_run, said_in_the_third_run],
+        &secrets,
+        &[first_key, second_key],
+    );
+    assert_eq!(sealed_secrets_left(&lab), Vec::<i64>::new());
+
+    // The file is gone: a fourth run finds a place for a key and no key, and keeps none
+    // until there is something to seal.
+    std::fs::remove_file(&key_file).unwrap();
+    let host = lab.start();
+    run(async {
+        let session = Session::connect(&host, &[]).await;
+        assert_eq!(credentials_kept(&session).await, Some(true));
+    });
+    host.shutdown();
+    assert!(!key_file.exists());
 }

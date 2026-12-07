@@ -1,9 +1,9 @@
-//! The six calls to Windows that have no safe form in Rust's standard library
-//! (docs/roadmap.md, decisions D26 and D41).
+//! The nine calls to Windows that have no safe form in Rust's standard library, and the one
+//! read of what two of them hand out (docs/roadmap.md, decisions D26, D41, D50 and D65).
 //!
 //! This is the only file of the project that contains `unsafe` code. The compiler refuses it in
 //! every other crate, and in every other file of this one; `cargo xtask check-architecture` checks
-//! that this file is the only one that allows it, and that the calls made here are these six:
+//! that this file is the only one that allows it, and that the calls made here are these nine:
 //!
 //! | Call | For |
 //! |---|---|
@@ -13,16 +13,30 @@
 //! | `GetProcessTimes` | The processor time this process has used |
 //! | `GlobalMemoryStatusEx` | How much memory the system has, and how much of it is free |
 //! | `RegGetValueW` | One value of the user's settings in the registry: the system's proxy setting is kept there (D41) |
+//! | `CryptProtectData` | Sealing the key of the stored credentials for the user who runs the program (D50) |
+//! | `CryptUnprotectData` | Opening that key again |
+//! | `LocalFree` | Giving back the memory in which the two calls above hand out their result |
 //!
 //! Each is behind a function that is safe to call, with the reason written at the call. None of
 //! them opens a connection, reads the content of a file or starts a program, and none writes a
-//! setting of the system. A seventh call, or `unsafe` code in a second file, needs a new decision
+//! setting of the system. A tenth call, or `unsafe` code in a second file, needs a new decision
 //! of the owner.
 //!
 //! The form of the `unsafe` blocks is fixed, so that a program can check it: each block is one of
-//! the six calls and nothing else, each call is made in one place, and its arguments are names,
+//! the nine calls and nothing else, each call is made in one place, and its arguments are names,
 //! borrows and numbers that were prepared in safe code before it. Nothing is computed, called or
 //! dereferenced inside a block.
+//!
+//! **One block is of a second form, and there is one of it** (D65). The two data-protection
+//! calls hand out their result in memory the system allocates, as an address and a length, and
+//! reading those bytes is no call to Windows. `taken_over` reads them with
+//! `std::slice::from_raw_parts_mut(address, length)`, whose two arguments are names; safe code
+//! copies the bytes and wipes the system's copy, and the memory is given back. The check holds
+//! the file to that one read in that one form: a second read, another function, or an argument
+//! that is computed fails it.
+//!
+//! The last three calls and the read are compiled with the feature `secrets` of this crate
+//! (`Cargo.toml`).
 #![allow(unsafe_code)]
 
 use std::fs::File;
@@ -33,11 +47,20 @@ use std::path::Path;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::{FILETIME, HANDLE};
+#[cfg(feature = "secrets")]
+use windows_sys::Win32::Foundation::{HLOCAL, LocalFree};
+#[cfg(feature = "secrets")]
+use windows_sys::Win32::Security::Cryptography::{
+    CRYPT_INTEGER_BLOB, CRYPTPROTECT_PROMPTSTRUCT, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData,
+    CryptUnprotectData,
+};
 use windows_sys::Win32::Storage::FileSystem::{GetDiskFreeSpaceExW, GetVolumeInformationByHandleW};
 use windows_sys::Win32::System::IO::{DeviceIoControl, OVERLAPPED};
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_ANY, RegGetValueW};
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows_sys::Win32::System::Threading::GetProcessTimes;
+#[cfg(feature = "secrets")]
+use zeroize::{Zeroize, Zeroizing};
 
 /// The control code that sets or clears the sparse attribute of a file (`winioctl.h`).
 const FSCTL_SET_SPARSE: u32 = 0x0009_00C4;
@@ -271,6 +294,154 @@ pub(crate) fn memory_status() -> io::Result<(u64, u64)> {
     Ok((status.ullTotalPhys, status.ullAvailPhys))
 }
 
+/// Bytes as the two data-protection calls are given them: a length and an address. The calls
+/// read what they are given in this way, and write nothing to it.
+#[cfg(feature = "secrets")]
+fn given(bytes: &[u8]) -> io::Result<CRYPT_INTEGER_BLOB> {
+    let length = u32::try_from(bytes.len()).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "more bytes than Windows seals at once",
+        )
+    })?;
+    Ok(CRYPT_INTEGER_BLOB {
+        cbData: length,
+        pbData: bytes.as_ptr().cast_mut(),
+    })
+}
+
+/// Where a data-protection call writes what it hands out: nothing, until it has.
+#[cfg(feature = "secrets")]
+const NOTHING_YET: CRYPT_INTEGER_BLOB = CRYPT_INTEGER_BLOB {
+    cbData: 0,
+    pbData: std::ptr::null_mut(),
+};
+
+/// Seals `bytes` for the user who runs this process, on this machine. What comes back can be
+/// opened by [`unprotect`] in a program that runs as the same user on the same machine, and by
+/// nobody else: not by another user, and not on another machine that has a copy of it.
+///
+/// `further_secret` is something that has to be given again for the seal to open. The product
+/// gives none; a test seals with one to have a seal that does not open.
+///
+/// Windows shows nothing to the user for it, and fails where it would have to.
+#[cfg(feature = "secrets")]
+pub(crate) fn protect(bytes: &[u8], further_secret: Option<&[u8]>) -> io::Result<Vec<u8>> {
+    if bytes.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "there is nothing to seal",
+        ));
+    }
+    let input = given(bytes)?;
+    let secret = further_secret.map(given).transpose()?;
+    let secret_given: *const CRYPT_INTEGER_BLOB =
+        secret.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
+    let no_description: *const u16 = std::ptr::null();
+    let reserved: *const core::ffi::c_void = std::ptr::null();
+    let no_prompt: *const CRYPTPROTECT_PROMPTSTRUCT = std::ptr::null();
+    let mut output = NOTHING_YET;
+    // SAFETY: the input, and the further secret if there is one, are an address and the true
+    // length of bytes that are borrowed for the whole call; the function reads them and writes
+    // nothing to them. The description, the reserved argument and the prompt are null, which
+    // the function documents as allowed. The output points to a local that lives across the
+    // call; the function writes into it the address and the length of memory it has allocated,
+    // which `taken_over` reads and gives back.
+    let succeeded = unsafe {
+        CryptProtectData(
+            &raw const input,
+            no_description,
+            secret_given,
+            reserved,
+            no_prompt,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &raw mut output,
+        )
+    };
+    if succeeded == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(taken_over(output).to_vec())
+}
+
+/// Opens what [`protect`] sealed, for the same user on the same machine, and with the same
+/// further secret if one was given then. What comes back is wiped when it is let go of.
+///
+/// # Errors
+///
+/// If Windows does not open it: it was sealed for another user or on another machine, with
+/// another further secret, or it is not a seal of Windows, or not a whole one.
+#[cfg(feature = "secrets")]
+pub(crate) fn unprotect(sealed: &[u8], further_secret: Option<&[u8]>) -> io::Result<Zeroizing<Vec<u8>>> {
+    if sealed.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "there is nothing to open",
+        ));
+    }
+    let input = given(sealed)?;
+    let secret = further_secret.map(given).transpose()?;
+    let secret_given: *const CRYPT_INTEGER_BLOB =
+        secret.as_ref().map_or(std::ptr::null(), std::ptr::from_ref);
+    let no_description: *mut *mut u16 = std::ptr::null_mut();
+    let reserved: *const core::ffi::c_void = std::ptr::null();
+    let no_prompt: *const CRYPTPROTECT_PROMPTSTRUCT = std::ptr::null();
+    let mut output = NOTHING_YET;
+    // SAFETY: as for `CryptProtectData` above. The input and the further secret are read and
+    // not written; the description that was sealed with the data is not asked for, so its
+    // output is null, as are the reserved argument and the prompt; the output points to a local
+    // that lives across the call.
+    let succeeded = unsafe {
+        CryptUnprotectData(
+            &raw const input,
+            no_description,
+            secret_given,
+            reserved,
+            no_prompt,
+            CRYPTPROTECT_UI_FORBIDDEN,
+            &raw mut output,
+        )
+    };
+    if succeeded == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(taken_over(output))
+}
+
+/// Takes over what a data-protection call has handed out: the bytes are copied into memory of
+/// this program that is wiped when it is let go of, the system's copy is wiped, and the memory
+/// is given back to the system.
+///
+/// This holds the one `unsafe` block of the project that is not a call to Windows (D65). What
+/// makes it sound is what this function is given: the output of a call that succeeded, or the
+/// output as it was before any call, and nothing else. It is private to this file, and the two
+/// functions above are its only callers.
+#[cfg(feature = "secrets")]
+fn taken_over(handed_out: CRYPT_INTEGER_BLOB) -> Zeroizing<Vec<u8>> {
+    let address = handed_out.pbData;
+    if address.is_null() {
+        return Zeroizing::new(Vec::new());
+    }
+    // No allocation is longer than this. What is handed out here is a few hundred bytes.
+    let length = (handed_out.cbData as usize).min(isize::MAX.unsigned_abs());
+    // SAFETY: `address` and `length` are what a data-protection call that succeeded has just
+    // written into its output: one allocation of the system's, of at least `length` bytes,
+    // which the call has filled. The address is not null. From the call's return until
+    // `LocalFree` below the memory belongs to this function alone: nothing else holds its
+    // address, so nothing reads or writes it meanwhile, and the slice is not used after the
+    // memory is given back.
+    let bytes = unsafe { std::slice::from_raw_parts_mut(address, length) };
+    let copy = Zeroizing::new(bytes.to_vec());
+    bytes.zeroize();
+    let memory: HLOCAL = address.cast();
+    // SAFETY: the memory was allocated by the system for the output of the call, which says
+    // that it is given back with this function. It is given back once, here, and no reference
+    // into it is left. If the function fails there is nothing to be done about it: the bytes
+    // have been wiped.
+    let _ = unsafe { LocalFree(memory) };
+    copy
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,5 +525,79 @@ mod tests {
             user_registry_value("Environment", "TE\0MP").unwrap_err().kind(),
             io::ErrorKind::InvalidInput
         );
+    }
+
+    /// Bytes that stand for a key in these tests.
+    #[cfg(feature = "secrets")]
+    fn a_key() -> Vec<u8> {
+        (0..32_u8).map(|place| 0xa0 ^ place).collect()
+    }
+
+    #[cfg(feature = "secrets")]
+    #[test]
+    fn what_windows_seals_for_this_user_it_opens_again() {
+        let key = a_key();
+        let sealed = protect(&key, None).unwrap();
+        // What is sealed is longer than the key, and the key is not in it.
+        assert!(sealed.len() > key.len(), "{} bytes", sealed.len());
+        assert!(!sealed.windows(key.len()).any(|window| window == key));
+        assert_eq!(*unprotect(&sealed, None).unwrap(), key);
+
+        // Sealed a second time, the same bytes are another seal, and each opens.
+        let again = protect(&key, None).unwrap();
+        assert_ne!(again, sealed);
+        assert_eq!(*unprotect(&again, None).unwrap(), key);
+
+        // One byte, and many: what comes back is as long as what was sealed.
+        for length in [1, 31, 33, 4_096] {
+            let bytes: Vec<u8> = (0..length).map(|place| (place % 251) as u8).collect();
+            let sealed = protect(&bytes, None).unwrap();
+            assert_eq!(*unprotect(&sealed, None).unwrap(), bytes, "{length} bytes");
+        }
+    }
+
+    #[cfg(feature = "secrets")]
+    #[test]
+    fn a_seal_does_not_open_without_the_further_secret_it_was_made_with() {
+        let key = a_key();
+        let sealed = protect(&key, Some(b"another secret")).unwrap();
+        assert_eq!(*unprotect(&sealed, Some(b"another secret")).unwrap(), key);
+        // Not without the secret, and not with another one.
+        assert!(unprotect(&sealed, None).is_err());
+        assert!(unprotect(&sealed, Some(b"a third secret")).is_err());
+        // And one that was made without a secret does not open with one.
+        let plain = protect(&key, None).unwrap();
+        assert!(unprotect(&plain, Some(b"another secret")).is_err());
+    }
+
+    #[cfg(feature = "secrets")]
+    #[test]
+    fn what_is_no_whole_seal_of_windows_does_not_open_and_nothing_is_sealed_of_nothing() {
+        let sealed = protect(&a_key(), None).unwrap();
+        // One bit of it, at its start, in its middle and at its end.
+        for at in [0, sealed.len() / 2, sealed.len() - 1] {
+            let mut changed = sealed.clone();
+            changed[at] ^= 0x01;
+            assert!(unprotect(&changed, None).is_err(), "byte {at}");
+        }
+        // Half of it, bytes that are no seal, and nothing at all.
+        assert!(unprotect(&sealed[..sealed.len() / 2], None).is_err());
+        assert!(unprotect(b"no seal of Windows", None).is_err());
+        assert_eq!(
+            unprotect(&[], None).unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(
+            protect(&[], None).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[cfg(feature = "secrets")]
+    #[test]
+    fn what_was_handed_out_of_nothing_is_nothing() {
+        // A call that wrote no address has handed out nothing: nothing is read, and nothing is
+        // given back.
+        assert!(taken_over(NOTHING_YET).is_empty());
     }
 }

@@ -26,10 +26,19 @@ pub enum PathsError {
 
 impl AppPaths {
     const DATABASE_FILE_NAME: &'static str = "dlm.sqlite3";
+    const KEY_FILE_NAME: &'static str = "secrets.key";
     const PARTIALS_FOLDER_NAME: &'static str = "partials";
 
     pub fn database_file(&self) -> PathBuf {
         self.data_dir.join(Self::DATABASE_FILE_NAME)
+    }
+
+    /// Where the key of the stored credentials is kept, sealed by the system for the user: in
+    /// the data folder, beside the database whose secrets it seals and never inside it
+    /// (docs/security.md, section 8). The file is written when the first secret is stored, on
+    /// a system that has a way to seal it.
+    pub fn key_file(&self) -> PathBuf {
+        self.data_dir.join(Self::KEY_FILE_NAME)
     }
 
     /// Where partial files live when they must not sit next to their destination: a download into
@@ -156,6 +165,8 @@ mod tests {
         assert_eq!(paths.logs_dir, root.join("logs"));
         assert_eq!(paths.cache_dir, root.join("cache"));
         assert_eq!(paths.database_file(), root.join("data").join("dlm.sqlite3"));
+        // The key of the stored credentials lies beside the database, in the same folder.
+        assert_eq!(paths.key_file(), root.join("data").join("secrets.key"));
         assert!(!paths.data_dir.to_string_lossy().contains("Roaming"));
     }
 

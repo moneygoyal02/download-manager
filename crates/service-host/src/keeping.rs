@@ -7,10 +7,18 @@
 //! and to nobody else. The download service asks for the key once, when it starts, and hands
 //! over a new one when the first secret is to be stored and no key is kept.
 //!
+//! A host that is started without a word about it has the system keep the key
+//! ([`SystemKeeper`]): on Windows the key is sealed by the system's data protection for the
+//! user and kept as a file in the application's data folder; macOS and Linux have no store in
+//! this phase.
+//!
 //! Where nothing keeps a key ([`NoStore`]), nothing is stored: a user and a password live in
 //! memory until the engine ends, a download that needs them asks again after that, and
 //! `engine.info` says that credentials are not kept.
 
+use std::path::PathBuf;
+
+use platform_services::keys::{KeptKey, KeyFile};
 use storage::SecretKey;
 
 /// What is kept of the key.
@@ -53,6 +61,49 @@ impl KeepError {
     }
 }
 
+/// The keeper of this system: the key is sealed by the system for the user who runs the
+/// program and kept as a file (`platform_services::keys`). On a system that has no way to
+/// seal a key it is [`NoStore`] in everything it does.
+#[derive(Debug, Clone)]
+pub struct SystemKeeper {
+    file: KeyFile,
+}
+
+impl SystemKeeper {
+    /// The keeper whose file is `path`: for a product, the key file of the application's data
+    /// folder (`AppPaths::key_file`).
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            file: KeyFile::new(path),
+        }
+    }
+}
+
+impl KeyKeeper for SystemKeeper {
+    fn kept(&self) -> Kept {
+        match self.file.load() {
+            KeptKey::NoStore => Kept::NoStore,
+            KeptKey::Nothing => Kept::Nothing,
+            KeptKey::Unopenable(why) => Kept::Unopenable(why),
+            KeptKey::Key(bytes) => match SecretKey::from_bytes(&bytes) {
+                Ok(key) => Kept::Key(key),
+                // The system opened it, and it is not what this program keeps there.
+                Err(_) => Kept::Unopenable(format!(
+                    "what is kept has {} bytes, and a key has {}",
+                    bytes.len(),
+                    SecretKey::LENGTH
+                )),
+            },
+        }
+    }
+
+    fn keep(&self, key: &SecretKey) -> Result<(), KeepError> {
+        self.file
+            .store(key.expose())
+            .map_err(|error| KeepError::new(error.to_string()))
+    }
+}
+
 /// There is no store here: no key is kept, and none is taken.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoStore;
@@ -79,6 +130,51 @@ mod tests {
         let refused = keeper.keep(&key).unwrap_err();
         assert_eq!(refused.to_string(), "there is no place to keep a key in");
         assert!(matches!(keeper.kept(), Kept::NoStore));
+    }
+
+    #[test]
+    fn the_keeper_of_this_system_keeps_a_key_where_the_system_has_a_store_and_nothing_where_not() {
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("secrets.key");
+        let keeper = SystemKeeper::new(&path);
+        let key = SecretKey::generate().unwrap();
+
+        if !KeyFile::HAS_A_STORE {
+            // As the keeper that keeps nothing, and no file is made.
+            assert!(matches!(keeper.kept(), Kept::NoStore));
+            assert!(keeper.keep(&key).is_err());
+            assert!(!path.exists());
+            return;
+        }
+
+        assert!(matches!(keeper.kept(), Kept::Nothing));
+        keeper.keep(&key).unwrap();
+        // The next run, which knows the path and nothing else, is handed the same key.
+        match SystemKeeper::new(&path).kept() {
+            Kept::Key(kept) => assert_eq!(kept.expose(), key.expose()),
+            other => panic!("{other:?}"),
+        }
+        // The file holds the key as the system sealed it, and not the key.
+        let file = std::fs::read(&path).unwrap();
+        assert!(
+            !file
+                .windows(SecretKey::LENGTH)
+                .any(|window| window == key.expose())
+        );
+
+        // What is kept and does not open counts as no key, and says why.
+        std::fs::write(&path, b"no key of this user").unwrap();
+        match keeper.kept() {
+            Kept::Unopenable(why) => assert!(why.starts_with("it does not open for this user"), "{why}"),
+            other => panic!("{other:?}"),
+        }
+        // A new key takes its place.
+        let next = SecretKey::generate().unwrap();
+        keeper.keep(&next).unwrap();
+        match keeper.kept() {
+            Kept::Key(kept) => assert_eq!(kept.expose(), next.expose()),
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

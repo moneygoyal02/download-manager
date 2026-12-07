@@ -143,7 +143,7 @@ const EXCEPTIONS: &[Exception] = &[
     Exception {
         path: UNSAFE_FILE,
         lint: "unsafe_code",
-        reason: "the one file with `unsafe` code: six calls to Windows that have no safe form, each behind a safe function (docs/roadmap.md, D26 and D41)",
+        reason: "the one file with `unsafe` code: nine calls to Windows that have no safe form, each behind a safe function, and the one read of what two of them hand out (docs/roadmap.md, D26, D41, D50 and D65)",
     },
     Exception {
         path: "tests/support/src/sockets.rs",
@@ -369,17 +369,20 @@ pub fn own_lint_table_problems(workspace_manifest: &str, crate_manifest: &str) -
 }
 
 // ---------------------------------------------------------------------------------------------
-// Rule 10: `unsafe` code in one file, and six calls in it
+// Rule 10: `unsafe` code in one file, and nine calls and one read in it
 // ---------------------------------------------------------------------------------------------
 
-/// The one file that may contain `unsafe` code (docs/roadmap.md, decisions D26 and D41).
+/// The one file that may contain `unsafe` code (docs/roadmap.md, decisions D26, D41, D50 and
+/// D65).
 pub const UNSAFE_FILE: &str = "crates/platform-services/src/windows.rs";
 
 /// The manifest of the crate that file belongs to: the one crate with lint tables of its own.
 pub const UNSAFE_CRATE_MANIFEST: &str = "crates/platform-services/Cargo.toml";
 
-/// The calls that file may make: the five of D26, and the one of D41 that reads a value of the
-/// user's settings in the registry. A seventh needs a decision of the owner, and then a line here.
+/// The calls that file may make: the five of D26; the one of D41 that reads a value of the
+/// user's settings in the registry; and the three of D50, with which Windows seals the key of
+/// the stored credentials for the user, opens it again, and takes back the memory in which the
+/// two hand out their result. A tenth needs a decision of the owner, and then a line here.
 pub const UNSAFE_CALLS: &[&str] = &[
     "GetVolumeInformationByHandleW",
     "DeviceIoControl",
@@ -387,11 +390,30 @@ pub const UNSAFE_CALLS: &[&str] = &[
     "GetProcessTimes",
     "GlobalMemoryStatusEx",
     "RegGetValueW",
+    "CryptProtectData",
+    "CryptUnprotectData",
+    "LocalFree",
 ];
 
+/// The one block of that file that is not a call to Windows (docs/roadmap.md, D65): the read of
+/// what the two data-protection calls hand out, an address and a length, as a slice of bytes.
+/// It is made in one place, and its two arguments are names. A second kind of block needs a
+/// decision of the owner, and then a rule here.
+pub const UNSAFE_READ: &str = "std::slice::from_raw_parts_mut";
+
+/// What an `unsafe` block of the one file may be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Approved {
+    /// One of [`UNSAFE_CALLS`].
+    Call(&'static str),
+    /// [`UNSAFE_READ`] over two names.
+    Read,
+}
+
 pub fn unsafe_code(workspace: &Workspace) -> Check {
-    let mut check =
-        Check::new("`unsafe` code is in one file, which makes the six approved calls and no other");
+    let mut check = Check::new(
+        "`unsafe` code is in one file, which makes the nine approved calls and the one approved read, and nothing else",
+    );
     let mut sources: Vec<(&str, String)> = Vec::new();
     for path in workspace.files_ending_with(&[".rs"]) {
         if let Some(source) = workspace.read(path) {
@@ -403,7 +425,7 @@ pub fn unsafe_code(workspace: &Workspace) -> Check {
         check.problem(problem);
     }
     check.note(format!(
-        "{files} Rust files; `unsafe` only in {UNSAFE_FILE}: {}",
+        "{files} Rust files; `unsafe` only in {UNSAFE_FILE}: {}; and one read, {UNSAFE_READ} of two names",
         UNSAFE_CALLS.join(", ")
     ));
     check
@@ -413,7 +435,8 @@ pub fn unsafe_code(workspace: &Workspace) -> Check {
 ///
 /// Outside the one file the word may not appear in code at all. Inside it, every use must be a
 /// block that consists of one of the approved calls and nothing else, with arguments in which
-/// nothing is called or dereferenced; and each approved call must be made in exactly one place.
+/// nothing is called or dereferenced, or the one approved read, whose arguments are two names;
+/// and each approved call, and the read, must be made in exactly one place.
 pub fn unsafe_code_problems<'files>(
     files: impl IntoIterator<Item = (&'files str, &'files str)>,
 ) -> Vec<String> {
@@ -438,11 +461,22 @@ pub fn unsafe_code_problems<'files>(
 
         seen_the_file = true;
         let mut made: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut reads = 0_usize;
         for position in uses {
-            match approved_call_in_block(&code, position) {
-                Ok(call) => *made.entry(call).or_default() += 1,
+            match approved_block(&code, position) {
+                Ok(Approved::Call(call)) => *made.entry(call).or_default() += 1,
+                Ok(Approved::Read) => reads += 1,
                 Err(what) => problems.push(format!("{path}:{}: {what}", line_of(&code, position))),
             }
+        }
+        match reads {
+            1 => {}
+            0 => problems.push(format!(
+                "{path}: the read with {UNSAFE_READ} is approved and is not made; remove it from the rule in xtask/src/sources.rs"
+            )),
+            times => problems.push(format!(
+                "{path}: {UNSAFE_READ} is used in {times} places; what Windows hands out is read in one place, behind one safe function"
+            )),
         }
         for call in UNSAFE_CALLS {
             match made.get(call).copied().unwrap_or(0) {
@@ -464,8 +498,9 @@ pub fn unsafe_code_problems<'files>(
     problems
 }
 
-/// The approved call that the `unsafe` block at `position` consists of, or what is wrong with it.
-fn approved_call_in_block(code: &str, position: usize) -> Result<&'static str, String> {
+/// What the `unsafe` block at `position` consists of, an approved call or the approved read, or
+/// what is wrong with it.
+fn approved_block(code: &str, position: usize) -> Result<Approved, String> {
     let bytes = code.as_bytes();
     let open = skip_white_space(bytes, position + "unsafe".len());
     if bytes.get(open) != Some(&b'{') {
@@ -479,11 +514,16 @@ fn approved_call_in_block(code: &str, position: usize) -> Result<&'static str, S
     };
     let block = code[open + 1..close].trim();
 
+    if let Some(rest) = block.strip_prefix(UNSAFE_READ)
+        && !rest.bytes().next().is_some_and(is_rust_word_byte)
+    {
+        return approved_read(rest.trim_start());
+    }
     let name_length = block.bytes().take_while(|byte| is_rust_word_byte(*byte)).count();
     let name = &block[..name_length];
     let Some(call) = UNSAFE_CALLS.iter().copied().find(|call| *call == name) else {
         return Err(format!(
-            "an `unsafe` block that begins with `{}`; it must consist of one of the approved calls: {}",
+            "an `unsafe` block that begins with `{}`; it must consist of one of the approved calls, or of the one read with {UNSAFE_READ}: {}",
             block.chars().take(40).collect::<String>(),
             UNSAFE_CALLS.join(", ")
         ));
@@ -506,7 +546,38 @@ fn approved_call_in_block(code: &str, position: usize) -> Result<&'static str, S
             "the arguments of {call} contain `{found}`; nothing may be called, dereferenced or computed inside an `unsafe` block"
         ));
     }
-    Ok(call)
+    Ok(Approved::Call(call))
+}
+
+/// The approved read, given what follows its name inside the block: its parentheses, with two
+/// names between them, and nothing else. The names are the address and the length that a call
+/// to Windows wrote; whatever has to be computed of them is computed in safe code before the
+/// block.
+fn approved_read(rest: &str) -> Result<Approved, String> {
+    let whole_block = || format!("the `unsafe` block with {UNSAFE_READ} holds more than that one read");
+    if !rest.starts_with('(') {
+        return Err(whole_block());
+    }
+    let end = matching_close(rest.as_bytes(), 0, b'(', b')').ok_or_else(whole_block)?;
+    if !rest[end + 1..].trim().is_empty() {
+        return Err(whole_block());
+    }
+    let mut arguments: Vec<&str> = rest[1..end].split(',').map(str::trim).collect();
+    // A comma after the last argument is how the formatter writes a call over several lines.
+    if arguments.len() == 3 && arguments[2].is_empty() {
+        arguments.pop();
+    }
+    let is_a_name = |argument: &&str| {
+        !argument.is_empty()
+            && argument.bytes().all(is_rust_word_byte)
+            && !argument.as_bytes()[0].is_ascii_digit()
+    };
+    if arguments.len() != 2 || !arguments.iter().all(is_a_name) {
+        return Err(format!(
+            "the arguments of {UNSAFE_READ} must be two names, the address and the length that Windows handed out; nothing may be called, dereferenced or computed inside an `unsafe` block"
+        ));
+    }
+    Ok(Approved::Read)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1140,13 +1211,18 @@ mod tests {
             .collect()
     }
 
+    /// The one read the one file may make, in a function of its own.
+    const THE_READ: &str =
+        "fn read() {\n    let bytes = unsafe { std::slice::from_raw_parts_mut(address, length) };\n}\n";
+
     #[test]
     fn the_word_unsafe_is_found_in_code_and_not_in_comments_text_or_longer_words() {
         let elsewhere = "crates/storage/src/lib.rs";
-        let approved: String = UNSAFE_CALLS
+        let mut approved: String = UNSAFE_CALLS
             .iter()
             .map(|call| format!("fn f() {{ unsafe {{ {call}(handle, &raw mut output) }}; }}\n"))
             .collect();
+        approved.push_str(THE_READ);
         let the_file = (UNSAFE_FILE, approved.as_str());
 
         // Comments, strings, and words that only contain it are not code that is unsafe.
@@ -1173,14 +1249,16 @@ mod tests {
                 "fn f() {{\n    let _ = unsafe {{\n        {call}(\n            handle,\n            &raw mut output,\n        )\n    }};\n}}\n"
             )
         };
-        // The list is the six calls the owner approved, by name: a call that is added here
+        // The list is the nine calls the owner approved, by name: a call that is added here
         // without a decision changes this number.
-        assert_eq!(UNSAFE_CALLS.len(), 6);
-        let approved: String = UNSAFE_CALLS.iter().map(|call| block(call)).collect();
+        assert_eq!(UNSAFE_CALLS.len(), 9);
+        let calls: String = UNSAFE_CALLS.iter().map(|call| block(call)).collect();
+        let approved = format!("{calls}{THE_READ}");
         assert!(unsafe_code_problems([(UNSAFE_FILE, approved.as_str())]).is_empty());
 
         // One of them is missing.
-        let all_but_one: String = UNSAFE_CALLS[1..].iter().map(|call| block(call)).collect();
+        let mut all_but_one: String = UNSAFE_CALLS[1..].iter().map(|call| block(call)).collect();
+        all_but_one.push_str(THE_READ);
         let problems = unsafe_code_problems([(UNSAFE_FILE, all_but_one.as_str())]);
         assert_eq!(problems.len(), 1, "{problems:?}");
         assert!(problems[0].contains("GetVolumeInformationByHandleW is approved and is not called"));
@@ -1226,6 +1304,100 @@ mod tests {
             problems[0].contains("holds more than that one call"),
             "{problems:?}"
         );
+    }
+
+    #[test]
+    fn the_one_file_reads_what_windows_hands_out_in_one_place_and_in_one_form() {
+        let calls: String = UNSAFE_CALLS
+            .iter()
+            .map(|call| format!("fn f() {{ unsafe {{ {call}(handle, &raw mut output) }}; }}\n"))
+            .collect();
+        let with = |read: &str| format!("{calls}{read}");
+        let problems_of = |text: &str| unsafe_code_problems([(UNSAFE_FILE, text)]);
+
+        // The form, as the formatter writes it on one line and over several.
+        assert!(problems_of(&with(THE_READ)).is_empty());
+        let over_several_lines = "fn read() {\n    let bytes = unsafe {\n        std::slice::from_raw_parts_mut(\n            address,\n            length,\n        )\n    };\n}\n";
+        assert_eq!(problems_of(&with(over_several_lines)), Vec::<String>::new());
+
+        // The read is not there; it is there twice.
+        let problems = problems_of(&calls);
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains("is approved and is not made"),
+            "{problems:?}"
+        );
+        let problems = problems_of(&with(&format!(
+            "{THE_READ}{}",
+            THE_READ.replace("fn read", "fn again")
+        )));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].contains("is used in 2 places"), "{problems:?}");
+
+        // Arguments that are not two names: a field, a sum, a call, one too few, one too many,
+        // a number.
+        for arguments in [
+            "blob.pbData, length",
+            "address, length + 1",
+            "address.add(1), length",
+            "address",
+            "address, length, more",
+            "address, 32",
+            "*address, length",
+            "",
+        ] {
+            let read = THE_READ.replace("address, length", arguments);
+            let problems = problems_of(&with(&read));
+            assert!(
+                problems
+                    .iter()
+                    .any(|problem| problem.contains("must be two names")),
+                "{arguments}: {problems:?}"
+            );
+        }
+
+        // Something behind the read inside its block.
+        for (was, is) in [
+            ("(address, length) }", "(address, length).to_vec() }"),
+            ("(address, length) }", "(address, length); address.read() }"),
+        ] {
+            let problems = problems_of(&with(&THE_READ.replace(was, is)));
+            assert!(
+                problems
+                    .iter()
+                    .any(|problem| problem.contains("holds more than that one read")),
+                "{is}: {problems:?}"
+            );
+        }
+
+        // Every other way to read memory is none of the approved blocks: the same function by
+        // another path or without its last word, another function, and a plain dereference.
+        for other in [
+            "core::slice::from_raw_parts_mut(address, length)",
+            "slice::from_raw_parts_mut(address, length)",
+            "std::slice::from_raw_parts(address, length)",
+            "std::slice::from_raw_parts_mut_unchecked(address, length)",
+            "std::ptr::read(address)",
+            "std::ptr::copy_nonoverlapping(address, target, length)",
+            "*address",
+            "address.read()",
+        ] {
+            let read = THE_READ.replace("std::slice::from_raw_parts_mut(address, length)", other);
+            let problems = problems_of(&with(&read));
+            assert!(
+                problems
+                    .iter()
+                    .any(|problem| problem.contains("it must consist of one of the approved calls")),
+                "{other}: {problems:?}"
+            );
+            // And the read that is approved is then missing.
+            assert!(
+                problems
+                    .iter()
+                    .any(|problem| problem.contains("is approved and is not made")),
+                "{other}: {problems:?}"
+            );
+        }
     }
 
     #[test]

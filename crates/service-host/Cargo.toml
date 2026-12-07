@@ -15,10 +15,17 @@ publish.workspace = true
 # engine inside. After that step the feature goes.
 # The runtime of the host drives the connections of the engine: `net` is what gives a runtime
 # of tokio that part. This crate still names no socket; `network-manager` opens every one.
-# With the engine comes the cipher of the database (`storage/secrets`): the user and the
-# password of a download are stored sealed, under a key that whoever hosts the engine has kept
-# for the user of this machine (src/keeping.rs; docs/phase-5a-plan.md, section 4.6).
-engine = ["dep:download-engine", "storage/secrets", "tokio/macros", "tokio/net"]
+# With the engine come the cipher of the database (`storage/secrets`) and the keeping of its
+# key (`platform-services/secrets`): the user and the password of a download are stored
+# sealed, under a key that the system keeps for the user of this machine where it has a way
+# to (src/keeping.rs; docs/phase-5a-plan.md, section 4.6; docs/roadmap.md, D50).
+engine = [
+    "dep:download-engine",
+    "platform-services/secrets",
+    "storage/secrets",
+    "tokio/macros",
+    "tokio/net",
+]
 
 [dependencies]
 download-engine = { workspace = true, optional = true }
