@@ -197,3 +197,9 @@ at,step,name,exit_code,seconds,job_written_mib,volume_written_mib,processes
 2026-12-07T12:27:48,6,6-before-the-push-desktop-build-audit-and-tests,0,213,163.2,556.7,49
 2026-12-07T12:38:51,6,6-closing-rules-on-the-final-tree,0,83,4.2,111.3,68
 2026-12-07T12:47:15,6,6-rules-on-the-tree-as-committed,0,77,4.2,61,65
+2026-12-07T13:31:04,6,6-after-ci-harness-script,0,48,358.8,491.9,113
+2026-12-07T13:32:23,6,6-after-ci-engine-tests-through-socks5,0,41,502.4,837.1,6
+2026-12-07T13:33:09,6,6-after-ci-engine-tests-through-https,0,41,496.7,743.3,6
+2026-12-07T13:52:26,ci,7-ci-pausing-test,0,10,68.9,73.4,8
+2026-12-07T13:53:04,6,7-ci-purpose-late-pause-new-server,0,12,68.4,90.4,8
+2026-12-07T13:53:20,6,7-ci-purpose-late-pause-old-server,101,10,69.5,90.8,8

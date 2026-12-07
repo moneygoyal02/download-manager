@@ -78,6 +78,10 @@ jobs:
       - name: Release build
         shell: pwsh
         run: pnpm build
+      # What every test run of this job prints is kept in a file beside the log, as in the two
+      # other jobs, so that the last step can put the tests that failed, with what they said, on
+      # the summary page of the run. Until the run of `90fb973` this job said only that a step
+      # had failed. A program that fails still ends its step: the pipe does not hide its exit code.
       - name: Rust checks
         shell: pwsh
         run: |
@@ -86,39 +90,45 @@ jobs:
           cargo clippy --workspace --all-targets -- -D warnings
           # Every test program runs, also after one of them has failed: a run then names every
           # test that fails on this system, and not only those of the first program that has one.
-          cargo test --workspace --no-fail-fast
-          cargo test --package dlm-desktop --features tauri/custom-protocol
+          cargo test --workspace --no-fail-fast | Tee-Object -FilePath "$env:RUNNER_TEMP\tests-workspace.log"
+          cargo test --package dlm-desktop --features tauri/custom-protocol | Tee-Object -FilePath "$env:RUNNER_TEMP\tests-desktop.log"
           # In the run of the whole workspace the service host is built with the download engine
           # inside, because the harness asks for it. The desktop program is built without it until
           # step 11 of Phase 5A: the host as that program has it is tested by itself.
-          cargo test --package service-host
+          cargo test --package service-host | Tee-Object -FilePath "$env:RUNNER_TEMP\tests-host-without-the-engine.log"
           # The harness has one optional feature, for measurements. Its code is checked too.
           cargo clippy --package dlm-engine --all-targets --features measurement -- -D warnings
-          cargo test --package dlm-engine --features measurement
+          cargo test --package dlm-engine --features measurement | Tee-Object -FilePath "$env:RUNNER_TEMP\tests-measurement.log"
       # In the run above every engine of the tests keeps records, and a witness compares them with
       # the files. Here the same tests run with engines that keep none, as the harness is without
-      # a data folder (docs/phase-4c-plan.md, section 5, step 5).
+      # a data folder (docs/phase-4c-plan.md, section 5, step 5). This step and the ones after it
+      # run whatever the steps before them found, as in the Linux job: a run names every failure
+      # it can.
       - name: Engine tests without records
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           $env:DLM_TESTS_WITHOUT_RECORDS = "1"
-          cargo test --package download-engine --test engine
+          cargo test --package download-engine --test engine | Tee-Object -FilePath "$env:RUNNER_TEMP\tests-without-records.log"
       # The same tests and those of resumption once more, with every engine sent through a proxy
       # of the tests: an HTTP proxy, a SOCKS5 proxy, and an HTTP proxy that is reached over TLS
       # (docs/phase-4d-plan.md, section 7). What a test asserts stays what it is; where a
       # download reached out is judged by the proxy's record. Every kind runs, whatever the one
       # before it found.
       - name: Engine tests through a proxy of each kind
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           $failed = 0
           foreach ($kind in "http", "socks5", "https") {
             $env:DLM_TESTS_THROUGH_A_PROXY = $kind
-            cargo test --package download-engine --test engine --test resumption --no-fail-fast
+            cargo test --package download-engine --test engine --test resumption --no-fail-fast | Tee-Object -FilePath "$env:RUNNER_TEMP\tests-through-$kind.log"
             if ($LASTEXITCODE -ne 0) { $failed = 1 }
           }
           exit $failed
       - name: Project rules
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           $PSNativeCommandUseErrorActionPreference = $true
@@ -129,9 +139,11 @@ jobs:
           cargo xtask audit-binary desktop
           cargo xtask audit-binary engine
       - name: Harness against the test server
+        if: ${{ !cancelled() }}
         shell: powershell
         run: scripts\engine-harness-test.ps1 -Profile release
       - name: Sockets of the running harness
+        if: ${{ !cancelled() }}
         shell: powershell
         run: scripts\engine-network.ps1 -Profile release
       # The two scripts that open the program's window wait eight times as long for everything as
@@ -140,6 +152,7 @@ jobs:
       # If a page cannot be read all the same, they print what the program wrote to its log and
       # what UI Automation shows of its window.
       - name: Smoke test
+        if: ${{ !cancelled() }}
         shell: powershell
         run: scripts\smoke-test.ps1 -Patience 8
       # Runs whatever the smoke test found: the two say different things about the window.
@@ -147,6 +160,38 @@ jobs:
         if: ${{ !cancelled() }}
         shell: powershell
         run: scripts\isolation-test.ps1 -NetworkLog -Patience 8
+      # The summary page of a run shows, without the log, which tests failed and what they said:
+      # what each test program printed between its line `failures:` and its result, without the
+      # colours the log is printed in.
+      - name: What failed, for the summary page of the run
+        if: ${{ failure() }}
+        shell: pwsh
+        run: |
+          $said = @("### Tests that failed in this job", "")
+          $found = $false
+          foreach ($log in Get-ChildItem -Path $env:RUNNER_TEMP -Filter "tests-*.log" | Sort-Object Name) {
+            $show = $false
+            $lines = @()
+            foreach ($line in Get-Content -LiteralPath $log.FullName) {
+              $plain = $line -replace "`e\[[0-9;]*[A-Za-z]", ""
+              if ($plain -eq "failures:") { $show = $true }
+              if ($show) { $lines += $plain }
+              if ($plain -like "test result:*") { $show = $false }
+            }
+            if ($lines.Count -gt 0) {
+              $found = $true
+              $said += "From ``$($log.BaseName)``:"
+              $said += ""
+              $said += '```text'
+              $said += $lines | Select-Object -First 300
+              $said += '```'
+              $said += ""
+            }
+          }
+          if (-not $found) {
+            $said += "No test program printed a failure. The step that failed says why in its log."
+          }
+          $said | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY
 
   linux:
     runs-on: ubuntu-24.04
