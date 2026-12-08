@@ -520,7 +520,7 @@ try {
             checks_passed         = $checks.Passed
             checks_failed         = $checks.Failed
             limit                 = "a connection that opens and closes between two readings is not seen by Windows; the server's count has no such gap"
-        } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $OutputFile -Encoding ASCII
+        } | ConvertTo-Json -Depth 5 | Hide-UserFolder | Set-Content -LiteralPath $OutputFile -Encoding ASCII
     }
     $exitCode = Complete-CheckList $checks "network watch"
 } finally {

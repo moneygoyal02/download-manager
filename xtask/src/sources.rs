@@ -751,6 +751,162 @@ pub fn scratch_folders(workspace: &Workspace) -> Check {
 }
 
 // ---------------------------------------------------------------------------------------------
+// No file names the account of the machine it was written on
+// ---------------------------------------------------------------------------------------------
+
+/// How the folder of a user is written in what is kept in the repository: in a report, in the
+/// output of a script that is copied into one, in what this tool writes (docs/roadmap.md, D74).
+pub const USER_FOLDER_PLACEHOLDER: &str = "<USERPROFILE>";
+
+/// The variables in which a system names the folder of the user who runs a program.
+const USER_FOLDER_VARIABLES: &[&str] = &["USERPROFILE", "HOME"];
+
+/// The folders of the user who runs this tool, as the system names them. Usually one; a shell
+/// of another system's kind on Windows sets a second variable, and both are looked for.
+pub fn folders_of_the_user() -> Vec<String> {
+    let mut folders: Vec<String> = Vec::new();
+    for variable in USER_FOLDER_VARIABLES {
+        let Ok(folder) = std::env::var(variable) else {
+            continue;
+        };
+        let folder = folder.trim_end_matches(['\\', '/']).to_owned();
+        if is_a_folder_of_a_user(&folder) && !folders.contains(&folder) {
+            folders.push(folder);
+        }
+    }
+    folders
+}
+
+/// Whether a text can be the folder of one user: a path below the root of a volume. The root
+/// itself, which a system may name for an account that has no folder, names nobody, and is in
+/// every path.
+fn is_a_folder_of_a_user(folder: &str) -> bool {
+    let below_the_root = folder
+        .split(['\\', '/'])
+        .filter(|part| !part.is_empty() && !part.ends_with(':'))
+        .count();
+    below_the_root >= 1 && folder.len() >= 4
+}
+
+/// The ways one folder is written in a file: as the system writes it, with every backslash
+/// doubled or doubled twice, as text inside a program or inside JSON has it, and with forward
+/// slashes.
+fn written_forms(folder: &str) -> Vec<String> {
+    let mut forms = vec![folder.to_owned()];
+    if folder.contains('\\') {
+        forms.push(folder.replace('\\', "\\\\"));
+        forms.push(folder.replace('\\', "\\\\\\\\"));
+        forms.push(folder.replace('\\', "/"));
+    }
+    forms
+}
+
+/// Where `form` stands in `text` as a whole name: not as the beginning of a longer name, and,
+/// where it begins with a slash, not as the end of a longer path. The letters of a path of
+/// Windows are compared without regard to their case, as Windows compares them.
+fn places_of(text: &str, form: &str) -> Vec<usize> {
+    let of_windows = form.contains('\\') || form.as_bytes().get(1) == Some(&b':');
+    let (haystack, needle) = if of_windows {
+        (text.to_ascii_lowercase(), form.to_ascii_lowercase())
+    } else {
+        (text.to_owned(), form.to_owned())
+    };
+    let is_part_of_a_name = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.');
+    let bytes = haystack.as_bytes();
+    let mut places = Vec::new();
+    let mut from = 0;
+    while let Some(found) = haystack[from..].find(&needle) {
+        let start = from + found;
+        let end = start + needle.len();
+        let goes_on = bytes
+            .get(end)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'));
+        let is_the_end_of_a_longer_path =
+            needle.starts_with('/') && start > 0 && is_part_of_a_name(bytes[start - 1]);
+        if !goes_on && !is_the_end_of_a_longer_path {
+            places.push(start);
+        }
+        from = end;
+    }
+    places
+}
+
+/// The lines of `text` that name `folder`, in any of the ways it is written. Counted from one.
+fn lines_that_name(text: &str, folder: &str) -> Vec<usize> {
+    let mut lines: Vec<usize> = written_forms(folder)
+        .iter()
+        .flat_map(|form| places_of(text, form))
+        .map(|place| line_of(text, place))
+        .collect();
+    lines.sort_unstable();
+    lines.dedup();
+    lines
+}
+
+/// `text` with every folder of `folders` written as the placeholder.
+fn with_placeholders(text: &str, folders: &[String]) -> String {
+    let mut masked = text.to_owned();
+    for folder in folders {
+        // No form of a folder holds another one of its forms, so their order does not matter.
+        for form in written_forms(folder) {
+            // From the last place to the first, so that the places before it stay where they are.
+            for start in places_of(&masked, &form).into_iter().rev() {
+                masked.replace_range(start..start + form.len(), USER_FOLDER_PLACEHOLDER);
+            }
+        }
+    }
+    masked
+}
+
+/// What this tool writes to a file that may be kept, with the folder of the user who runs it
+/// written as the placeholder: a report in the repository does not name the account of the
+/// machine it was made on.
+pub fn without_the_folder_of_the_user(text: &str) -> String {
+    let mut folders = folders_of_the_user();
+    // A folder that lies in another one is replaced after it.
+    folders.sort_by_key(|folder| std::cmp::Reverse(folder.len()));
+    with_placeholders(text, &folders)
+}
+
+/// The repository is public, and what is kept in it was written on somebody's machine: the
+/// output of a script, a path in a measurement, a line of a log. None of it may name the folder
+/// of that user, which carries the name of the account. This looks for the folder of whoever
+/// runs the check, in every file git tracks or would track. It does not print the folder.
+///
+/// It is a tripwire for the machine it runs on, and says nothing of another machine's names: a
+/// file that was written elsewhere is looked at where it was written.
+pub fn user_folders(workspace: &Workspace) -> Check {
+    let mut check = Check::new("no file names the folder of the user who runs this check");
+    let folders = folders_of_the_user();
+    if folders.is_empty() {
+        check.note("the system names no folder of a user here: nothing was looked for");
+        return check;
+    }
+    let mut files = 0;
+    for path in &workspace.files {
+        let Some(text) = workspace.read(path) else {
+            continue;
+        };
+        files += 1;
+        let mut lines: Vec<usize> = folders
+            .iter()
+            .flat_map(|folder| lines_that_name(&text, folder))
+            .collect();
+        lines.sort_unstable();
+        lines.dedup();
+        for line in lines {
+            check.problem(format!(
+                "{path}:{line}: the folder of the user is written out here; write `{USER_FOLDER_PLACEHOLDER}` in its place"
+            ));
+        }
+    }
+    check.note(format!(
+        "{files} files of text looked through, for the folder the system names for this user (not printed here)"
+    ));
+    check
+}
+
+// ---------------------------------------------------------------------------------------------
 // Temporary names
 // ---------------------------------------------------------------------------------------------
 
@@ -1203,6 +1359,110 @@ fn starts_with_any(path: &str, prefixes: &[&str]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folder_of_a_user_is_found_however_it_is_written_and_is_written_as_a_placeholder() {
+        // Made-up folders: the check itself looks for the folder of whoever runs it.
+        let folder = r"C:\Users\Zoe";
+        let text = [
+            // As the system writes it, in the output of a script.
+            r"ok    the database is in the application's own folder  (C:\Users\Zoe\AppData\Local\app\data.sqlite3)",
+            // As JSON writes it, and as JSON inside JSON does.
+            r#"  "program": "C:\\Users\\Zoe\\repository\\target\\release\\app.exe","#,
+            r#"  "line": "{\"path\":\"C:\\\\Users\\\\Zoe\\\\file\"}","#,
+            // With forward slashes, in other letters, and at the end of a line.
+            "cd C:/Users/Zoe/repository",
+            r"c:\users\zoe\Desktop",
+            r"the folder is C:\Users\Zoe",
+            // Another user, a folder of nobody, and what only begins alike.
+            r"C:\Users\Zoey\AppData",
+            r"C:\Users\Public\Documents, C:\UsersZoe and C:\Users\Zoe-old",
+            // The placeholders name nobody.
+            r"<USERPROFILE>\AppData\Local and %USERPROFILE%\AppData\Local",
+        ]
+        .join("\n");
+        assert_eq!(lines_that_name(&text, folder), [1, 2, 3, 4, 5, 6]);
+
+        let masked = with_placeholders(&text, &[folder.to_owned()]);
+        assert!(lines_that_name(&masked, folder).is_empty(), "{masked}");
+        assert!(
+            masked.contains(r"(<USERPROFILE>\AppData\Local\app\data.sqlite3)"),
+            "{masked}"
+        );
+        assert!(
+            masked.contains(r#""program": "<USERPROFILE>\\repository\\target\\release\\app.exe""#),
+            "{masked}"
+        );
+        assert!(
+            masked.contains(r#"{\"path\":\"<USERPROFILE>\\\\file\"}"#),
+            "{masked}"
+        );
+        assert!(masked.contains("cd <USERPROFILE>/repository"), "{masked}");
+        assert!(masked.contains(r"<USERPROFILE>\Desktop"), "{masked}");
+        assert!(masked.ends_with(r"%USERPROFILE%\AppData\Local"), "{masked}");
+        // What named nobody is as it was.
+        for untouched in [
+            r"C:\Users\Zoey\AppData",
+            r"C:\Users\Public\Documents",
+            r"C:\Users\Zoe-old",
+        ] {
+            assert!(masked.contains(untouched), "{untouched}: {masked}");
+        }
+        // Writing it a second time changes nothing.
+        assert_eq!(with_placeholders(&masked, &[folder.to_owned()]), masked);
+
+        // A folder as the other systems write it: letters count as they are written, and the
+        // end of a longer path is another folder.
+        let home = "/home/zoe";
+        let text = [
+            "/home/zoe/.config/app/settings",
+            "HOME=/home/zoe",
+            "see /home/zoe.",
+            "/home/zoey/x",
+            "/mnt/home/zoe/x and docs/home/zoe",
+            "/Home/Zoe",
+        ]
+        .join("\n");
+        assert_eq!(lines_that_name(&text, home), [1, 2, 3]);
+        let masked = with_placeholders(&text, &[home.to_owned()]);
+        assert!(
+            masked.starts_with("<USERPROFILE>/.config/app/settings\nHOME=<USERPROFILE>\n"),
+            "{masked}"
+        );
+        assert!(masked.contains("/mnt/home/zoe/x and docs/home/zoe"), "{masked}");
+
+        // Of two folders of which one lies in the other, each is replaced as itself when the
+        // longer one comes first.
+        let both = with_placeholders(
+            "/home/zoe/work/file and /home/zoe/file",
+            &["/home/zoe/work".to_owned(), "/home/zoe".to_owned()],
+        );
+        assert_eq!(both, "<USERPROFILE>/file and <USERPROFILE>/file");
+    }
+
+    #[test]
+    fn the_root_of_a_volume_is_the_folder_of_nobody() {
+        for nobody in ["", "/", "C:", r"C:\", "C:/", "//"] {
+            assert!(!is_a_folder_of_a_user(nobody), "{nobody}");
+        }
+        for somebody in [
+            r"C:\Users\Zoe",
+            "C:/Users/Zoe",
+            "/home/zoe",
+            "/Users/zoe",
+            "/root",
+        ] {
+            assert!(is_a_folder_of_a_user(somebody), "{somebody}");
+        }
+        // What the system names here is looked for as it is, without a separator at its end.
+        for folder in folders_of_the_user() {
+            assert!(is_a_folder_of_a_user(&folder));
+            assert!(!folder.ends_with(['\\', '/']));
+            // And what this tool writes to a file names it as the placeholder.
+            let written = without_the_folder_of_the_user(&format!("in {folder} and below it"));
+            assert_eq!(written, format!("in {USER_FOLDER_PLACEHOLDER} and below it"));
+        }
+    }
 
     fn keys(source: &str) -> Vec<String> {
         platform_conditions_in(&rust_code_only(source))

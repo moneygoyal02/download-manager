@@ -467,7 +467,7 @@ if (Test-Path -LiteralPath $runsFile) {
 }
 $all = @($kept) + @($measured.ToArray())
 if ($all.Count -gt 0) {
-    $all | Export-Csv -LiteralPath $runsFile -NoTypeInformation -Encoding ASCII
+    $all | ConvertTo-Csv -NoTypeInformation | Hide-UserFolder | Set-Content -LiteralPath $runsFile -Encoding ASCII
 }
 $allRuns = @()
 if (Test-Path -LiteralPath $runsFile) {
@@ -552,7 +552,7 @@ if ($allRuns.Count -gt 0) {
 $summary["memory_target"] = [pscustomobject]$memory
 
 [pscustomobject]@{ conditions = @($earlier) + @($conditions); summary = [pscustomobject]$summary } |
-    ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $summaryFile -Encoding ASCII
+    ConvertTo-Json -Depth 8 | Hide-UserFolder | Set-Content -LiteralPath $summaryFile -Encoding ASCII
 
 # --- The checks ------------------------------------------------------------------------------------
 

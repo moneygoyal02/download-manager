@@ -59,12 +59,13 @@ $sampleEverySeconds = 30
 
 function Write-Table {
     param([Parameter(Mandatory)][object[]]$Rows, [Parameter(Mandatory)][string]$Path)
-    $Rows | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding ASCII
+    # What is written here is kept with a report: the folder of the user is not written out.
+    $Rows | ConvertTo-Csv -NoTypeInformation | Hide-UserFolder | Set-Content -LiteralPath $Path -Encoding ASCII
 }
 
 function Write-Json {
     param([Parameter(Mandatory)]$Value, [Parameter(Mandatory)][string]$Path)
-    $Value | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $Path -Encoding ASCII
+    $Value | ConvertTo-Json -Depth 8 | Hide-UserFolder | Set-Content -LiteralPath $Path -Encoding ASCII
 }
 
 function Get-Median {

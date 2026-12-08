@@ -226,7 +226,7 @@ $resultFile = Join-Path (Get-RepositoryRoot) "docs\reports\data\phase-4c\restart
 if ($WithoutRestart) {
     $resultFile = Join-Path $folder "result.txt"
 }
-$lines | Set-Content -LiteralPath $resultFile -Encoding ASCII
+$lines | Hide-UserFolder | Set-Content -LiteralPath $resultFile -Encoding ASCII
 Write-Host ""
 Write-Host "Written to $resultFile"
 if ($script:failed) {

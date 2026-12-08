@@ -237,13 +237,13 @@ pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
 /// of a recorded one.
 ///
 /// Since step 11 of Phase 5A, when the desktop program got the engine and the two programs of
-/// crates that open no connection took the place of one.
+/// crates that open no connection took the place of one: six files were written by hand then,
+/// for Linux and for macOS. The three for Linux were what that system records: the job of the
+/// workflow audited against them in the run of `5a0817f` and passed, on 2026-12-08, and they
+/// are off this list. The three for macOS wait for a run of that job, which is started by hand.
 const WRITTEN_BY_HAND: &[(&str, &str)] = &[
-    ("desktop", "linux-x86_64"),
     ("desktop", "macos-aarch64"),
-    ("storage-tests", "linux-x86_64"),
     ("storage-tests", "macos-aarch64"),
-    ("platform-tests", "linux-x86_64"),
     ("platform-tests", "macos-aarch64"),
 ];
 
@@ -1119,10 +1119,13 @@ mod tests {
 
         // Which files are written by hand is a list, and what this tool records and shows is
         // never one of them: `--record` and the log of an audit write the line of a recording.
-        assert_eq!(origin_of("desktop", "linux-x86_64"), Origin::WrittenByHand);
         assert_eq!(origin_of("desktop", "windows-x86_64"), Origin::Recorded);
         assert_eq!(origin_of("engine", "linux-x86_64"), Origin::Recorded);
+        // A file that an audit on its system confirmed is off the list, as those for Linux are
+        // since the run of `5a0817f`.
+        assert_eq!(origin_of("desktop", "linux-x86_64"), Origin::Recorded);
         for (program, platform) in WRITTEN_BY_HAND {
+            assert_eq!(origin_of(program, platform), Origin::WrittenByHand);
             assert!(parse(&[(*program).to_owned()]).is_ok(), "{program}");
             // The machine this project is developed on records its own.
             assert!(!platform.starts_with("windows"), "{program} on {platform}");

@@ -21,6 +21,38 @@ function Get-RepositoryRoot {
     return $script:RepositoryRoot
 }
 
+# What a script prints or writes may be kept in the repository as part of a report, and the
+# repository is public. The folder of the user who runs a script carries the name of the account,
+# so it is never written out: it is written as this placeholder (docs/roadmap.md, D74).
+$script:UserFolderPlaceholder = "<USERPROFILE>"
+
+# A text, or each text of a pipeline, with the folder of the user written as the placeholder: as
+# Windows writes the folder, with every backslash doubled or doubled twice, as JSON has it, and
+# with forward slashes. Letters count without regard to their case, as in a path of Windows. A
+# longer name that only begins like the folder is another folder. A text that names nobody comes
+# out as it went in.
+function Hide-UserFolder {
+    [CmdletBinding()]
+    param([Parameter(Position = 0, ValueFromPipeline)][AllowNull()][AllowEmptyString()][string]$Text)
+    process {
+        $folder = "$env:USERPROFILE".TrimEnd("\")
+        if ([string]::IsNullOrEmpty($Text) -or $folder.Length -lt 4) {
+            return $Text
+        }
+        $forms = @(
+            $folder,
+            $folder.Replace("\", "\\"),
+            $folder.Replace("\", "\\\\"),
+            $folder.Replace("\", "/")
+        )
+        foreach ($form in $forms) {
+            $pattern = [regex]::Escape($form) + "(?![A-Za-z0-9_-])"
+            $Text = [regex]::Replace($Text, $pattern, $script:UserFolderPlaceholder, "IgnoreCase")
+        }
+        return $Text
+    }
+}
+
 # The name and identifier are defined once, in the shell's configuration file.
 function Get-ShellConfiguration {
     $path = Join-Path $script:ShellFolder "tauri.conf.json"
@@ -589,7 +621,7 @@ function Write-PageDiagnostics {
     }
     Write-Host "          what UI Automation shows below its window:"
     foreach ($line in (Get-WindowOutline -Window $Window)) {
-        Write-Host "            $line"
+        Write-Host "            $(Hide-UserFolder $line)"
     }
 }
 
@@ -598,7 +630,7 @@ function Write-ProgramLog {
     param([Parameter(Mandatory)][DateTime]$Since)
     Write-Host "what the program wrote to its own log during this run:"
     foreach ($line in (Get-ProgramLogSince -Since $Since)) {
-        Write-Host "    $line"
+        Write-Host "    $(Hide-UserFolder $line)"
     }
 }
 
@@ -614,9 +646,11 @@ function Add-Check {
         [Parameter(Mandatory)][bool]$Passed,
         [string]$Detail = ""
     )
+    # What a check says is printed, and what is printed may be kept with a report.
+    $Name = Hide-UserFolder $Name
     $suffix = ""
     if ($Detail) {
-        $suffix = "  ($Detail)"
+        $suffix = "  ($(Hide-UserFolder $Detail))"
     }
     if ($Passed) {
         $List.Passed += 1

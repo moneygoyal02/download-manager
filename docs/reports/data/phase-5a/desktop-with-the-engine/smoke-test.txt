@@ -8,7 +8,7 @@ ok    the window carries the configured name  (Download Manager (dev))
 ok    the interface connects to the engine  (Engine: connected, version 0.1.0, protocol 1, 1275 ms after the start)
 ok    the page shows no downloads, and says that the window cannot show any yet
 ok    the page no longer says that the program has no download engine
-ok    diagnostics report the database in the application's own folder  (%USERPROFILE%\AppData\Local\dev.dlm.placeholder\data\dlm.sqlite3)
+ok    diagnostics report the database in the application's own folder  (<USERPROFILE>\AppData\Local\dev.dlm.placeholder\data\dlm.sqlite3)
 ok    that folder is not a roaming or synchronised one
 ok    the database file exists where the engine says it is
 ok    diagnostics list the downloads among what the engine can do

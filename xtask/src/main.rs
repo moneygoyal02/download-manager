@@ -28,8 +28,9 @@ usage: cargo xtask <task> [options]
 tasks:
   gen-types            regenerate the TypeScript declarations from ipc-protocol
   check-types          fail if the committed TypeScript declarations are out of date
-  check-architecture   dependency rules, source rules, temporary names, and a self-test that the
-                       restrictions reject what they should
+  check-architecture   dependency rules, source rules, temporary names, that no file names the
+                       folder of the user who runs it, and a self-test that the restrictions
+                       reject what they should
   placeholders         list every occurrence of the temporary names
   audit-binary <program> [--record]
                        compare what a built program imports with its reviewed baseline
@@ -88,6 +89,7 @@ fn check_architecture(repository: &Path) -> Result<(), String> {
     report.add(sources::interface_network_apis(&workspace));
     report.add(sources::scratch_folders(&workspace));
     report.add(sources::placeholders(&workspace));
+    report.add(sources::user_folders(&workspace));
     report.add(selftest::restrictions(&workspace)?);
     report.finish("architecture check")
 }

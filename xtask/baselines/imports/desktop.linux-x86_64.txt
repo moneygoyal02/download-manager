@@ -1,6 +1,5 @@
 # What `desktop` imports from the operating system on linux-x86_64.
-# Written by hand, from baselines that were recorded and reviewed, for a system the file could
-# not be recorded on. Not confirmed yet: the first audit that passes on that system confirms it.
+# Recorded with `cargo xtask audit-binary desktop --record` and reviewed by a person.
 # 
 # [libraries]     every library the program is linked against
 # [network]       operating-system networking functions

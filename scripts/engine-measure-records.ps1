@@ -882,7 +882,7 @@ function Merge-Rows {
     }
     $all = @($kept) + @($New)
     if ($all.Count -gt 0) {
-        $all | Export-Csv -LiteralPath $Path -NoTypeInformation -Encoding ASCII
+        $all | ConvertTo-Csv -NoTypeInformation | Hide-UserFolder | Set-Content -LiteralPath $Path -Encoding ASCII
         return @(Import-Csv -LiteralPath $Path)
     }
     return @()
@@ -968,7 +968,7 @@ foreach ($scenario in $catalogue.Keys) {
 }
 
 [pscustomobject]@{ conditions = @($earlier) + @($conditions); summary = [pscustomobject]$summary } |
-    ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $summaryFile -Encoding ASCII
+    ConvertTo-Json -Depth 8 | Hide-UserFolder | Set-Content -LiteralPath $summaryFile -Encoding ASCII
 
 # --- The checks ------------------------------------------------------------------------------------
 

@@ -36,6 +36,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 use crate::process::{self, Running};
+use crate::sources;
 
 const USAGE: &str = "\
 usage: cargo xtask kill-loop [--rounds <letters>] [--kills <n>] [--seed <n>] [--skip-build]
@@ -2052,7 +2053,8 @@ pub fn run(repository: &Path, arguments: &[String]) -> Result<(), String> {
     }
     if let Some(file) = &request.results {
         let file = repository.join(file);
-        std::fs::write(&file, &looping.report)
+        // The file is kept with a report: it does not name the folder of whoever ran the loop.
+        std::fs::write(&file, sources::without_the_folder_of_the_user(&looping.report))
             .map_err(|error| format!("{} could not be written: {error}", file.display()))?;
     }
     outcome
