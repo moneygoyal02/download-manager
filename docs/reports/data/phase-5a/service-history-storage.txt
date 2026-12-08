@@ -1,0 +1,363 @@
+--- 100000 downloads and 585638 entries of their history put on record in 5.5 s
+--- 100000: the database is 89763840 bytes with the whole history, 897 for each download
+--- 100000: a copy of it is kept for the measurement of the service
+--- 100000: a start after a run that closed the database, 5 readings, the middle one and the longest in ms: opened in 14.3 (17.0); the records of the run before sorted in 0.19 (0.29); the downloads that wait read in 0.06 (0.12)
+--- 100000: a start after a run that did not close it, with the check of every page, 3 readings, the middle one and the longest in ms: opened in 1065.5 (1091.6); the records of the run before sorted in 0.38 (0.51); the downloads that wait read in 0.11 (0.11)
+--- 100000: queued: 0
+--- 100000: connecting: 0
+--- 100000: downloading: 0
+--- 100000: waiting_retry: 0
+--- 100000: needs_attention: 60
+--- 100000: paused: 1516
+--- 100000: stopped: 932
+--- 100000: verifying: 0
+--- 100000: processing: 0
+--- 100000: completed: 95018
+--- 100000: failed: 2474
+--- 100000 at rest: sort, order, states, where, in front, matching, rows, middle ms, longest ms
+100000 at rest,Added,Ascending,every state,start,0,100000,500,0.73,1.96
+100000 at rest,Added,Ascending,every state,middle,49750,100000,500,3.41,3.93
+100000 at rest,Added,Ascending,every state,end,99500,100000,500,0.75,1.85
+100000 at rest,Added,Ascending,completed,start,0,95018,500,0.90,1.33
+100000 at rest,Added,Ascending,completed,middle,47259,95018,500,5.07,5.69
+100000 at rest,Added,Ascending,completed,end,94518,95018,500,0.92,2.20
+100000 at rest,Added,Ascending,at work,start,0,0,0,0.05,0.18
+100000 at rest,Added,Ascending,at work,middle,0,0,0,0.03,0.06
+100000 at rest,Added,Ascending,at work,end,0,0,0,0.03,0.06
+100000 at rest,Added,Ascending,failed or waiting for the user,start,0,2534,500,3.70,3.98
+100000 at rest,Added,Ascending,failed or waiting for the user,middle,1017,2534,500,7.05,7.41
+100000 at rest,Added,Ascending,failed or waiting for the user,end,2034,2534,500,3.34,3.75
+100000 at rest,Added,Ascending,paused,start,0,1516,500,4.10,4.22
+100000 at rest,Added,Ascending,paused,middle,508,1516,500,6.54,6.89
+100000 at rest,Added,Ascending,paused,end,1016,1516,500,4.57,5.22
+100000 at rest,Added,Ascending,not completed,start,0,4982,500,1.63,3.18
+100000 at rest,Added,Ascending,not completed,middle,2241,4982,500,7.02,8.10
+100000 at rest,Added,Ascending,not completed,end,4482,4982,500,1.91,3.64
+100000 at rest,Added,Descending,every state,start,0,100000,500,0.78,2.23
+100000 at rest,Added,Descending,every state,middle,49750,100000,500,3.92,4.67
+100000 at rest,Added,Descending,every state,end,99500,100000,500,0.74,2.05
+100000 at rest,Added,Descending,completed,start,0,95018,500,1.02,1.40
+100000 at rest,Added,Descending,completed,middle,47259,95018,500,5.56,6.60
+100000 at rest,Added,Descending,completed,end,94518,95018,500,0.87,2.30
+100000 at rest,Added,Descending,at work,start,0,0,0,0.03,0.15
+100000 at rest,Added,Descending,at work,middle,0,0,0,0.05,0.13
+100000 at rest,Added,Descending,at work,end,0,0,0,0.02,0.14
+100000 at rest,Added,Descending,failed or waiting for the user,start,0,2534,500,3.46,5.29
+100000 at rest,Added,Descending,failed or waiting for the user,middle,1017,2534,500,7.32,7.99
+100000 at rest,Added,Descending,failed or waiting for the user,end,2034,2534,500,3.29,8.21
+100000 at rest,Added,Descending,paused,start,0,1516,500,4.88,6.72
+100000 at rest,Added,Descending,paused,middle,508,1516,500,7.07,10.84
+100000 at rest,Added,Descending,paused,end,1016,1516,500,4.07,4.78
+100000 at rest,Added,Descending,not completed,start,0,4982,500,1.61,2.95
+100000 at rest,Added,Descending,not completed,middle,2241,4982,500,6.65,7.65
+100000 at rest,Added,Descending,not completed,end,4482,4982,500,1.82,3.01
+100000 at rest,Name,Ascending,every state,start,0,100000,500,4.08,5.04
+100000 at rest,Name,Ascending,every state,middle,49750,100000,500,7.27,8.88
+100000 at rest,Name,Ascending,every state,end,99500,100000,500,3.83,4.56
+100000 at rest,Name,Ascending,completed,start,0,95018,500,4.03,5.91
+100000 at rest,Name,Ascending,completed,middle,47259,95018,500,10.09,10.49
+100000 at rest,Name,Ascending,completed,end,94518,95018,500,4.51,4.70
+100000 at rest,Name,Ascending,at work,start,0,0,0,0.14,0.31
+100000 at rest,Name,Ascending,at work,middle,0,0,0,0.02,0.11
+100000 at rest,Name,Ascending,at work,end,0,0,0,0.02,0.07
+100000 at rest,Name,Ascending,failed or waiting for the user,start,0,2534,500,5.74,6.76
+100000 at rest,Name,Ascending,failed or waiting for the user,middle,1017,2534,500,10.77,11.64
+100000 at rest,Name,Ascending,failed or waiting for the user,end,2034,2534,500,5.44,5.67
+100000 at rest,Name,Ascending,paused,start,0,1516,500,6.15,6.46
+100000 at rest,Name,Ascending,paused,middle,508,1516,500,10.05,18.41
+100000 at rest,Name,Ascending,paused,end,1016,1516,500,6.14,6.88
+100000 at rest,Name,Ascending,not completed,start,0,4982,500,4.71,4.86
+100000 at rest,Name,Ascending,not completed,middle,2241,4982,500,11.03,12.94
+100000 at rest,Name,Ascending,not completed,end,4482,4982,500,4.67,5.19
+100000 at rest,Name,Descending,every state,start,0,100000,500,3.94,4.55
+100000 at rest,Name,Descending,every state,middle,49750,100000,500,7.28,8.71
+100000 at rest,Name,Descending,every state,end,99500,100000,500,4.21,4.74
+100000 at rest,Name,Descending,completed,start,0,95018,500,3.68,4.53
+100000 at rest,Name,Descending,completed,middle,47259,95018,500,9.75,10.90
+100000 at rest,Name,Descending,completed,end,94518,95018,500,3.98,5.62
+100000 at rest,Name,Descending,at work,start,0,0,0,0.10,0.25
+100000 at rest,Name,Descending,at work,middle,0,0,0,0.05,0.18
+100000 at rest,Name,Descending,at work,end,0,0,0,0.06,0.26
+100000 at rest,Name,Descending,failed or waiting for the user,start,0,2534,500,4.90,5.21
+100000 at rest,Name,Descending,failed or waiting for the user,middle,1017,2534,500,9.39,9.73
+100000 at rest,Name,Descending,failed or waiting for the user,end,2034,2534,500,5.55,5.87
+100000 at rest,Name,Descending,paused,start,0,1516,500,5.76,6.63
+100000 at rest,Name,Descending,paused,middle,508,1516,500,9.35,9.69
+100000 at rest,Name,Descending,paused,end,1016,1516,500,6.35,7.93
+100000 at rest,Name,Descending,not completed,start,0,4982,500,4.32,4.80
+100000 at rest,Name,Descending,not completed,middle,2241,4982,500,10.58,11.48
+100000 at rest,Name,Descending,not completed,end,4482,4982,500,4.22,4.73
+100000 at rest,Size,Ascending,every state,start,0,100000,500,2.65,3.49
+100000 at rest,Size,Ascending,every state,middle,49750,100000,500,6.75,7.19
+100000 at rest,Size,Ascending,every state,end,99500,100000,500,3.89,4.47
+100000 at rest,Size,Ascending,completed,start,0,95018,500,3.22,4.62
+100000 at rest,Size,Ascending,completed,middle,47259,95018,500,8.45,9.56
+100000 at rest,Size,Ascending,completed,end,94518,95018,500,4.40,5.16
+100000 at rest,Size,Ascending,at work,start,0,0,0,0.09,0.38
+100000 at rest,Size,Ascending,at work,middle,0,0,0,0.02,0.15
+100000 at rest,Size,Ascending,at work,end,0,0,0,0.02,0.11
+100000 at rest,Size,Ascending,failed or waiting for the user,start,0,2534,500,4.88,5.50
+100000 at rest,Size,Ascending,failed or waiting for the user,middle,1017,2534,500,8.23,9.57
+100000 at rest,Size,Ascending,failed or waiting for the user,end,2034,2534,500,5.05,5.21
+100000 at rest,Size,Ascending,paused,start,0,1516,500,5.68,6.62
+100000 at rest,Size,Ascending,paused,middle,508,1516,500,9.10,10.44
+100000 at rest,Size,Ascending,paused,end,1016,1516,500,6.68,7.34
+100000 at rest,Size,Ascending,not completed,start,0,4982,500,5.26,5.71
+100000 at rest,Size,Ascending,not completed,middle,2241,4982,500,10.25,10.52
+100000 at rest,Size,Ascending,not completed,end,4482,4982,500,5.13,5.21
+100000 at rest,Size,Descending,every state,start,0,100000,500,3.42,3.93
+100000 at rest,Size,Descending,every state,middle,49750,100000,500,9.00,9.54
+100000 at rest,Size,Descending,every state,end,99500,100000,500,2.97,4.01
+100000 at rest,Size,Descending,completed,start,0,95018,500,3.83,5.24
+100000 at rest,Size,Descending,completed,middle,47259,95018,500,8.31,8.87
+100000 at rest,Size,Descending,completed,end,94518,95018,500,3.06,3.13
+100000 at rest,Size,Descending,at work,start,0,0,0,0.03,0.13
+100000 at rest,Size,Descending,at work,middle,0,0,0,0.03,0.10
+100000 at rest,Size,Descending,at work,end,0,0,0,0.02,0.06
+100000 at rest,Size,Descending,failed or waiting for the user,start,0,2534,500,5.12,5.14
+100000 at rest,Size,Descending,failed or waiting for the user,middle,1017,2534,500,9.15,10.40
+100000 at rest,Size,Descending,failed or waiting for the user,end,2034,2534,500,4.90,5.35
+100000 at rest,Size,Descending,paused,start,0,1516,500,5.96,7.28
+100000 at rest,Size,Descending,paused,middle,508,1516,500,8.29,9.26
+100000 at rest,Size,Descending,paused,end,1016,1516,500,5.60,6.24
+100000 at rest,Size,Descending,not completed,start,0,4982,500,3.97,4.39
+100000 at rest,Size,Descending,not completed,middle,2241,4982,500,9.10,10.84
+100000 at rest,Size,Descending,not completed,end,4482,4982,500,4.26,4.29
+100000 at rest,State,Ascending,every state,start,0,100000,500,0.75,1.99
+100000 at rest,State,Ascending,every state,middle,49750,100000,500,3.24,3.89
+100000 at rest,State,Ascending,every state,end,99500,100000,500,3.63,4.09
+100000 at rest,State,Ascending,completed,start,0,95018,500,0.96,2.20
+100000 at rest,State,Ascending,completed,middle,47259,95018,500,4.59,5.00
+100000 at rest,State,Ascending,completed,end,94518,95018,500,0.99,2.21
+100000 at rest,State,Ascending,at work,start,0,0,0,0.07,0.17
+100000 at rest,State,Ascending,at work,middle,0,0,0,0.03,0.28
+100000 at rest,State,Ascending,at work,end,0,0,0,0.02,0.11
+100000 at rest,State,Ascending,failed or waiting for the user,start,0,2534,500,1.03,3.11
+100000 at rest,State,Ascending,failed or waiting for the user,middle,1017,2534,500,1.17,2.47
+100000 at rest,State,Ascending,failed or waiting for the user,end,2034,2534,500,1.00,2.49
+100000 at rest,State,Ascending,paused,start,0,1516,500,0.94,2.66
+100000 at rest,State,Ascending,paused,middle,508,1516,500,1.06,2.68
+100000 at rest,State,Ascending,paused,end,1016,1516,500,1.08,4.44
+100000 at rest,State,Ascending,not completed,start,0,4982,500,1.36,3.30
+100000 at rest,State,Ascending,not completed,middle,2241,4982,500,1.14,2.57
+100000 at rest,State,Ascending,not completed,end,4482,4982,500,2.51,2.58
+100000 at rest,State,Descending,every state,start,0,100000,500,3.47,7.88
+100000 at rest,State,Descending,every state,middle,49750,100000,500,3.16,3.41
+100000 at rest,State,Descending,every state,end,99500,100000,500,0.86,2.31
+100000 at rest,State,Descending,completed,start,0,95018,500,1.05,1.42
+100000 at rest,State,Descending,completed,middle,47259,95018,500,4.06,5.18
+100000 at rest,State,Descending,completed,end,94518,95018,500,1.21,2.68
+100000 at rest,State,Descending,at work,start,0,0,0,0.04,0.17
+100000 at rest,State,Descending,at work,middle,0,0,0,0.04,0.08
+100000 at rest,State,Descending,at work,end,0,0,0,0.05,0.14
+100000 at rest,State,Descending,failed or waiting for the user,start,0,2534,500,1.09,2.64
+100000 at rest,State,Descending,failed or waiting for the user,middle,1017,2534,500,0.94,2.05
+100000 at rest,State,Descending,failed or waiting for the user,end,2034,2534,500,0.96,2.07
+100000 at rest,State,Descending,paused,start,0,1516,500,1.14,3.28
+100000 at rest,State,Descending,paused,middle,508,1516,500,1.16,2.66
+100000 at rest,State,Descending,paused,end,1016,1516,500,0.99,2.48
+100000 at rest,State,Descending,not completed,start,0,4982,500,2.26,2.77
+100000 at rest,State,Descending,not completed,middle,2241,4982,500,1.15,2.42
+100000 at rest,State,Descending,not completed,end,4482,4982,500,1.05,2.31
+100000 at rest,Completed,Ascending,every state,start,0,100000,500,3.08,3.81
+100000 at rest,Completed,Ascending,every state,middle,49750,100000,500,4.17,4.62
+100000 at rest,Completed,Ascending,every state,end,99500,100000,500,0.77,1.92
+100000 at rest,Completed,Ascending,completed,start,0,95018,500,1.22,2.09
+100000 at rest,Completed,Ascending,completed,middle,47259,95018,500,5.59,5.82
+100000 at rest,Completed,Ascending,completed,end,94518,95018,500,1.17,3.17
+100000 at rest,Completed,Ascending,at work,start,0,0,0,0.02,0.15
+100000 at rest,Completed,Ascending,at work,middle,0,0,0,0.03,0.07
+100000 at rest,Completed,Ascending,at work,end,0,0,0,0.02,0.07
+100000 at rest,Completed,Ascending,failed or waiting for the user,start,0,2534,500,1.05,3.05
+100000 at rest,Completed,Ascending,failed or waiting for the user,middle,1017,2534,500,1.03,2.41
+100000 at rest,Completed,Ascending,failed or waiting for the user,end,2034,2534,500,10.41,11.89
+100000 at rest,Completed,Ascending,paused,start,0,1516,500,1.09,2.50
+100000 at rest,Completed,Ascending,paused,middle,508,1516,500,1.11,2.31
+100000 at rest,Completed,Ascending,paused,end,1016,1516,500,8.65,9.04
+100000 at rest,Completed,Ascending,not completed,start,0,4982,500,1.05,2.55
+100000 at rest,Completed,Ascending,not completed,middle,2241,4982,500,1.30,2.12
+100000 at rest,Completed,Ascending,not completed,end,4482,4982,500,12.89,13.40
+100000 at rest,Completed,Descending,every state,start,0,100000,500,0.80,2.30
+100000 at rest,Completed,Descending,every state,middle,49750,100000,500,5.85,8.10
+100000 at rest,Completed,Descending,every state,end,99500,100000,500,2.61,3.45
+100000 at rest,Completed,Descending,completed,start,0,95018,500,0.87,2.19
+100000 at rest,Completed,Descending,completed,middle,47259,95018,500,5.07,6.04
+100000 at rest,Completed,Descending,completed,end,94518,95018,500,1.21,3.14
+100000 at rest,Completed,Descending,at work,start,0,0,0,0.09,0.30
+100000 at rest,Completed,Descending,at work,middle,0,0,0,0.03,0.12
+100000 at rest,Completed,Descending,at work,end,0,0,0,0.06,0.12
+100000 at rest,Completed,Descending,failed or waiting for the user,start,0,2534,500,10.74,11.62
+100000 at rest,Completed,Descending,failed or waiting for the user,middle,1017,2534,500,10.37,11.10
+100000 at rest,Completed,Descending,failed or waiting for the user,end,2034,2534,500,1.14,2.48
+100000 at rest,Completed,Descending,paused,start,0,1516,500,10.08,13.30
+100000 at rest,Completed,Descending,paused,middle,508,1516,500,10.06,11.41
+100000 at rest,Completed,Descending,paused,end,1016,1516,500,1.31,2.89
+100000 at rest,Completed,Descending,not completed,start,0,4982,500,12.87,13.25
+100000 at rest,Completed,Descending,not completed,middle,2241,4982,500,10.71,14.18
+100000 at rest,Completed,Descending,not completed,end,4482,4982,500,0.93,2.13
+--- 100000 at rest: the slowest of these lists took 12.89 ms (the middle one of 5 readings)
+--- 100000 at rest: text, states, sort, way, matching, rows, middle ms, longest ms
+100000 at rest,holiday-12,every state,Added,Chosen,99,99,38.37,41.34
+100000 at rest,holiday-12,every state,Name,Chosen,99,99,36.73,41.61
+100000 at rest,holiday-12,completed,Added,Chosen,96,96,41.89,43.51
+100000 at rest,holiday-12,completed,Added,GatheredThroughTheStates,96,96,41.96,60.70
+100000 at rest,holiday-12,completed,Added,GatheredFromTheTable,96,96,39.29,40.20
+100000 at rest,holiday-12,completed,Name,Chosen,96,96,40.97,41.47
+100000 at rest,holiday-12,completed,Name,GatheredThroughTheStates,96,96,43.37,45.38
+100000 at rest,holiday-12,completed,Name,GatheredFromTheTable,96,96,39.58,40.48
+100000 at rest,holiday-12,at work,Added,Chosen,0,0,0.10,0.35
+100000 at rest,holiday-12,at work,Added,GatheredThroughTheStates,0,0,0.03,0.03
+100000 at rest,holiday-12,at work,Added,GatheredFromTheTable,0,0,21.56,22.11
+100000 at rest,holiday-12,at work,Name,Chosen,0,0,0.20,0.43
+100000 at rest,holiday-12,at work,Name,GatheredThroughTheStates,0,0,0.09,0.15
+100000 at rest,holiday-12,at work,Name,GatheredFromTheTable,0,0,21.77,22.24
+100000 at rest,holiday-12,failed or waiting for the user,Added,Chosen,2,2,6.93,7.68
+100000 at rest,holiday-12,failed or waiting for the user,Added,GatheredThroughTheStates,2,2,6.87,7.78
+100000 at rest,holiday-12,failed or waiting for the user,Added,GatheredFromTheTable,2,2,22.34,23.37
+100000 at rest,holiday-12,failed or waiting for the user,Name,Chosen,2,2,6.78,7.98
+100000 at rest,holiday-12,failed or waiting for the user,Name,GatheredThroughTheStates,2,2,6.88,7.61
+100000 at rest,holiday-12,failed or waiting for the user,Name,GatheredFromTheTable,2,2,20.09,20.46
+100000 at rest,holiday-12,paused,Added,Chosen,0,0,4.60,4.97
+100000 at rest,holiday-12,paused,Added,GatheredThroughTheStates,0,0,4.47,4.68
+100000 at rest,holiday-12,paused,Added,GatheredFromTheTable,0,0,20.55,21.80
+100000 at rest,holiday-12,paused,Name,Chosen,0,0,4.71,4.85
+100000 at rest,holiday-12,paused,Name,GatheredThroughTheStates,0,0,4.46,4.60
+100000 at rest,holiday-12,paused,Name,GatheredFromTheTable,0,0,22.71,33.59
+100000 at rest,holiday-12,not completed,Added,Chosen,3,3,13.41,14.57
+100000 at rest,holiday-12,not completed,Added,GatheredThroughTheStates,3,3,15.66,20.70
+100000 at rest,holiday-12,not completed,Added,GatheredFromTheTable,3,3,25.81,27.77
+100000 at rest,holiday-12,not completed,Name,Chosen,3,3,13.33,16.75
+100000 at rest,holiday-12,not completed,Name,GatheredThroughTheStates,3,3,14.17,14.54
+100000 at rest,holiday-12,not completed,Name,GatheredFromTheTable,3,3,24.60,26.51
+100000 at rest,example.org,every state,Added,Chosen,12570,500,55.33,56.13
+100000 at rest,example.org,every state,Name,Chosen,12570,500,54.63,58.16
+100000 at rest,example.org,completed,Added,Chosen,11927,500,54.64,55.46
+100000 at rest,example.org,completed,Added,GatheredThroughTheStates,11927,500,55.68,57.72
+100000 at rest,example.org,completed,Added,GatheredFromTheTable,11927,500,51.11,66.10
+100000 at rest,example.org,completed,Name,Chosen,11927,500,56.85,58.87
+100000 at rest,example.org,completed,Name,GatheredThroughTheStates,11927,500,60.89,64.96
+100000 at rest,example.org,completed,Name,GatheredFromTheTable,11927,500,59.25,71.78
+100000 at rest,example.org,at work,Added,Chosen,0,0,0.12,0.44
+100000 at rest,example.org,at work,Added,GatheredThroughTheStates,0,0,0.04,0.14
+100000 at rest,example.org,at work,Added,GatheredFromTheTable,0,0,22.88,23.75
+100000 at rest,example.org,at work,Name,Chosen,0,0,0.17,0.37
+100000 at rest,example.org,at work,Name,GatheredThroughTheStates,0,0,0.09,0.24
+100000 at rest,example.org,at work,Name,GatheredFromTheTable,0,0,21.90,24.80
+100000 at rest,example.org,failed or waiting for the user,Added,Chosen,316,316,8.90,9.30
+100000 at rest,example.org,failed or waiting for the user,Added,GatheredThroughTheStates,316,316,7.76,9.68
+100000 at rest,example.org,failed or waiting for the user,Added,GatheredFromTheTable,316,316,24.42,26.17
+100000 at rest,example.org,failed or waiting for the user,Name,Chosen,316,316,9.37,10.18
+100000 at rest,example.org,failed or waiting for the user,Name,GatheredThroughTheStates,316,316,8.93,10.23
+100000 at rest,example.org,failed or waiting for the user,Name,GatheredFromTheTable,316,316,23.56,25.63
+100000 at rest,example.org,paused,Added,Chosen,203,203,7.80,13.54
+100000 at rest,example.org,paused,Added,GatheredThroughTheStates,203,203,5.05,5.18
+100000 at rest,example.org,paused,Added,GatheredFromTheTable,203,203,20.51,22.78
+100000 at rest,example.org,paused,Name,Chosen,203,203,5.54,5.57
+100000 at rest,example.org,paused,Name,GatheredThroughTheStates,203,203,5.24,5.66
+100000 at rest,example.org,paused,Name,GatheredFromTheTable,203,203,22.48,26.66
+100000 at rest,example.org,not completed,Added,Chosen,643,500,17.84,20.99
+100000 at rest,example.org,not completed,Added,GatheredThroughTheStates,643,500,17.16,19.57
+100000 at rest,example.org,not completed,Added,GatheredFromTheTable,643,500,26.94,28.72
+100000 at rest,example.org,not completed,Name,Chosen,643,500,18.39,20.09
+100000 at rest,example.org,not completed,Name,GatheredThroughTheStates,643,500,18.05,19.34
+100000 at rest,example.org,not completed,Name,GatheredFromTheTable,643,500,29.30,36.04
+100000 at rest,HTTPS://,every state,Added,Chosen,100000,500,58.99,71.63
+100000 at rest,HTTPS://,every state,Name,Chosen,100000,500,89.96,93.88
+100000 at rest,HTTPS://,completed,Added,Chosen,95018,500,55.99,58.40
+100000 at rest,HTTPS://,completed,Added,GatheredThroughTheStates,95018,500,58.29,59.32
+100000 at rest,HTTPS://,completed,Added,GatheredFromTheTable,95018,500,51.07,54.85
+100000 at rest,HTTPS://,completed,Name,Chosen,95018,500,80.86,102.75
+100000 at rest,HTTPS://,completed,Name,GatheredThroughTheStates,95018,500,89.37,106.47
+100000 at rest,HTTPS://,completed,Name,GatheredFromTheTable,95018,500,81.81,86.64
+100000 at rest,HTTPS://,at work,Added,Chosen,0,0,0.21,0.41
+100000 at rest,HTTPS://,at work,Added,GatheredThroughTheStates,0,0,0.09,0.17
+100000 at rest,HTTPS://,at work,Added,GatheredFromTheTable,0,0,22.21,23.50
+100000 at rest,HTTPS://,at work,Name,Chosen,0,0,0.15,0.96
+100000 at rest,HTTPS://,at work,Name,GatheredThroughTheStates,0,0,0.04,0.08
+100000 at rest,HTTPS://,at work,Name,GatheredFromTheTable,0,0,22.08,24.59
+100000 at rest,HTTPS://,failed or waiting for the user,Added,Chosen,2534,500,8.34,8.63
+100000 at rest,HTTPS://,failed or waiting for the user,Added,GatheredThroughTheStates,2534,500,9.49,10.56
+100000 at rest,HTTPS://,failed or waiting for the user,Added,GatheredFromTheTable,2534,500,24.00,26.06
+100000 at rest,HTTPS://,failed or waiting for the user,Name,Chosen,2534,500,10.98,11.58
+100000 at rest,HTTPS://,failed or waiting for the user,Name,GatheredThroughTheStates,2534,500,10.85,11.04
+100000 at rest,HTTPS://,failed or waiting for the user,Name,GatheredFromTheTable,2534,500,28.44,30.30
+100000 at rest,HTTPS://,paused,Added,Chosen,1516,500,5.95,7.17
+100000 at rest,HTTPS://,paused,Added,GatheredThroughTheStates,1516,500,7.13,7.24
+100000 at rest,HTTPS://,paused,Added,GatheredFromTheTable,1516,500,23.82,24.40
+100000 at rest,HTTPS://,paused,Name,Chosen,1516,500,7.53,8.46
+100000 at rest,HTTPS://,paused,Name,GatheredThroughTheStates,1516,500,7.67,8.45
+100000 at rest,HTTPS://,paused,Name,GatheredFromTheTable,1516,500,26.12,26.36
+100000 at rest,HTTPS://,not completed,Added,Chosen,4982,500,19.90,24.14
+100000 at rest,HTTPS://,not completed,Added,GatheredThroughTheStates,4982,500,18.99,24.94
+100000 at rest,HTTPS://,not completed,Added,GatheredFromTheTable,4982,500,34.67,48.22
+100000 at rest,HTTPS://,not completed,Name,Chosen,4982,500,21.23,22.25
+100000 at rest,HTTPS://,not completed,Name,GatheredThroughTheStates,4982,500,23.09,23.96
+100000 at rest,HTTPS://,not completed,Name,GatheredFromTheTable,4982,500,30.76,31.32
+100000 at rest,no download has this,every state,Added,Chosen,0,0,40.90,45.00
+100000 at rest,no download has this,every state,Name,Chosen,0,0,40.89,45.97
+100000 at rest,no download has this,completed,Added,Chosen,0,0,39.60,45.50
+100000 at rest,no download has this,completed,Added,GatheredThroughTheStates,0,0,46.48,47.37
+100000 at rest,no download has this,completed,Added,GatheredFromTheTable,0,0,40.39,55.25
+100000 at rest,no download has this,completed,Name,Chosen,0,0,40.07,43.07
+100000 at rest,no download has this,completed,Name,GatheredThroughTheStates,0,0,44.82,46.66
+100000 at rest,no download has this,completed,Name,GatheredFromTheTable,0,0,42.46,49.21
+100000 at rest,no download has this,at work,Added,Chosen,0,0,0.05,0.34
+100000 at rest,no download has this,at work,Added,GatheredThroughTheStates,0,0,0.04,0.08
+100000 at rest,no download has this,at work,Added,GatheredFromTheTable,0,0,26.07,26.44
+100000 at rest,no download has this,at work,Name,Chosen,0,0,0.04,0.34
+100000 at rest,no download has this,at work,Name,GatheredThroughTheStates,0,0,0.02,0.03
+100000 at rest,no download has this,at work,Name,GatheredFromTheTable,0,0,22.33,28.68
+100000 at rest,no download has this,failed or waiting for the user,Added,Chosen,0,0,7.52,7.76
+100000 at rest,no download has this,failed or waiting for the user,Added,GatheredThroughTheStates,0,0,6.69,7.36
+100000 at rest,no download has this,failed or waiting for the user,Added,GatheredFromTheTable,0,0,26.35,26.86
+100000 at rest,no download has this,failed or waiting for the user,Name,Chosen,0,0,7.36,8.86
+100000 at rest,no download has this,failed or waiting for the user,Name,GatheredThroughTheStates,0,0,6.06,6.38
+100000 at rest,no download has this,failed or waiting for the user,Name,GatheredFromTheTable,0,0,23.40,31.30
+100000 at rest,no download has this,paused,Added,Chosen,0,0,4.97,5.31
+100000 at rest,no download has this,paused,Added,GatheredThroughTheStates,0,0,4.70,4.84
+100000 at rest,no download has this,paused,Added,GatheredFromTheTable,0,0,19.59,22.51
+100000 at rest,no download has this,paused,Name,Chosen,0,0,4.81,5.30
+100000 at rest,no download has this,paused,Name,GatheredThroughTheStates,0,0,4.48,5.18
+100000 at rest,no download has this,paused,Name,GatheredFromTheTable,0,0,19.31,22.50
+100000 at rest,no download has this,not completed,Added,Chosen,0,0,14.42,17.26
+100000 at rest,no download has this,not completed,Added,GatheredThroughTheStates,0,0,14.31,15.53
+100000 at rest,no download has this,not completed,Added,GatheredFromTheTable,0,0,22.84,24.69
+100000 at rest,no download has this,not completed,Name,Chosen,0,0,14.50,15.87
+100000 at rest,no download has this,not completed,Name,GatheredThroughTheStates,0,0,16.34,25.22
+100000 at rest,no download has this,not completed,Name,GatheredFromTheTable,0,0,24.05,24.71
+100000 at rest,\u00fcBUNG-4,every state,Added,Chosen,985,500,35.53,40.10
+100000 at rest,\u00fcBUNG-4,every state,Name,Chosen,985,500,36.56,39.22
+100000 at rest,\u00fcBUNG-4,completed,Added,Chosen,936,500,38.36,51.50
+100000 at rest,\u00fcBUNG-4,completed,Added,GatheredThroughTheStates,936,500,46.69,78.66
+100000 at rest,\u00fcBUNG-4,completed,Added,GatheredFromTheTable,936,500,42.93,47.41
+100000 at rest,\u00fcBUNG-4,completed,Name,Chosen,936,500,40.79,43.25
+100000 at rest,\u00fcBUNG-4,completed,Name,GatheredThroughTheStates,936,500,47.10,49.53
+100000 at rest,\u00fcBUNG-4,completed,Name,GatheredFromTheTable,936,500,36.10,52.33
+100000 at rest,\u00fcBUNG-4,at work,Added,Chosen,0,0,0.10,0.36
+100000 at rest,\u00fcBUNG-4,at work,Added,GatheredThroughTheStates,0,0,0.02,0.14
+100000 at rest,\u00fcBUNG-4,at work,Added,GatheredFromTheTable,0,0,21.34,23.22
+100000 at rest,\u00fcBUNG-4,at work,Name,Chosen,0,0,0.12,0.37
+100000 at rest,\u00fcBUNG-4,at work,Name,GatheredThroughTheStates,0,0,0.04,0.07
+100000 at rest,\u00fcBUNG-4,at work,Name,GatheredFromTheTable,0,0,22.94,29.01
+100000 at rest,\u00fcBUNG-4,failed or waiting for the user,Added,Chosen,21,21,6.83,7.80
+100000 at rest,\u00fcBUNG-4,failed or waiting for the user,Added,GatheredThroughTheStates,21,21,7.02,7.50
+100000 at rest,\u00fcBUNG-4,failed or waiting for the user,Added,GatheredFromTheTable,21,21,22.04,23.67
+100000 at rest,\u00fcBUNG-4,failed or waiting for the user,Name,Chosen,21,21,7.05,7.49
+100000 at rest,\u00fcBUNG-4,failed or waiting for the user,Name,GatheredThroughTheStates,21,21,7.25,8.26
+100000 at rest,\u00fcBUNG-4,failed or waiting for the user,Name,GatheredFromTheTable,21,21,21.75,23.67
+100000 at rest,\u00fcBUNG-4,paused,Added,Chosen,18,18,4.19,4.99
+100000 at rest,\u00fcBUNG-4,paused,Added,GatheredThroughTheStates,18,18,4.54,4.80
+100000 at rest,\u00fcBUNG-4,paused,Added,GatheredFromTheTable,18,18,19.63,24.70
+100000 at rest,\u00fcBUNG-4,paused,Name,Chosen,18,18,5.09,5.93
+100000 at rest,\u00fcBUNG-4,paused,Name,GatheredThroughTheStates,18,18,5.28,5.74
+100000 at rest,\u00fcBUNG-4,paused,Name,GatheredFromTheTable,18,18,21.38,22.18
+100000 at rest,\u00fcBUNG-4,not completed,Added,Chosen,49,49,17.19,18.92
+100000 at rest,\u00fcBUNG-4,not completed,Added,GatheredThroughTheStates,49,49,15.37,15.85
+100000 at rest,\u00fcBUNG-4,not completed,Added,GatheredFromTheTable,49,49,25.41,27.34
+100000 at rest,\u00fcBUNG-4,not completed,Name,Chosen,49,49,15.74,17.01
+100000 at rest,\u00fcBUNG-4,not completed,Name,GatheredThroughTheStates,49,49,14.04,15.51
+100000 at rest,\u00fcBUNG-4,not completed,Name,GatheredFromTheTable,49,49,28.17,28.47
+--- 100000: the cut of the history took 717.3 ms: 575638 of 585638 entries went, and 10000 stay
+--- 100000: a cut that finds nothing to cut took 0.75 ms
+--- 100000: a snapshot took 211.2 ms and is 41422848 bytes
+--- 100000: the database is 89763840 bytes after the cut, with the room of what went left in it

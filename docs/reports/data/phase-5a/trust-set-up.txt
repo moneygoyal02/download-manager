@@ -1,0 +1,7 @@
+# cargo test --release --package network-manager --lib -- --ignored --nocapture how_long_the_trust
+# 2026-12-08, Windows 11, Intel Core i5-12500H, the machine in use. One thread.
+running 1 test
+--- trust: set up 50 times, 3.15 ms each, with 112 authorities built in and 49 of the 49 entries of the system's store; reading that store alone took 3.04 ms each
+test trust::tests::how_long_the_trust_of_a_session_takes_to_set_up ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 188 filtered out; finished in 0.31s

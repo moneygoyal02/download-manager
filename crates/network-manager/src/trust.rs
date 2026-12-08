@@ -120,4 +120,35 @@ mod tests {
         let error = client_configuration(&[b"not a certificate".to_vec()]).unwrap_err();
         assert_eq!(error.code, ErrorCode::Internal);
     }
+
+    /// What setting up the trust of one session costs on the machine this runs on, and how
+    /// much of it is the reading of the system's store: every download sets it up for itself
+    /// (docs/reports/phase-5a.md, the measurement of a thousand small files). A measurement: it
+    /// asserts nothing.
+    #[test]
+    #[ignore = "times the set-up of the trusted authorities; run it alone, with --release"]
+    fn how_long_the_trust_of_a_session_takes_to_set_up() {
+        const TIMES: u32 = 50;
+        let each = |started: std::time::Instant| started.elapsed().as_secs_f64() * 1_000.0 / f64::from(TIMES);
+
+        let started = std::time::Instant::now();
+        let mut summary = TrustSummary::default();
+        for _ in 0..TIMES {
+            summary = client_configuration(&[]).unwrap().1;
+        }
+        let whole = each(started);
+
+        let started = std::time::Instant::now();
+        let mut read = 0;
+        for _ in 0..TIMES {
+            read = system_certificates().unwrap().0.len();
+        }
+        let of_the_system = each(started);
+
+        println!(
+            "--- trust: set up {TIMES} times, {whole:.2} ms each, with {} authorities built in and {} of the {read} \
+             entries of the system's store; reading that store alone took {of_the_system:.2} ms each",
+            summary.built_in, summary.from_system
+        );
+    }
 }

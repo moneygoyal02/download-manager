@@ -1,0 +1,244 @@
+--- 100000: the host was started and had answered a first list after 834 ms
+--- 100000 in the process: sort, order, states, where, in front, matching, rows, middle ms, longest ms, middle ms with the answer as text, bytes of that text
+100000 in the process,added,ascending,every state,start,0,100000,500,1.83,2.76,2.12,175628
+100000 in the process,added,ascending,every state,middle,49750,100000,500,5.39,7.94,5.64,176897
+100000 in the process,added,ascending,every state,end,99500,100000,500,2.10,3.12,2.34,176746
+100000 in the process,added,ascending,completed,start,0,95018,500,2.35,3.85,2.60,176558
+100000 in the process,added,ascending,completed,middle,47259,95018,500,8.59,9.93,8.87,177731
+100000 in the process,added,ascending,completed,end,94518,95018,500,2.51,3.88,2.81,177788
+100000 in the process,added,ascending,at work,start,0,0,0,0.04,0.06,0.04,59
+100000 in the process,added,ascending,at work,middle,0,0,0,0.04,0.06,0.04,59
+100000 in the process,added,ascending,at work,end,0,0,0,0.05,0.06,0.05,59
+100000 in the process,added,ascending,failed or waiting for the user,start,0,2534,500,5.68,7.08,5.93,161271
+100000 in the process,added,ascending,failed or waiting for the user,middle,1017,2534,500,8.11,9.97,8.33,161654
+100000 in the process,added,ascending,failed or waiting for the user,end,2034,2534,500,3.81,3.89,4.04,161719
+100000 in the process,added,ascending,paused,start,0,1516,500,4.49,4.55,4.71,161559
+100000 in the process,added,ascending,paused,middle,508,1516,500,6.68,7.01,6.91,161561
+100000 in the process,added,ascending,paused,end,1016,1516,500,4.71,4.77,4.94,161680
+100000 in the process,added,ascending,not completed,start,0,4982,500,3.24,5.53,3.49,161060
+100000 in the process,added,ascending,not completed,middle,2241,4982,500,8.36,8.89,8.57,161874
+100000 in the process,added,ascending,not completed,end,4482,4982,500,2.56,3.85,2.75,161772
+100000 in the process,added,descending,every state,start,0,100000,500,1.82,1.91,2.08,176747
+100000 in the process,added,descending,every state,middle,49750,100000,500,4.65,5.10,4.89,176898
+100000 in the process,added,descending,every state,end,99500,100000,500,1.91,2.70,2.15,175629
+100000 in the process,added,descending,completed,start,0,95018,500,1.90,1.96,2.14,177789
+100000 in the process,added,descending,completed,middle,47259,95018,500,6.36,7.25,6.64,177732
+100000 in the process,added,descending,completed,end,94518,95018,500,2.03,3.25,2.27,176559
+100000 in the process,added,descending,at work,start,0,0,0,0.04,0.05,0.04,60
+100000 in the process,added,descending,at work,middle,0,0,0,0.05,0.08,0.05,60
+100000 in the process,added,descending,at work,end,0,0,0,0.06,0.10,0.06,60
+100000 in the process,added,descending,failed or waiting for the user,start,0,2534,500,4.31,4.55,4.51,161720
+100000 in the process,added,descending,failed or waiting for the user,middle,1017,2534,500,8.08,9.61,8.28,161655
+100000 in the process,added,descending,failed or waiting for the user,end,2034,2534,500,4.70,5.44,4.89,161272
+100000 in the process,added,descending,paused,start,0,1516,500,6.09,7.90,6.38,161680
+100000 in the process,added,descending,paused,middle,508,1516,500,8.49,9.24,8.85,161561
+100000 in the process,added,descending,paused,end,1016,1516,500,5.94,6.09,6.20,161560
+100000 in the process,added,descending,not completed,start,0,4982,500,2.86,3.84,3.09,161772
+100000 in the process,added,descending,not completed,middle,2241,4982,500,9.44,10.10,9.73,161874
+100000 in the process,added,descending,not completed,end,4482,4982,500,4.26,5.33,4.54,161060
+100000 in the process,name,ascending,every state,start,0,100000,500,4.46,4.74,4.68,175290
+100000 in the process,name,ascending,every state,middle,49750,100000,500,8.68,12.70,9.03,176511
+100000 in the process,name,ascending,every state,end,99500,100000,500,4.54,9.20,4.85,175251
+100000 in the process,name,ascending,completed,start,0,95018,500,4.35,4.49,4.59,176094
+100000 in the process,name,ascending,completed,middle,47259,95018,500,9.32,10.66,9.61,177303
+100000 in the process,name,ascending,completed,end,94518,95018,500,4.84,5.68,5.11,176202
+100000 in the process,name,ascending,at work,start,0,0,0,0.06,0.06,0.06,60
+100000 in the process,name,ascending,at work,middle,0,0,0,0.06,0.07,0.06,60
+100000 in the process,name,ascending,at work,end,0,0,0,0.05,0.09,0.05,60
+100000 in the process,name,ascending,failed or waiting for the user,start,0,2534,500,5.87,6.92,6.04,161466
+100000 in the process,name,ascending,failed or waiting for the user,middle,1017,2534,500,10.39,11.36,10.76,161709
+100000 in the process,name,ascending,failed or waiting for the user,end,2034,2534,500,6.38,7.08,6.57,161137
+100000 in the process,name,ascending,paused,start,0,1516,500,7.24,16.44,7.47,161392
+100000 in the process,name,ascending,paused,middle,508,1516,500,10.60,11.60,10.86,162031
+100000 in the process,name,ascending,paused,end,1016,1516,500,6.79,6.95,6.96,161365
+100000 in the process,name,ascending,not completed,start,0,4982,500,5.32,5.84,5.62,161360
+100000 in the process,name,ascending,not completed,middle,2241,4982,500,11.28,12.11,11.54,161841
+100000 in the process,name,ascending,not completed,end,4482,4982,500,5.62,5.84,5.81,161199
+100000 in the process,name,descending,every state,start,0,100000,500,5.14,5.48,5.49,175251
+100000 in the process,name,descending,every state,middle,49750,100000,500,8.56,8.76,8.85,176511
+100000 in the process,name,descending,every state,end,99500,100000,500,5.02,5.35,5.27,175290
+100000 in the process,name,descending,completed,start,0,95018,500,5.69,5.97,5.98,176202
+100000 in the process,name,descending,completed,middle,47259,95018,500,10.71,10.92,11.08,177303
+100000 in the process,name,descending,completed,end,94518,95018,500,5.70,6.06,5.97,176094
+100000 in the process,name,descending,at work,start,0,0,0,0.05,0.13,0.05,60
+100000 in the process,name,descending,at work,middle,0,0,0,0.05,0.06,0.05,60
+100000 in the process,name,descending,at work,end,0,0,0,0.04,0.06,0.04,60
+100000 in the process,name,descending,failed or waiting for the user,start,0,2534,500,6.39,7.08,6.56,161137
+100000 in the process,name,descending,failed or waiting for the user,middle,1017,2534,500,9.73,10.45,9.89,161709
+100000 in the process,name,descending,failed or waiting for the user,end,2034,2534,500,5.99,7.57,6.28,161466
+100000 in the process,name,descending,paused,start,0,1516,500,6.65,8.79,7.16,161365
+100000 in the process,name,descending,paused,middle,508,1516,500,9.86,10.28,10.13,162031
+100000 in the process,name,descending,paused,end,1016,1516,500,7.29,7.63,7.48,161392
+100000 in the process,name,descending,not completed,start,0,4982,500,6.09,6.26,6.33,161199
+100000 in the process,name,descending,not completed,middle,2241,4982,500,13.31,16.93,13.56,161841
+100000 in the process,name,descending,not completed,end,4482,4982,500,5.07,5.62,5.29,161360
+100000 in the process,size,ascending,every state,start,0,100000,500,3.28,3.97,3.49,164894
+100000 in the process,size,ascending,every state,middle,49750,100000,500,7.56,8.64,7.81,177100
+100000 in the process,size,ascending,every state,end,99500,100000,500,5.59,6.22,5.97,177275
+100000 in the process,size,ascending,completed,start,0,95018,500,4.69,5.00,4.86,165679
+100000 in the process,size,ascending,completed,middle,47259,95018,500,9.77,19.58,9.98,177988
+100000 in the process,size,ascending,completed,end,94518,95018,500,5.31,5.65,5.50,177885
+100000 in the process,size,ascending,at work,start,0,0,0,0.07,0.09,0.07,60
+100000 in the process,size,ascending,at work,middle,0,0,0,0.09,0.19,0.09,60
+100000 in the process,size,ascending,at work,end,0,0,0,0.16,0.24,0.16,60
+100000 in the process,size,ascending,failed or waiting for the user,start,0,2534,500,5.12,6.05,5.38,159846
+100000 in the process,size,ascending,failed or waiting for the user,middle,1017,2534,500,9.81,10.22,9.98,162092
+100000 in the process,size,ascending,failed or waiting for the user,end,2034,2534,500,6.08,6.32,6.24,162116
+100000 in the process,size,ascending,paused,start,0,1516,500,6.71,6.91,6.88,160905
+100000 in the process,size,ascending,paused,middle,508,1516,500,9.49,10.27,9.71,161921
+100000 in the process,size,ascending,paused,end,1016,1516,500,6.88,8.10,7.22,161949
+100000 in the process,size,ascending,not completed,start,0,4982,500,5.93,6.06,6.10,157897
+100000 in the process,size,ascending,not completed,middle,2241,4982,500,10.61,12.21,10.81,162169
+100000 in the process,size,ascending,not completed,end,4482,4982,500,6.52,7.43,6.76,162085
+100000 in the process,size,descending,every state,start,0,100000,500,6.18,6.44,6.46,177275
+100000 in the process,size,descending,every state,middle,49750,100000,500,8.56,8.64,8.85,177100
+100000 in the process,size,descending,every state,end,99500,100000,500,4.27,4.57,4.68,164894
+100000 in the process,size,descending,completed,start,0,95018,500,5.31,5.82,5.52,177885
+100000 in the process,size,descending,completed,middle,47259,95018,500,10.42,10.61,10.74,177988
+100000 in the process,size,descending,completed,end,94518,95018,500,3.58,3.59,3.74,165679
+100000 in the process,size,descending,at work,start,0,0,0,0.04,0.08,0.04,60
+100000 in the process,size,descending,at work,middle,0,0,0,0.04,0.07,0.04,60
+100000 in the process,size,descending,at work,end,0,0,0,0.05,0.07,0.05,60
+100000 in the process,size,descending,failed or waiting for the user,start,0,2534,500,6.97,7.62,7.13,162116
+100000 in the process,size,descending,failed or waiting for the user,middle,1017,2534,500,9.50,11.66,9.67,162092
+100000 in the process,size,descending,failed or waiting for the user,end,2034,2534,500,5.63,5.76,5.82,159846
+100000 in the process,size,descending,paused,start,0,1516,500,5.58,6.50,5.74,161949
+100000 in the process,size,descending,paused,middle,508,1516,500,7.67,8.60,7.83,161921
+100000 in the process,size,descending,paused,end,1016,1516,500,5.85,6.60,6.02,160905
+100000 in the process,size,descending,not completed,start,0,4982,500,5.12,5.95,5.30,162085
+100000 in the process,size,descending,not completed,middle,2241,4982,500,9.48,10.03,9.65,162169
+100000 in the process,size,descending,not completed,end,4482,4982,500,4.75,5.04,4.89,157897
+100000 in the process,state,ascending,every state,start,0,100000,500,1.39,1.62,1.60,176560
+100000 in the process,state,ascending,every state,middle,49750,100000,500,3.80,4.20,4.14,177711
+100000 in the process,state,ascending,every state,end,99500,100000,500,3.81,4.07,3.97,161895
+100000 in the process,state,ascending,completed,start,0,95018,500,1.57,1.85,1.80,176559
+100000 in the process,state,ascending,completed,middle,47259,95018,500,4.57,5.05,4.90,177732
+100000 in the process,state,ascending,completed,end,94518,95018,500,1.58,2.55,1.76,177789
+100000 in the process,state,ascending,at work,start,0,0,0,0.05,0.08,0.05,60
+100000 in the process,state,ascending,at work,middle,0,0,0,0.06,0.08,0.06,60
+100000 in the process,state,ascending,at work,end,0,0,0,0.04,0.05,0.04,60
+100000 in the process,state,ascending,failed or waiting for the user,start,0,2534,500,1.54,2.67,1.69,161211
+100000 in the process,state,ascending,failed or waiting for the user,middle,1017,2534,500,1.55,3.17,1.72,161584
+100000 in the process,state,ascending,failed or waiting for the user,end,2034,2534,500,1.58,4.03,1.73,162189
+100000 in the process,state,ascending,paused,start,0,1516,500,1.49,2.50,1.64,161560
+100000 in the process,state,ascending,paused,middle,508,1516,500,1.56,3.02,1.82,161561
+100000 in the process,state,ascending,paused,end,1016,1516,500,1.55,2.99,1.69,161680
+100000 in the process,state,ascending,not completed,start,0,4982,500,1.73,2.45,1.95,161211
+100000 in the process,state,ascending,not completed,middle,2241,4982,500,1.57,3.01,1.75,162006
+100000 in the process,state,ascending,not completed,end,4482,4982,500,2.89,3.07,3.06,161893
+100000 in the process,state,descending,every state,start,0,100000,500,3.55,3.73,3.73,161895
+100000 in the process,state,descending,every state,middle,49750,100000,500,3.89,4.34,4.12,177711
+100000 in the process,state,descending,every state,end,99500,100000,500,1.62,2.69,1.81,176560
+100000 in the process,state,descending,completed,start,0,95018,500,1.65,2.14,1.83,177789
+100000 in the process,state,descending,completed,middle,47259,95018,500,4.81,5.00,5.03,177732
+100000 in the process,state,descending,completed,end,94518,95018,500,1.63,3.19,1.81,176559
+100000 in the process,state,descending,at work,start,0,0,0,0.04,0.05,0.04,60
+100000 in the process,state,descending,at work,middle,0,0,0,0.04,0.06,0.04,60
+100000 in the process,state,descending,at work,end,0,0,0,0.04,0.06,0.04,60
+100000 in the process,state,descending,failed or waiting for the user,start,0,2534,500,1.62,2.73,1.77,162189
+100000 in the process,state,descending,failed or waiting for the user,middle,1017,2534,500,1.66,3.19,1.81,161584
+100000 in the process,state,descending,failed or waiting for the user,end,2034,2534,500,1.48,3.12,1.65,161211
+100000 in the process,state,descending,paused,start,0,1516,500,1.55,2.76,1.79,161680
+100000 in the process,state,descending,paused,middle,508,1516,500,1.45,2.74,1.59,161561
+100000 in the process,state,descending,paused,end,1016,1516,500,1.46,3.00,1.60,161560
+100000 in the process,state,descending,not completed,start,0,4982,500,2.77,3.18,2.92,161893
+100000 in the process,state,descending,not completed,middle,2241,4982,500,1.60,3.42,1.74,162006
+100000 in the process,state,descending,not completed,end,4482,4982,500,1.66,2.97,1.83,161211
+100000 in the process,completed,ascending,every state,start,0,100000,500,2.90,3.60,3.06,161062
+100000 in the process,completed,ascending,every state,middle,49750,100000,500,4.49,4.69,4.72,177733
+100000 in the process,completed,ascending,every state,end,99500,100000,500,1.43,2.53,1.66,177807
+100000 in the process,completed,ascending,completed,start,0,95018,500,1.68,2.47,1.85,176564
+100000 in the process,completed,ascending,completed,middle,47259,95018,500,6.03,6.58,6.21,177737
+100000 in the process,completed,ascending,completed,end,94518,95018,500,1.80,3.45,2.05,177807
+100000 in the process,completed,ascending,at work,start,0,0,0,0.05,0.07,0.05,61
+100000 in the process,completed,ascending,at work,middle,0,0,0,0.04,0.07,0.04,61
+100000 in the process,completed,ascending,at work,end,0,0,0,0.04,0.05,0.04,61
+100000 in the process,completed,ascending,failed or waiting for the user,start,0,2534,500,1.60,2.84,1.79,161273
+100000 in the process,completed,ascending,failed or waiting for the user,middle,1017,2534,500,1.62,2.78,1.77,161656
+100000 in the process,completed,ascending,failed or waiting for the user,end,2034,2534,500,10.19,10.53,10.37,161721
+100000 in the process,completed,ascending,paused,start,0,1516,500,1.71,2.96,1.87,161561
+100000 in the process,completed,ascending,paused,middle,508,1516,500,1.79,3.33,1.93,161562
+100000 in the process,completed,ascending,paused,end,1016,1516,500,9.38,14.31,9.56,161681
+100000 in the process,completed,ascending,not completed,start,0,4982,500,1.63,2.90,1.78,161061
+100000 in the process,completed,ascending,not completed,middle,2241,4982,500,1.91,2.88,2.09,161875
+100000 in the process,completed,ascending,not completed,end,4482,4982,500,12.77,13.46,12.98,161773
+100000 in the process,completed,descending,every state,start,0,100000,500,1.52,1.93,1.69,177808
+100000 in the process,completed,descending,every state,middle,49750,100000,500,5.60,6.68,5.83,177734
+100000 in the process,completed,descending,every state,end,99500,100000,500,3.53,4.00,3.72,161063
+100000 in the process,completed,descending,completed,start,0,95018,500,1.67,2.04,1.88,177807
+100000 in the process,completed,descending,completed,middle,47259,95018,500,6.32,6.84,6.53,177737
+100000 in the process,completed,descending,completed,end,94518,95018,500,2.07,3.21,2.33,176565
+100000 in the process,completed,descending,at work,start,0,0,0,0.05,0.05,0.05,61
+100000 in the process,completed,descending,at work,middle,0,0,0,0.05,0.05,0.05,61
+100000 in the process,completed,descending,at work,end,0,0,0,0.04,0.04,0.04,61
+100000 in the process,completed,descending,failed or waiting for the user,start,0,2534,500,10.84,11.34,11.06,161721
+100000 in the process,completed,descending,failed or waiting for the user,middle,1017,2534,500,11.38,18.51,11.52,161656
+100000 in the process,completed,descending,failed or waiting for the user,end,2034,2534,500,2.01,4.19,2.17,161273
+100000 in the process,completed,descending,paused,start,0,1516,500,9.11,9.57,9.27,161681
+100000 in the process,completed,descending,paused,middle,508,1516,500,9.23,9.48,9.40,161562
+100000 in the process,completed,descending,paused,end,1016,1516,500,1.69,3.40,1.91,161561
+100000 in the process,completed,descending,not completed,start,0,4982,500,11.53,12.67,11.70,161773
+100000 in the process,completed,descending,not completed,middle,2241,4982,500,12.48,13.22,12.64,161875
+100000 in the process,completed,descending,not completed,end,4482,4982,500,1.74,3.24,1.94,161061
+--- 100000 in the process: the slowest of these lists took 13.56 ms to its text (the middle one of 5 readings)
+--- 100000 in the process: text, states, sort, matching, rows, middle ms, longest ms, middle ms with the answer as text, bytes of that text
+100000 in the process,holiday-12,every state,added,99,99,37.98,40.59,38.02,35302
+100000 in the process,holiday-12,every state,name,99,99,38.40,42.58,38.44,35302
+100000 in the process,holiday-12,completed,added,96,96,44.28,46.57,44.35,34317
+100000 in the process,holiday-12,completed,name,96,96,42.17,44.12,42.22,34317
+100000 in the process,holiday-12,at work,added,0,0,0.05,0.22,0.05,61
+100000 in the process,holiday-12,at work,name,0,0,0.04,0.12,0.04,61
+100000 in the process,holiday-12,failed or waiting for the user,added,2,2,6.50,7.38,6.50,718
+100000 in the process,holiday-12,failed or waiting for the user,name,2,2,6.06,8.09,6.06,718
+100000 in the process,holiday-12,paused,added,0,0,4.86,5.08,4.86,61
+100000 in the process,holiday-12,paused,name,0,0,4.54,4.92,4.55,61
+100000 in the process,holiday-12,not completed,added,3,3,14.05,15.24,14.06,1045
+100000 in the process,holiday-12,not completed,name,3,3,13.81,14.20,13.81,1045
+100000 in the process,example.org,every state,added,12570,500,55.47,57.07,55.68,177589
+100000 in the process,example.org,every state,name,12570,500,57.64,66.78,57.84,177035
+100000 in the process,example.org,completed,added,11927,500,53.90,61.25,54.16,178405
+100000 in the process,example.org,completed,name,11927,500,59.32,62.73,59.53,177768
+100000 in the process,example.org,at work,added,0,0,0.10,0.30,0.10,61
+100000 in the process,example.org,at work,name,0,0,0.06,0.09,0.06,61
+100000 in the process,example.org,failed or waiting for the user,added,316,316,9.64,10.19,9.75,102608
+100000 in the process,example.org,failed or waiting for the user,name,316,316,9.41,9.84,9.54,102608
+100000 in the process,example.org,paused,added,203,203,5.47,6.22,5.53,65953
+100000 in the process,example.org,paused,name,203,203,6.03,12.18,6.10,65953
+100000 in the process,example.org,not completed,added,643,500,20.40,22.68,20.59,162423
+100000 in the process,example.org,not completed,name,643,500,19.52,20.52,19.71,162486
+100000 in the process,HTTPS://,every state,added,100000,500,55.05,64.60,55.28,176748
+100000 in the process,HTTPS://,every state,name,100000,500,84.89,93.29,85.12,175252
+100000 in the process,HTTPS://,completed,added,95018,500,70.02,78.62,70.27,177790
+100000 in the process,HTTPS://,completed,name,95018,500,80.68,89.78,80.97,176203
+100000 in the process,HTTPS://,at work,added,0,0,0.11,0.28,0.11,61
+100000 in the process,HTTPS://,at work,name,0,0,0.05,0.06,0.05,61
+100000 in the process,HTTPS://,failed or waiting for the user,added,2534,500,8.83,9.90,9.01,161721
+100000 in the process,HTTPS://,failed or waiting for the user,name,2534,500,11.16,12.41,11.36,161138
+100000 in the process,HTTPS://,paused,added,1516,500,6.13,6.54,6.33,161681
+100000 in the process,HTTPS://,paused,name,1516,500,7.90,9.03,8.07,161366
+100000 in the process,HTTPS://,not completed,added,4982,500,18.16,19.23,18.33,161773
+100000 in the process,HTTPS://,not completed,name,4982,500,19.42,19.72,19.62,161200
+100000 in the process,no download has this,every state,added,0,0,37.49,38.58,37.49,61
+100000 in the process,no download has this,every state,name,0,0,37.52,41.41,37.52,61
+100000 in the process,no download has this,completed,added,0,0,37.21,38.73,37.22,61
+100000 in the process,no download has this,completed,name,0,0,41.12,42.19,41.12,61
+100000 in the process,no download has this,at work,added,0,0,0.11,0.18,0.11,61
+100000 in the process,no download has this,at work,name,0,0,0.05,0.14,0.05,61
+100000 in the process,no download has this,failed or waiting for the user,added,0,0,6.83,6.94,6.83,61
+100000 in the process,no download has this,failed or waiting for the user,name,0,0,6.70,7.17,6.70,61
+100000 in the process,no download has this,paused,added,0,0,4.57,5.55,4.57,61
+100000 in the process,no download has this,paused,name,0,0,4.96,5.12,4.96,61
+100000 in the process,no download has this,not completed,added,0,0,15.34,18.95,15.34,61
+100000 in the process,no download has this,not completed,name,0,0,17.18,17.64,17.18,61
+100000 in the process,\u00fcBUNG-4,every state,added,985,500,45.48,51.98,45.71,176404
+100000 in the process,\u00fcBUNG-4,every state,name,985,500,44.33,52.09,44.59,176587
+100000 in the process,\u00fcBUNG-4,completed,added,936,500,41.94,43.68,42.15,177264
+100000 in the process,\u00fcBUNG-4,completed,name,936,500,46.15,46.90,46.48,177350
+100000 in the process,\u00fcBUNG-4,at work,added,0,0,0.05,0.21,0.05,61
+100000 in the process,\u00fcBUNG-4,at work,name,0,0,0.05,0.05,0.05,61
+100000 in the process,\u00fcBUNG-4,failed or waiting for the user,added,21,21,6.26,6.63,6.28,6819
+100000 in the process,\u00fcBUNG-4,failed or waiting for the user,name,21,21,7.08,12.47,7.09,6819
+100000 in the process,\u00fcBUNG-4,paused,added,18,18,4.38,9.60,4.39,5882
+100000 in the process,\u00fcBUNG-4,paused,name,18,18,3.86,4.02,3.87,5882
+100000 in the process,\u00fcBUNG-4,not completed,added,49,49,12.55,13.77,12.57,15831
+100000 in the process,\u00fcBUNG-4,not completed,name,49,49,14.73,15.45,14.75,15831

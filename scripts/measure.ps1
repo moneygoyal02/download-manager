@@ -18,6 +18,11 @@
     Other programs keep running while this measures. Processor time is counted per process, so it
     is not inflated by them, but the system's total load during each state is recorded as well.
 
+    With -CompareWith, the start-up alone is measured, of two builds of the program in turns: the
+    one in `target\release` and the one that is named. Numbers of two days cannot be laid side by
+    side on a machine that is in use; two builds that take turns within a few minutes can. The
+    order of the two changes with every round.
+
     The raw numbers are written as CSV and JSON files. The window opens and closes several times.
     No elevation is needed. With the defaults the whole run takes about 40 minutes.
 
@@ -26,6 +31,9 @@
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\measure.ps1 -Starts 3 -IdleMinutes 1 -NetworkLogMinutes 1 -OutputFolder target\tmp\measure-trial
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File scripts\measure.ps1 -CompareWith target\tmp\keep\dlm-desktop-without-the-engine.exe -OutputFolder target\tmp\measure-compared
 #>
 [CmdletBinding()]
 param(
@@ -35,7 +43,9 @@ param(
     # How long the program is left alone after it has started, before the idle states are measured.
     [int]$SettleSeconds = 60,
     # Where the raw numbers are written. Defaults to the Phase 3 report's data folder.
-    [string]$OutputFolder
+    [string]$OutputFolder,
+    # Another build of the program. With it only the start-up is measured, of both builds in turns.
+    [string]$CompareWith
 )
 
 . (Join-Path $PSScriptRoot "common.ps1")
@@ -360,6 +370,96 @@ $environment = [ordered]@{
     idle_minutes_per_state       = $IdleMinutes
     network_log_minutes          = $NetworkLogMinutes
     note                         = "Other programs were running on this machine while it was measured."
+}
+
+# --- The start-up of two builds, in turns -----------------------------------------------------------
+
+if ($CompareWith) {
+    $otherPath = (Resolve-Path -LiteralPath $CompareWith).Path
+    $otherFile = Get-Item -LiteralPath $otherPath
+    $builds = [ordered]@{
+        "as built"        = $programPath
+        "the other build" = $otherPath
+    }
+    $environment.other_build = $otherPath
+    $environment.other_build_bytes = $otherFile.Length
+    $environment.other_build_sha256 = (Get-FileHash -LiteralPath $otherPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $environment.other_build_built_local = $otherFile.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss")
+
+    Write-Host "start-up of two builds in turns: $Starts starts of each after one of each that is not counted ..."
+    $comparedRows = New-Object System.Collections.Generic.List[object]
+    for ($run = 0; $run -le $Starts; $run++) {
+        $order = @($builds.Keys)
+        if ($run % 2 -eq 1) {
+            [array]::Reverse($order)
+        }
+        foreach ($build in $order) {
+            $path = $builds[$build]
+            $reportPath = Join-Path $scratch "timing-compared.json"
+            Remove-Item -LiteralPath $reportPath -ErrorAction SilentlyContinue
+            $launched = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            $program = Start-Program -Path $path -Diagnostics -Arguments @("--timing-report", $reportPath)
+            $window = Wait-MainWindow -ProcessId $program.Id
+            $windowSeen = $watch.ElapsedMilliseconds
+            if ($null -eq $window) {
+                throw "The window of '$build' did not appear."
+            }
+            $written = Wait-Until -TimeoutMilliseconds 20000 -IntervalMilliseconds 25 -Condition { Test-Path -LiteralPath $reportPath }
+            if (-not $written) {
+                throw "'$build' did not write its timings."
+            }
+            # The file is written in one go, but give the write a moment to finish.
+            Start-Sleep -Milliseconds 100
+            $timing = Get-Content -LiteralPath $reportPath -Raw | ConvertFrom-Json
+            if ($null -eq $environment.webview_runtime) {
+                $browser = @(Get-WebViewProcesses) | Select-Object -First 1
+                if ($null -ne $browser -and $browser.ExecutablePath -match '\\(\d+\.\d+\.\d+\.\d+)\\') {
+                    $environment.webview_runtime = "WebView2 $($Matches[1])"
+                }
+            }
+            # Each build is asked to quit by itself.
+            $request = Start-Program -Path $path -Arguments @("--quit")
+            if (-not $request.WaitForExit(10000)) {
+                throw "The quit request to '$build' did not finish."
+            }
+            if (-not $program.WaitForExit(15000)) {
+                throw "'$build' did not quit."
+            }
+            if (-not (Wait-WebViewEnded)) {
+                throw "The WebView's processes of '$build' did not end."
+            }
+            if ($run -gt 0) {
+                $comparedRows.Add([pscustomobject]@{
+                        build                      = $build
+                        run                        = $run
+                        launch_to_process_start_ms = [long]$timing.process_started_unix_ms - $launched
+                        engine_ready_ms            = [Math]::Round([double]$timing.milliseconds.engine_ready, 1)
+                        window_created_ms          = [Math]::Round([double]$timing.milliseconds.window_created, 1)
+                        page_loaded_ms             = [Math]::Round([double]$timing.milliseconds.page_loaded, 1)
+                        interface_ready_ms         = [Math]::Round([double]$timing.milliseconds.interface_ready, 1)
+                        window_seen_by_script_ms   = $windowSeen
+                    })
+            }
+            Start-Sleep -Seconds 1
+        }
+    }
+    Write-Table -Rows $comparedRows.ToArray() -Path (Join-Path $OutputFolder "startup-compared.csv")
+    $compared = [ordered]@{}
+    foreach ($build in $builds.Keys) {
+        $of = @($comparedRows | Where-Object { $_.build -eq $build })
+        $columns = [ordered]@{}
+        foreach ($column in @("launch_to_process_start_ms", "engine_ready_ms", "window_created_ms", "page_loaded_ms", "interface_ready_ms", "window_seen_by_script_ms")) {
+            $columns[$column] = Get-Summary -Values @($of | ForEach-Object { [double]$_.$column })
+        }
+        $compared[$build] = $columns
+        Write-Host ("  {0,-16} engine ready after {1,6:N1} ms, interface ready after {2,7:N1} ms (the middle one of {3} starts; {4:N1} to {5:N1})" -f `
+            $build, $columns.engine_ready_ms.median, $columns.interface_ready_ms.median, $of.Count, `
+            $columns.interface_ready_ms.min, $columns.interface_ready_ms.max)
+    }
+    Write-Json -Value ([ordered]@{ environment = $environment; startup = $compared }) -Path (Join-Path $OutputFolder "startup-compared.json")
+    Write-Host "written to $($OutputFolder | Hide-UserFolder)"
+    exit 0
 }
 
 # --- Start-up ---------------------------------------------------------------------------------------

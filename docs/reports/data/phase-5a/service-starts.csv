@@ -1,0 +1,7 @@
+"scenario","downloads","kind","run","log_bytes_before","database_bytes_before","hello_ms","first_list_ms","snapshot_ms","snapshot_bytes"
+"history","100000","the first start: the history is cut and a snapshot is made","1","0","89763840","63.1","797.4","1003.5","41422848"
+"history","100000","a start after an end in order","1","0","89763840","44.4","52.7",,
+"history","100000","a start after an end in order","2","0","89763840","60.2","65.4",,
+"history","100000","a start after an end in order","3","0","89763840","47.5","50.9",,
+"history","100000","a start after a forced end: the database is checked first","1","8272","89763840","523.5","527.2",,
+"history","100000","a start after a forced end: the database is checked first","2","8272","89763840","595.9","600.8",,

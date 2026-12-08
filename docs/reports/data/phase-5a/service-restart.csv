@@ -1,0 +1,7 @@
+"scenario","unfinished","run","at_work","paused","paused_with_bytes","waiting","bytes_on_record_of_those_at_work","log_bytes_at_the_start","database_bytes","hello_milliseconds","first_connection_milliseconds","first_request_milliseconds","first_request_method","first_request_from_byte","as_before_the_end","system_load_percent"
+"restart","4","1","3","0","0","1","2372410","482072","4096","65.4","77.1","77.3","GET","522690","True","36"
+"restart","400","1","3","39","39","358","2369790","4136512","282624","66.4","78.7","78.7","GET","533170","True","25.6"
+"restart","400","2","3","39","39","358","2373720","4124152","282624","69.7","82.3","82.5","GET","526620","True","41.2"
+"restart","4","2","3","0","0","1","2368480","482072","4096","44.3","54.1","54.2","GET","530550","True","42.9"
+"restart","400","3","3","39","39","358","2368480","4136512","282624","62.5","75.4","75.5","GET","527930","True","20.3"
+"restart","4","3","3","0","0","1","2368480","482072","4096","74.2","89.6","89.7","GET","525310","True","35.3"

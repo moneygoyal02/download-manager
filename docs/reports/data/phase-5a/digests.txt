@@ -1,0 +1,16 @@
+# cargo test --release --package segment-manager --lib -- --ignored --nocapture how_fast_the_digests_are
+# 2026-12-08, Windows 11, Intel Core i5-12500H, the machine in use. One thread.
+running 1 test
+--- digests: where, what, MiB a second in the best of 3 readings, every reading
+in memory,sha-512,370,339 370 366
+in memory,sha-256,1860,1860 1739 1679
+in memory,sha-1,2311,2311 1929 1999
+in memory,md5,438,428 425 438
+in memory,crc32c,3061,3061 2588 2991
+in memory,crc32,2930,2930 2634 2717
+in memory,all six at once,152,143 152 147
+from a file,sha-256,934,902 934 847
+from a file,all six at once,133,116 132 133
+test hash::tests::how_fast_the_digests_are ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 89 filtered out; finished in 49.17s

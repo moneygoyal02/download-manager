@@ -450,4 +450,69 @@ mod tests {
 
         assert!(Sha256Digest::of_file(&folder.path().join("missing")).is_err());
     }
+
+    /// How fast the digests are on the machine this runs on: each algorithm alone and all six
+    /// at once over bytes that are in memory, and SHA-256 and all six over a file, read as the
+    /// engine reads the file it has finished (docs/phase-5a-plan.md, section 9). A measurement:
+    /// it asserts nothing but that every reading comes to the same digests.
+    #[test]
+    #[ignore = "times the digests over a gibibyte in memory and over a file of 256 MiB; run it alone, with --release"]
+    fn how_fast_the_digests_are() {
+        const IN_MEMORY_MEBIBYTES: u32 = 1024;
+        const FILE_MEBIBYTES: u32 = 256;
+        const READINGS: usize = 3;
+        // Bytes that do not repeat within the block, as those of a file that is compressed.
+        let block = test_support::Content::new(13, u64::try_from(BUFFER).unwrap()).to_vec();
+        assert_eq!(block.len(), 1024 * 1024);
+        let mut sets: Vec<(&str, Vec<DigestAlgorithm>)> = DigestAlgorithm::ALL
+            .iter()
+            .map(|algorithm| (algorithm.as_str(), vec![*algorithm]))
+            .collect();
+        sets.push(("all six at once", DigestAlgorithm::ALL.to_vec()));
+        let said = |rates: &[f64]| {
+            let best = rates.iter().copied().fold(0.0, f64::max);
+            let each: Vec<String> = rates.iter().map(|rate| format!("{rate:.0}")).collect();
+            format!("{best:.0},{}", each.join(" "))
+        };
+
+        println!("--- digests: where, what, MiB a second in the best of {READINGS} readings, every reading");
+        for (name, algorithms) in &sets {
+            let mut rates = Vec::new();
+            let mut first: Option<Vec<Digest>> = None;
+            for _ in 0..READINGS {
+                let started = std::time::Instant::now();
+                let mut hasher = Hasher::new(algorithms);
+                for _ in 0..IN_MEMORY_MEBIBYTES {
+                    hasher.update(&block);
+                }
+                let digests = hasher.finish();
+                rates.push(f64::from(IN_MEMORY_MEBIBYTES) / started.elapsed().as_secs_f64());
+                assert_eq!(*first.get_or_insert_with(|| digests.clone()), digests);
+            }
+            println!("in memory,{name},{}", said(&rates));
+        }
+
+        // The file was just written, so the system holds it in memory: this is the reading and
+        // the digests, and not the drive.
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("file.bin");
+        {
+            use std::io::Write as _;
+            let mut file = File::create(&path).unwrap();
+            for _ in 0..FILE_MEBIBYTES {
+                file.write_all(&block).unwrap();
+            }
+        }
+        for (name, algorithms) in [&sets[1], &sets[6]] {
+            let mut rates = Vec::new();
+            let mut first: Option<Vec<Digest>> = None;
+            for _ in 0..READINGS {
+                let started = std::time::Instant::now();
+                let digests = digests_of_file(&path, algorithms).unwrap();
+                rates.push(f64::from(FILE_MEBIBYTES) / started.elapsed().as_secs_f64());
+                assert_eq!(*first.get_or_insert_with(|| digests.clone()), digests);
+            }
+            println!("from a file,{name},{}", said(&rates));
+        }
+    }
 }

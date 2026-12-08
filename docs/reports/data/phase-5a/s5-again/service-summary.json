@@ -1,0 +1,81 @@
+{
+    "conditions":  [
+                       {
+                           "scenarios":  "s5",
+                           "measured_at":  "2026-12-08T21:00:29",
+                           "minutes":  0.2,
+                           "system":  "Microsoft Windows 11 Pro 10.0.26300",
+                           "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                           "logical_processors":  16,
+                           "memory_gib":  31.7,
+                           "on_mains_power":  true,
+                           "drive":  "C:",
+                           "free_gib_before":  156.2,
+                           "harness":  "dlm-engine 0.1.0",
+                           "harness_bytes":  10539008,
+                           "interface":  "loopback, plain HTTP",
+                           "size_factor":  1,
+                           "note":  "Other programs were running. No antivirus exclusion was added."
+                       }
+                   ],
+    "scenarios":  {
+                      "s5":  {
+                                 "performance":  {
+                                                     "downloads":  1000,
+                                                     "ceiling":  5,
+                                                     "most_at_work":  5,
+                                                     "server_most_connections":  5,
+                                                     "seconds":  {
+                                                                     "runs":  1,
+                                                                     "min":  5.09,
+                                                                     "median":  5.09,
+                                                                     "max":  5.09
+                                                                 },
+                                                     "downloads_per_second":  {
+                                                                                  "runs":  1,
+                                                                                  "min":  196.5,
+                                                                                  "median":  196.5,
+                                                                                  "max":  196.5
+                                                                              },
+                                                     "cpu_milliseconds_per_download":  {
+                                                                                           "runs":  1,
+                                                                                           "min":  14.36,
+                                                                                           "median":  14.36,
+                                                                                           "max":  14.36
+                                                                                       },
+                                                     "peak_private_mib":  {
+                                                                              "runs":  1,
+                                                                              "min":  19.55,
+                                                                              "median":  19.55,
+                                                                              "max":  19.55
+                                                                          },
+                                                     "peak_working_set_mib":  {
+                                                                                  "runs":  1,
+                                                                                  "min":  29.56,
+                                                                                  "median":  29.56,
+                                                                                  "max":  29.56
+                                                                              },
+                                                     "threads_most":  24,
+                                                     "database_growth_per_download":  {
+                                                                                          "runs":  1,
+                                                                                          "min":  1176,
+                                                                                          "median":  1176,
+                                                                                          "max":  1176
+                                                                                      },
+                                                     "written_beside_per_download":  {
+                                                                                         "runs":  1,
+                                                                                         "min":  195519,
+                                                                                         "median":  195519,
+                                                                                         "max":  195519
+                                                                                     },
+                                                     "every_hash_matches":  true,
+                                                     "system_load_percent":  {
+                                                                                 "runs":  1,
+                                                                                 "min":  59.4,
+                                                                                 "median":  59.4,
+                                                                                 "max":  59.4
+                                                                             }
+                                                 }
+                             }
+                  }
+}

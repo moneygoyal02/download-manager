@@ -1,24 +1,28 @@
 //! Lists: every window against a plain filter, sort and cut in memory; the two ways to a window
 //! against each other; what the statements are answered from; and a history of 100,000
-//! downloads, listed and timed (docs/database.md, section 6; docs/phase-5a-plan.md, section 9,
-//! the engine's side of S12).
+//! downloads, listed and timed, and once more with what happened to each download, where a
+//! start on it, the cut of that history and a snapshot are timed (docs/database.md, sections 6
+//! and 8; docs/phase-5a-plan.md, section 9, the engine's side of S12).
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use ipc_protocol::{ConflictPolicy, DownloadState, IdentityStrength, IntegrityLevel, Priority, RangeSupport};
+use ipc_protocol::{
+    ConflictPolicy, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, Priority, RangeSupport,
+};
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 use rusqlite::{Connection, StatementStatus, params, params_from_iter};
 use tokio::sync::oneshot;
 
 use crate::downloads::{self, folded_name};
+use crate::events::{self, EventKind, EventRetention, Occasion, StateChange};
 use crate::lists::{self, Statement, Way};
 use crate::{
     Database, DownloadPatch, DownloadRow, Durability, LIST_TEXT_LIMIT, LIST_WINDOW_LIMIT, ListOrder,
-    ListQuery, ListSort, ListWindow, NewDownload, RequestedBy, SegmentRow, StorageError,
+    ListQuery, ListSort, ListWindow, NewDownload, RequestedBy, SegmentRow, Snapshot, StorageError,
 };
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {
@@ -1810,4 +1814,266 @@ async fn a_hundred_thousand_downloads_are_listed_as_the_model_lists_them() {
     // A long history as most will be, and the longest the design expects.
     list_a_history(10_000, false).await;
     list_a_history(100_000, true).await;
+}
+
+// ---------------------------------------------------------------------------------------------
+// A long history at rest, with what happened to each download: what a start on it, the cut of
+// the history and a snapshot take (docs/phase-5a-plan.md, section 9, the engine's side of S12).
+// ---------------------------------------------------------------------------------------------
+
+/// Names how many downloads the history below has, where that is not the hundred thousand of
+/// the plan: a trial of the measurement takes fewer.
+const HISTORY_DOWNLOADS: &str = "DLM_TESTS_HISTORY_DOWNLOADS";
+/// Names the file the test below leaves a copy of its database as, closed in order and with
+/// its whole history, for the script that measures the service on it
+/// (`scripts\engine-measure-service.ps1`).
+const HISTORY_KEPT_AS: &str = "DLM_TESTS_HISTORY_KEPT_AS";
+
+/// The history of [`history`] as an engine leaves it that is not running: no download in it
+/// waits for a place and none is at work, so that a service which starts on it takes nothing up
+/// and asks no server anything. What waited is paused, and what was at work is stopped. The last
+/// thing that happened in it happened at `now`.
+fn a_history_at_rest(count: usize, now: i64) -> Vec<Given> {
+    let mut given = history(count, 2026);
+    let last = given
+        .iter()
+        .map(|download| download.completed.unwrap_or(download.added))
+        .max()
+        .unwrap_or(now);
+    let later = now - last;
+    for download in &mut given {
+        download.state = match download.state {
+            DownloadState::Queued => DownloadState::Paused,
+            DownloadState::Connecting
+            | DownloadState::Downloading
+            | DownloadState::WaitingRetry
+            | DownloadState::Verifying => DownloadState::Stopped,
+            at_rest => at_rest,
+        };
+        download.added += later;
+        download.completed = download.completed.map(|completed| completed + later);
+    }
+    given
+}
+
+/// Puts on record what happened to each download of `given` on its way to the state it is in,
+/// as it is written for a download that goes that way: that it was added, every state it
+/// entered, and what the check of a finished file came to. The entries of a download are a
+/// second apart, and the last one of a complete download is at the moment of its completion.
+/// Returns how many entries that is.
+fn put_what_happened(connection: &mut Connection, given: &[Given]) -> usize {
+    let transaction = connection.transaction().unwrap();
+    let mut entries = 0;
+    for (index, download) in given.iter().enumerate() {
+        let id = i64::try_from(index).unwrap() + 1;
+        let entered: &[DownloadState] = match download.state {
+            DownloadState::Completed => &[
+                DownloadState::Connecting,
+                DownloadState::Downloading,
+                DownloadState::Verifying,
+                DownloadState::Completed,
+            ],
+            DownloadState::Failed => &[DownloadState::Connecting, DownloadState::Failed],
+            DownloadState::Paused => &[
+                DownloadState::Connecting,
+                DownloadState::Downloading,
+                DownloadState::Paused,
+            ],
+            DownloadState::NeedsAttention => &[DownloadState::Connecting, DownloadState::NeedsAttention],
+            DownloadState::Stopped => &[DownloadState::Stopped],
+            _ => &[],
+        };
+        events::insert(&transaction, Some(id), EventKind::Added, None, download.added).unwrap();
+        entries += 1;
+        for (step, state) in entered.iter().enumerate() {
+            let mut at = download.added + 1_000 * (i64::try_from(step).unwrap() + 1);
+            if *state == DownloadState::Completed {
+                at = download.completed.unwrap_or(at);
+            }
+            if *state == DownloadState::Verifying {
+                // A file without a digest to compare it with is checked by its size, in the
+                // write that begins the finishing of it.
+                let checked = Occasion::Verified {
+                    integrity: IntegrityLevel::SizeVerified,
+                };
+                let details = checked.details().unwrap();
+                events::insert(&transaction, Some(id), checked.kind(), details.as_deref(), at).unwrap();
+                entries += 1;
+            }
+            let change = StateChange {
+                state: *state,
+                error: (*state == DownloadState::Failed).then_some(ErrorCode::NetTimeout),
+                attention: None,
+            };
+            let details = events::state_details(&change).unwrap();
+            events::insert(&transaction, Some(id), EventKind::State, Some(&details), at).unwrap();
+            entries += 1;
+        }
+    }
+    transaction.commit().unwrap();
+    entries
+}
+
+/// The middle one and the longest of some times.
+fn middle_and_longest(mut times: Vec<f64>) -> (f64, f64) {
+    times.sort_by(f64::total_cmp);
+    (times[times.len() / 2], times[times.len() - 1])
+}
+
+/// What a start does with the database before anything is served, as the download service asks
+/// for it (`service-host`, `Service::start_up`): the file is opened, and checked first where
+/// the run before did not close it; the records of the run before are sorted; and the downloads
+/// that wait for a place are read. Returns the database, and the three times in milliseconds.
+async fn a_start_on(path: &Path) -> (Database, [f64; 3]) {
+    let milliseconds = |since: Instant| since.elapsed().as_secs_f64() * 1_000.0;
+    let started = Instant::now();
+    let database = Database::open(path).unwrap();
+    let opened = milliseconds(started);
+    let started = Instant::now();
+    let found = database.recover_downloads().await.unwrap();
+    let sorted = milliseconds(started);
+    let started = Instant::now();
+    let waiting = database.queued_downloads().await.unwrap();
+    let read = milliseconds(started);
+    // The history is at rest: a start finds nothing to take up.
+    assert!(found.interrupted.is_empty() && found.verifying.is_empty() && waiting.is_empty());
+    (database, [opened, sorted, read])
+}
+
+fn print_the_starts(label: &str, starts: &[[f64; 3]]) {
+    let part = |index: usize| middle_and_longest(starts.iter().map(|times| times[index]).collect());
+    let (opened, opened_longest) = part(0);
+    let (sorted, sorted_longest) = part(1);
+    let (read, read_longest) = part(2);
+    println!(
+        "--- {label}, {} readings, the middle one and the longest in ms: opened in {opened:.1} ({opened_longest:.1}); \
+         the records of the run before sorted in {sorted:.2} ({sorted_longest:.2}); the downloads that wait read in \
+         {read:.2} ({read_longest:.2})",
+        starts.len()
+    );
+}
+
+#[tokio::test]
+#[ignore = "writes a database of 100,000 downloads with their history, and times a start on it, the cut of the history and a snapshot; run it alone, with --release"]
+async fn a_long_history_at_rest_is_opened_cut_and_copied() {
+    let count: usize = std::env::var(HISTORY_DOWNLOADS).map_or(100_000, |text| {
+        text.parse()
+            .expect("DLM_TESTS_HISTORY_DOWNLOADS is a number of downloads")
+    });
+    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap();
+    let log_of = |path: &Path| PathBuf::from(format!("{}-wal", path.display()));
+    let entries_on_record = |path: &Path| -> i64 {
+        raw(path)
+            .query_row("SELECT count(*) FROM events", [], |row| row.get(0))
+            .unwrap()
+    };
+
+    let (folder, path) = scratch_database();
+    Database::open(&path).unwrap().close();
+    let given = a_history_at_rest(count, now);
+    let entries = {
+        let mut fill = raw(&path);
+        let started = Instant::now();
+        put(&fill, &given);
+        let entries = put_what_happened(&mut fill, &given);
+        println!(
+            "--- {count} downloads and {entries} entries of their history put on record in {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
+        entries
+    };
+    let size = std::fs::metadata(&path).unwrap().len();
+    println!(
+        "--- {count}: the database is {size} bytes with the whole history, {} for each download",
+        size / count as u64
+    );
+    if let Some(kept) = std::env::var_os(HISTORY_KEPT_AS) {
+        std::fs::copy(&path, PathBuf::from(kept)).unwrap();
+        println!("--- {count}: a copy of it is kept for the measurement of the service");
+    }
+
+    // A start after a run that closed the database.
+    let mut in_order = Vec::new();
+    for _ in 0..TIMES {
+        let (database, times) = a_start_on(&path).await;
+        assert!(!database.opened().after_unclean_end);
+        database.close();
+        in_order.push(times);
+    }
+    print_the_starts(
+        &format!("{count}: a start after a run that closed the database"),
+        &in_order,
+    );
+
+    // A start after a run that did not: its log lies beside the database, and the file is
+    // checked, every page of it, before it is used.
+    let mut by_force = Vec::new();
+    for reading in 0..3 {
+        let left_behind = folder.path().join(format!("left-behind-{reading}.sqlite3"));
+        {
+            let writer = raw(&path);
+            writer
+                .execute(
+                    "UPDATE downloads SET updated_at = updated_at + 1 WHERE id = 1",
+                    [],
+                )
+                .unwrap();
+            // The run "ends without warning": what is on the disk at this moment is all there is.
+            std::fs::copy(&path, &left_behind).unwrap();
+            std::fs::copy(log_of(&path), log_of(&left_behind)).unwrap();
+        }
+        let (database, times) = a_start_on(&left_behind).await;
+        assert!(database.opened().after_unclean_end);
+        assert_eq!(database.opened().moved_aside, None);
+        database.close();
+        std::fs::remove_file(&left_behind).unwrap();
+        by_force.push(times);
+    }
+    print_the_starts(
+        &format!("{count}: a start after a run that did not close it, with the check of every page"),
+        &by_force,
+    );
+
+    // The lists of this history, read through the crate: what the script reads through the
+    // service and the protocol is laid beside these.
+    let database = Database::open(&path).unwrap();
+    let all = database.downloads().await.unwrap();
+    assert_eq!(all.len(), count);
+    for state in DownloadState::ALL {
+        let in_it = all.iter().filter(|row| row.status == *state).count();
+        println!("--- {count}: {state}: {in_it}");
+    }
+    let label = format!("{count} at rest");
+    time_the_windows(&database, &all, &label, &ORDERS, TIMES).await;
+    time_the_texts(&database, &all, &label).await;
+
+    // The cut of the history that a start makes, to what the engine keeps unless it is told
+    // otherwise: thirty days, and ten thousand entries.
+    let started = Instant::now();
+    let cut = database.trim_events(EventRetention::default()).await.unwrap();
+    let took = started.elapsed().as_secs_f64() * 1_000.0;
+    println!(
+        "--- {count}: the cut of the history took {took:.1} ms: {cut} of {entries} entries went, and {} stay",
+        entries_on_record(&path)
+    );
+    let started = Instant::now();
+    let again = database.trim_events(EventRetention::default()).await.unwrap();
+    let took = started.elapsed().as_secs_f64() * 1_000.0;
+    assert_eq!(again, 0);
+    println!("--- {count}: a cut that finds nothing to cut took {took:.2} ms");
+
+    // The snapshot that a start makes: SQLite copies the database, as it is after the cut, into
+    // the folder beside it.
+    let started = Instant::now();
+    let snapshot = database.snapshot_if_due(SystemTime::now()).await.unwrap();
+    let took = started.elapsed().as_secs_f64() * 1_000.0;
+    let Snapshot::Made { bytes, .. } = snapshot else {
+        panic!("no snapshot was made: {snapshot:?}");
+    };
+    println!("--- {count}: a snapshot took {took:.1} ms and is {bytes} bytes");
+    database.close();
+    println!(
+        "--- {count}: the database is {} bytes after the cut, with the room of what went left in it",
+        std::fs::metadata(&path).unwrap().len()
+    );
 }

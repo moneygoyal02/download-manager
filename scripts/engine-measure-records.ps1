@@ -49,6 +49,16 @@
                     checkpoint every second: peak memory against the target of 100 MB for the
                     engine, threads, and how many transactions the checkpoints of three downloads
                     are
+      held-tls-8-4t, three-tls-4t
+                    the memory ceiling as Phase 5A asks for it (docs/phase-5a-plan.md, section 9;
+                    docs/roadmap.md, D76): 256 MiB over TLS on a fixed eight connections, with
+                    records, every write held back so that the pool is in full use, and four
+                    threads for the sockets, which is as many as the download service of the
+                    desktop program has; and three such downloads at once, taken up together,
+                    each write held back four times as long, since three writers empty the pool
+                    three times as fast as one. The service itself cannot be told to trust the
+                    authority of the test server, so this is the engine in the harness. These two
+                    are not part of a run of all scenarios: they are run when they are named
 
     Scenarios that are compared run in turns, and the turn changes direction with every round:
     run 1 of each in the order above, run 2 of each in the opposite order, and so on. A drive that
@@ -109,11 +119,16 @@ $catalogue = [ordered]@{
     "held-8"          = @{ Kind = "whole"; Mebibytes = 256; Runs = 3; Fixed = 8; ServerThreads = 8; Hold = $true }
     "held-8-records"  = @{ Kind = "whole"; Mebibytes = 256; Runs = 3; Fixed = 8; ServerThreads = 8; Hold = $true; Records = $true }
     "three"           = @{ Kind = "three"; Mebibytes = 512; Runs = 2; ServerThreads = 8; Hold = $true; IntervalMilliseconds = 1000 }
+    # The two below run only when they are named.
+    "held-tls-8-4t"   = @{ Kind = "whole"; Mebibytes = 256; Runs = 3; Fixed = 8; ServerThreads = 8; Hold = $true; Records = $true; Tls = $true; Threads = 4 }
+    # Three writers empty the pool three times as fast as one: each write waits four times as
+    # long as -HoldMilliseconds says, so that the pool is in full use here as well.
+    "three-tls-4t"    = @{ Kind = "three"; Mebibytes = 256; Runs = 2; Fixed = 8; ServerThreads = 8; Hold = $true; HoldFactor = 4; Tls = $true; Threads = 4 }
 }
 $known = @($catalogue.Keys)
 
 if (-not $Scenarios) {
-    $Scenarios = $known
+    $Scenarios = @($known | Where-Object { $_ -notlike "*-tls-*" })
 }
 # Started with -File, a list arrives as one word with commas in it.
 $Scenarios = @($Scenarios | ForEach-Object { $_ -split "," } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
@@ -253,6 +268,9 @@ if ($kind -notmatch "measurement build") {
 function Start-ScenarioServer {
     param([Parameter(Mandatory)][hashtable]$Settings, [Parameter(Mandatory)][long]$Bytes, [Parameter(Mandatory)][int]$Seed)
     $arguments = @("--size", "$Bytes", "--seed", "$Seed")
+    if (Get-Setting $Settings "Tls" $false) {
+        $arguments += "--tls"
+    }
     $threads = [int](Get-Setting $Settings "ServerThreads" 1)
     if ($threads -gt 1) {
         $arguments += @("--threads", "$threads")
@@ -517,7 +535,9 @@ function Add-RunRow {
         mode                   = $last.resource_mode
         fixed_connections      = $last.fixed_connections
         max_connections        = $last.max_connections
-        held_writes_ms         = $(if (Get-Setting $Settings "Hold" $false) { $HoldMilliseconds } else { $null })
+        held_writes_ms         = $(if (Get-Setting $Settings "Hold" $false) { Get-HoldMilliseconds $Settings } else { $null })
+        tls                    = [bool](Get-Setting $Settings "Tls" $false)
+        socket_threads         = [int](Get-Setting $Settings "Threads" 1)
         seconds                = [Math]::Round($seconds, 3)
         mebibytes_per_second   = [Math]::Round(($Fetched / $mebibyte) / $seconds, 1)
         cpu_user_seconds       = [Math]::Round($Measured.Counters.UserSeconds, 3)
@@ -532,7 +552,11 @@ function Add-RunRow {
         database_bytes         = $database
         pool_mib               = [Math]::Round($last.pool.capacity * $last.pool.block_size / $mebibyte, 2)
         pool_blocks            = $last.pool.capacity
+        # A download says how many blocks it held itself at most, and how many buffers the pool
+        # held memory for when it ended: with one download the two are the same thing, and with
+        # several only the second says how much of the pool was in use.
         pool_most_in_use       = ($Measured.Finished | ForEach-Object { [int]$_.pool.most_in_use } | Measure-Object -Maximum).Maximum
+        pool_allocated         = ($Measured.Finished | ForEach-Object { [int](Get-JsonField $_.pool "allocated") } | Measure-Object -Maximum).Maximum
         most_connections       = ($Measured.Finished | ForEach-Object { [int]$_.most_connections } | Measure-Object -Maximum).Maximum
         server_most_at_once    = $Summary.peak_connections
         server_violations      = $Summary.violations
@@ -556,6 +580,12 @@ function Add-RunRow {
         $row.checkpoints, $row.checkpoint_sync_ms, $row.standstill_percent, $row.transaction_ms, $row.sha256_matches)
 }
 
+# How long every write of a scenario waits, where the scenario holds its writes back.
+function Get-HoldMilliseconds {
+    param([Parameter(Mandatory)][hashtable]$Settings)
+    return $HoldMilliseconds * [int](Get-Setting $Settings "HoldFactor" 1)
+}
+
 # The arguments every scenario shares: the mode is Balanced, the default, and is not named.
 function Get-ConnectionArguments {
     param([Parameter(Mandatory)][hashtable]$Settings, [switch]$Resume)
@@ -571,9 +601,24 @@ function Get-ConnectionArguments {
         $arguments += @("--max-connections", "$most")
     }
     if (Get-Setting $Settings "Hold" $false) {
-        $arguments += @("--hold-writes", "$HoldMilliseconds")
+        $arguments += @("--hold-writes", "$(Get-HoldMilliseconds $Settings)")
+    }
+    $threads = Get-Setting $Settings "Threads"
+    if ($null -ne $threads) {
+        # How many threads serve the sockets is said for the run.
+        $arguments += @("--threads", "$threads")
     }
     return $arguments
+}
+
+# The authority of the test server, for a run that reaches it over TLS: said for the run, and
+# not on record.
+function Get-TrustArguments {
+    param([Parameter(Mandatory)][hashtable]$Settings, [Parameter(Mandatory)]$Server)
+    if (Get-Setting $Settings "Tls" $false) {
+        return @("--trust-root", $Server.Info.authority_der_hex)
+    }
+    return @()
 }
 
 # --- A download from its first byte to its last ----------------------------------------------------
@@ -588,7 +633,8 @@ function Invoke-WholeRun {
     $files = Join-Path $folder "files"
     $null = New-Item -ItemType Directory -Force -Path $files
     try {
-        $arguments = @("download", $server.Info.url, "--dir", $files, "--events", "json") + (Get-ConnectionArguments $settings)
+        $arguments = @("download", $server.Info.url, "--dir", $files, "--events", "json") + (Get-ConnectionArguments $settings) +
+            (Get-TrustArguments $settings $server)
         $records = [bool](Get-Setting $settings "Records" $false)
         if ($records) {
             $arguments += @("--data-dir", $data)
@@ -767,7 +813,8 @@ function Invoke-ThreeRun {
         # Three downloads are put on record and paused before they have fetched much.
         $heldBefore = [long]0
         foreach ($number in 1..3) {
-            $arguments = @("download", $server.Info.url, "--dir", $files, "--name", "file-$number.bin", "--data-dir", $data, "--events", "none")
+            $arguments = @("download", $server.Info.url, "--dir", $files, "--name", "file-$number.bin", "--data-dir", $data, "--events", "none") +
+                (Get-TrustArguments $settings $server)
             $put = Invoke-TimedHarness -Arguments $arguments -TimingsFile (Join-Path $folder "timings-put-$number.json") -PauseAtOnce
             if ($put.ExitCode -ne 5 -or $put.Finished.Count -ne 1) {
                 throw "Download $number of run $Run of $Scenario was not paused at its start: exit code $($put.ExitCode): $($put.Lines | Select-Object -Last 3) $($put.Errors)"
@@ -775,8 +822,12 @@ function Invoke-ThreeRun {
             $heldBefore += [long]$put.Finished[0].bytes
         }
         # One run takes all three up.
-        $resumeArguments = @("resume", "--all", "--data-dir", $data, "--events", "json", "--checkpoint-interval", "$($settings.IntervalMilliseconds)") +
-            (Get-ConnectionArguments $settings -Resume)
+        $resumeArguments = @("resume", "--all", "--data-dir", $data, "--events", "json") + (Get-ConnectionArguments $settings -Resume) +
+            (Get-TrustArguments $settings $server)
+        $interval = Get-Setting $settings "IntervalMilliseconds"
+        if ($null -ne $interval) {
+            $resumeArguments += @("--checkpoint-interval", "$interval")
+        }
         $measured = Invoke-TimedHarness -Arguments $resumeArguments -TimingsFile (Join-Path $folder "timings.json")
         if ($measured.ExitCode -ne 0 -or $measured.Finished.Count -ne 3 -or $null -eq $measured.Timings) {
             throw "Run $Run of $Scenario failed with exit code $($measured.ExitCode): $($measured.Lines | Select-Object -Last 3) $($measured.Errors)"
@@ -925,6 +976,7 @@ foreach ($scenario in $catalogue.Keys) {
             peak_working_set_mib     = Get-Spread (Get-Column $rows "peak_working_set_mib") 2
             pool_mib                 = [double]$rows[0].pool_mib
             pool_most_in_use         = Get-Spread (Get-Column $rows "pool_most_in_use") 0
+            pool_allocated           = Get-Spread (Get-Column $rows "pool_allocated") 0
             threads_most             = [int]((Get-Column $rows "threads_most" | Measure-Object -Maximum).Maximum)
             written_over_fetched     = Get-Spread (Get-Column $rows "written_over_fetched") 5
             database_bytes           = Get-Spread (Get-Column $rows "database_bytes") 0
@@ -1018,8 +1070,10 @@ if ($oneDownload.Count -gt 0) {
         $missed = $true
     }
 }
-foreach ($scenario in @("held-8", "held-8-records")) {
-    $unfilled = @($runRows | Where-Object { $_.scenario -eq $scenario -and [int]$_.pool_most_in_use -lt [int]$_.pool_blocks })
+foreach ($scenario in @("held-8", "held-8-records", "held-tls-8-4t", "three-tls-4t")) {
+    # With several downloads none holds the whole pool: there the buffers the pool held memory for say it.
+    $unfilled = @($runRows | Where-Object {
+            $_.scenario -eq $scenario -and [Math]::Max([int]$_.pool_most_in_use, [int]$_.pool_allocated) -lt [int]$_.pool_blocks })
     if ($unfilled.Count -gt 0) {
         Write-Host "FAIL  $($unfilled.Count) runs of $scenario did not have the whole buffer pool in use, so they say nothing about the ceiling"
         $missed = $true
@@ -1027,7 +1081,7 @@ foreach ($scenario in @("held-8", "held-8-records")) {
 }
 
 # Three downloads at once: the target of 100 MB for the engine, and one transaction for a tick.
-foreach ($row in @($runRows | Where-Object { $_.scenario -eq "three" })) {
+foreach ($row in @($runRows | Where-Object { $_.scenario -eq "three" -or $_.scenario -eq "three-tls-4t" })) {
     $megabytes = [Math]::Round([double]$row.peak_private_mib * $mebibyte / 1000000, 1)
     $what = "three downloads at once had $megabytes MB of private memory at their peak, $($row.threads_most) threads, and $($row.checkpoints) checkpoint transactions in $($row.seconds) s, with up to $($row.most_downloads_in_one_transaction) downloads in one"
     if ($megabytes -lt 100 -and [int]$row.most_downloads_in_one_transaction -le 3) {
@@ -1036,6 +1090,12 @@ foreach ($row in @($runRows | Where-Object { $_.scenario -eq "three" })) {
         Write-Host "FAIL  $what; the target is below 100 MB"
         $missed = $true
     }
+}
+
+# Three downloads share one pool: what they had over it is said, beside the ceiling of one.
+foreach ($row in @($runRows | Where-Object { $_.scenario -eq "three-tls-4t" })) {
+    $over = [Math]::Round([double]$row.peak_private_mib - [double]$row.pool_mib, 2)
+    Write-Host "note  three downloads over TLS on $($row.socket_threads) threads had $over MiB more than the buffer pool at their peak (run $($row.run); the pool held memory for $($row.pool_allocated) of its $($row.pool_blocks) blocks, and one download held $($row.pool_most_in_use) of them at most); the ceiling of one download is $limit MiB"
 }
 
 $open = @($pauseRows | Where-Object { $_.connections_left_open -ne 0 })

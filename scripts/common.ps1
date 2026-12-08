@@ -82,11 +82,16 @@ function Assert-ProgramNotRunning {
 }
 
 # Starts the program and returns its process. With -Diagnostics the diagnostic arguments are honoured.
+# With -Path another build of the program is started than the one in `target\release`.
 function Start-Program {
     param(
         [string[]]$Arguments = @(),
-        [switch]$Diagnostics
+        [switch]$Diagnostics,
+        [string]$Path
     )
+    if (-not $Path) {
+        $Path = Get-ProgramPath
+    }
     $previous = $env:DLM_DIAGNOSTICS
     if ($Diagnostics) {
         $env:DLM_DIAGNOSTICS = "1"
@@ -94,7 +99,7 @@ function Start-Program {
         Remove-Item Env:DLM_DIAGNOSTICS -ErrorAction SilentlyContinue
     }
     try {
-        $options = @{ FilePath = (Get-ProgramPath); PassThru = $true }
+        $options = @{ FilePath = $Path; PassThru = $true }
         if ($Arguments.Count -gt 0) {
             $options.ArgumentList = $Arguments
         }
