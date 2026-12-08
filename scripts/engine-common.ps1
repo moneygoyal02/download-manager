@@ -374,6 +374,239 @@ function Invoke-Harness {
     return Wait-Harness -Started $started -TimeoutSeconds $TimeoutSeconds
 }
 
+# A field of an object that was read from JSON, or nothing if the object has no such field. In
+# strict mode a field that is not there ends a script, and what it was checking would never be
+# reported.
+function Get-JsonField {
+    param($Object, [Parameter(Mandatory)][string]$Name)
+    if ($null -eq $Object -or $null -eq $Object.PSObject.Properties[$Name]) {
+        return $null
+    }
+    return $Object.$Name
+}
+
+# Starts `dlm-engine serve` on a data folder and returns it with what is needed to talk to it: the
+# download service of the desktop program, which reads requests of the engine's protocol from its
+# standard input, one JSON envelope a line, and writes its answers and its events to its standard
+# output, one a line. Its input stays open; closing it ends the service in order
+# (Stop-EngineService).
+function Start-EngineService {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$DataDir
+    )
+    $process = Start-CapturedProgram -Path $Path -Arguments @("serve", "--data-dir", $DataDir) -KeepInputOpen -CaptureErrors
+    return [pscustomobject]@{
+        Process = $process
+        DataDir = $DataDir
+        # The number of the last request.
+        Asked   = 0
+        # What the service said without being asked, and nobody has looked at yet.
+        Events  = (New-Object System.Collections.Generic.List[object])
+        # Every line it wrote, as it came.
+        Lines   = (New-Object System.Collections.Generic.List[string])
+        # A reading of its output that has begun and has not come back yet.
+        Pending = $null
+        # Its output has ended: it wrote its last line.
+        Ended   = $false
+        Errors  = $process.StandardError.ReadToEndAsync()
+    }
+}
+
+# The next line the service writes, read as JSON. Nothing if none comes within the time, or if its
+# output has ended; `Ended` says which.
+function Read-ServiceLine {
+    param(
+        [Parameter(Mandatory)]$Service,
+        [int]$TimeoutMilliseconds = 30000
+    )
+    if ($Service.Ended) {
+        return $null
+    }
+    if ($null -eq $Service.Pending) {
+        $Service.Pending = $Service.Process.StandardOutput.ReadLineAsync()
+    }
+    if (-not $Service.Pending.Wait($TimeoutMilliseconds)) {
+        return $null
+    }
+    $line = $Service.Pending.Result
+    $Service.Pending = $null
+    if ($null -eq $line) {
+        $Service.Ended = $true
+        return $null
+    }
+    $Service.Lines.Add($line)
+    return ($line | ConvertFrom-Json)
+}
+
+# Writes one line to the service's standard input, as it is: a request, or something that is none.
+function Send-ServiceLine {
+    param(
+        [Parameter(Mandatory)]$Service,
+        [Parameter(Mandatory)][string]$Line
+    )
+    Send-ProgramLine -Process $Service.Process -Line $Line
+}
+
+# Sends one request of the protocol and returns the answer, the whole envelope: `ok` says whether
+# it was taken, `result` what came of it and `error` why it was refused. What the service says
+# meanwhile without being asked is kept in `Events`.
+function Invoke-ServiceRequest {
+    param(
+        [Parameter(Mandatory)]$Service,
+        [Parameter(Mandatory)][string]$Method,
+        $Params = $null,
+        [int]$TimeoutSeconds = 30
+    )
+    $Service.Asked += 1
+    $id = $Service.Asked
+    $request = [ordered]@{ v = 1; id = $id; method = $Method }
+    if ($null -ne $Params) {
+        $request.params = $Params
+    }
+    Send-ServiceLine -Service $Service -Line ($request | ConvertTo-Json -Compress -Depth 8)
+    $limit = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $message = Read-ServiceLine -Service $Service -TimeoutMilliseconds 200
+        if ($null -eq $message) {
+            if ($Service.Ended) {
+                throw "The service ended before it answered ${Method}: $($Service.Errors.Result)"
+            }
+            if ($limit.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                throw "The service did not answer $Method within $TimeoutSeconds seconds."
+            }
+            continue
+        }
+        if ($null -ne (Get-JsonField $message "event")) {
+            $Service.Events.Add($message)
+            continue
+        }
+        if ((Get-JsonField $message "id") -ne $id) {
+            throw "The service answered what it was not asked: $($Service.Lines[$Service.Lines.Count - 1])"
+        }
+        return $message
+    }
+}
+
+# The result of a request that has to be taken. A refusal ends the script, with the reason.
+function Get-ServiceResult {
+    param(
+        [Parameter(Mandatory)]$Service,
+        [Parameter(Mandatory)][string]$Method,
+        $Params = $null
+    )
+    $answer = Invoke-ServiceRequest -Service $Service -Method $Method -Params $Params
+    if (-not $answer.ok) {
+        throw "The service refused ${Method}: $($answer.error.code): $($answer.error.message)"
+    }
+    return $answer.result
+}
+
+# The handshake of a client of `serve`: the role is `cli`, the only one this way to the engine
+# gives. Returns the answer, the whole envelope.
+function Send-ServiceHello {
+    param(
+        [Parameter(Mandatory)]$Service,
+        [string]$Role = "cli"
+    )
+    return Invoke-ServiceRequest -Service $Service -Method "engine.hello" -Params @{
+        protocols = @(1)
+        client    = @{ role = $Role; name = "script"; version = "0" }
+    }
+}
+
+# Whether something the service said is the event `Name`, about the download `Id` if one is
+# named, and with that download in `State` if a state is named.
+function Test-ServiceEvent {
+    param(
+        $Said,
+        [Parameter(Mandatory)][string]$Name,
+        [long]$Id = 0,
+        [string]$State = ""
+    )
+    if ((Get-JsonField $Said "event") -ne $Name) {
+        return $false
+    }
+    $data = Get-JsonField $Said "data"
+    if ($Id -ne 0 -and (Get-JsonField $data "id") -ne $Id) {
+        return $false
+    }
+    return $State -eq "" -or (Get-JsonField $data "state") -eq $State
+}
+
+# Waits until the service has said the event `Name`, about the download `Id` if one is named and
+# with it in `State` if a state is named, and returns the event as it came. What it said before
+# that and is not it stays in `Events` for whoever asks next. Nothing, if the event does not come
+# within the time or the service ends first.
+function Wait-ServiceEvent {
+    param(
+        [Parameter(Mandatory)]$Service,
+        [Parameter(Mandatory)][string]$Name,
+        [long]$Id = 0,
+        [string]$State = "",
+        [int]$TimeoutSeconds = 120
+    )
+    $limit = [Diagnostics.Stopwatch]::StartNew()
+    $looked = 0
+    while ($true) {
+        while ($looked -lt $Service.Events.Count) {
+            $said = $Service.Events[$looked]
+            if (Test-ServiceEvent -Said $said -Name $Name -Id $Id -State $State) {
+                $Service.Events.RemoveAt($looked)
+                return $said
+            }
+            $looked += 1
+        }
+        if ($Service.Ended -or $limit.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+            return $null
+        }
+        $message = Read-ServiceLine -Service $Service -TimeoutMilliseconds 200
+        if ($null -ne $message) {
+            if ($null -eq (Get-JsonField $message "event")) {
+                throw "The service answered what it was not asked: $($Service.Lines[$Service.Lines.Count - 1])"
+            }
+            $Service.Events.Add($message)
+        }
+    }
+}
+
+# Ends the service in order, by the end of its input, reads what it still has to say, and returns
+# its exit code with what it wrote to its standard error.
+function Stop-EngineService {
+    param(
+        [Parameter(Mandatory)]$Service,
+        [int]$TimeoutSeconds = 60
+    )
+    $process = $Service.Process
+    if (-not $process.HasExited) {
+        $process.StandardInput.Close()
+    }
+    $limit = [Diagnostics.Stopwatch]::StartNew()
+    while (-not $Service.Ended -and $limit.Elapsed.TotalSeconds -lt $TimeoutSeconds) {
+        $message = Read-ServiceLine -Service $Service -TimeoutMilliseconds 200
+        if ($null -ne $message -and $null -ne (Get-JsonField $message "event")) {
+            $Service.Events.Add($message)
+        }
+    }
+    if (-not $process.WaitForExit($TimeoutSeconds * 1000)) {
+        $process.Kill()
+        throw "dlm-engine serve did not end within $TimeoutSeconds seconds of the end of its input."
+    }
+    $process.WaitForExit()
+    return [pscustomobject]@{ ExitCode = $process.ExitCode; Errors = $Service.Errors.Result }
+}
+
+# Ends the service as the system ends a program by force: it runs no code of its own after this,
+# closes nothing and writes nothing. Only this one process is ended, by the handle the script
+# holds of it.
+function Stop-EngineServiceByForce {
+    param([Parameter(Mandatory)]$Service)
+    if (-not $Service.Process.HasExited) {
+        $Service.Process.Kill()
+    }
+    $Service.Process.WaitForExit()
+}
+
 # The SHA-256 of a file, as lower-case hexadecimal digits.
 function Get-Sha256 {
     param([Parameter(Mandatory)][string]$Path)

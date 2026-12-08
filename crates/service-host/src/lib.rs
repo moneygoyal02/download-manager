@@ -1,10 +1,11 @@
 //! The engine's front door.
 //!
 //! [`ServiceHost`] owns the engine's own runtime and the local database, and answers the commands
-//! defined in `ipc-protocol`. Clients talk to it through [`EngineClient`]. Today the only
-//! implementation is [`InProcessClient`], an in-memory channel used by the desktop shell and by
-//! tests. From Phase 7 a second implementation carries the same envelopes over a named pipe or Unix
-//! socket, and nothing above or below this boundary changes.
+//! defined in `ipc-protocol`. Clients talk to it through [`EngineClient`]. Its implementation is
+//! [`InProcessClient`], an in-memory channel used by the desktop shell and by tests. [`lines`]
+//! carries the same envelopes over two streams of lines, for the program that started the
+//! engine and for nobody else (`dlm-engine serve`). From Phase 7 a further way carries them over
+//! a named pipe or Unix socket, and nothing above or below this boundary changes.
 //!
 //! This crate has no knowledge of any user interface and must not depend on one.
 //!
@@ -20,6 +21,7 @@ mod client;
 mod downloads;
 mod host;
 pub mod keeping;
+pub mod lines;
 pub mod logging;
 pub mod records;
 mod router;

@@ -64,6 +64,8 @@ crypt32.dll!CertOpenStore                    # schannel, for rustls-native-certs
 crypt32.dll!CertVerifyTimeValidity           # schannel, for rustls-native-certs: leaves out authorities whose certificate has expired. Compares dates; contacts nobody
 
 [secrets]
+crypt32.dll!CryptProtectData    # platform-services (windows.rs, the seventh of its nine calls to Windows; docs/roadmap.md, D50), for `dlm-engine serve`, which starts the service host of the desktop program on a data folder that is named for it (docs/roadmap.md, D52 and D75): has Windows seal the key of the stored credentials for the user who runs the program, on this machine, when the first user and password of a download or of the proxy are to be stored. Windows is told to show nothing for it and to fail where it would have to (CRYPTPROTECT_UI_FORBIDDEN). The call stores nothing: what it hands back is kept as the file `secrets.key` in that data folder (keys.rs). The other commands of the harness call the engine directly, store no credential and never reach this call
+crypt32.dll!CryptUnprotectData  # platform-services (windows.rs, the eighth): opens that key again when `serve` starts on the folder, for the same user on the same machine and for nobody else. With the one above this is every function of this kind in the program: nothing of the credential manager is imported, and the other seven functions the program takes from this library read the list of trusted authorities (see [certificates])
 
 [process]
 

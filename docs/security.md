@@ -92,6 +92,14 @@ Additional rules:
 
 Further rules: frames are size-limited, `engine.hello` is required first, methods are filtered by role, requests are rate-limited per connection, and there is no network listener.
 
+**Before the endpoint exists: `dlm-engine serve`** (built in step 12 of Phase 5A; `api.md` §1.10). The harness can run the service of the desktop program on a data folder and speak the protocol on its standard input and output. That is no endpoint, and none of the table above applies to it: there is nothing to connect to. Whoever can speak to it is whoever started it and holds its two streams, which is a program of the same user; the same user can read the data folder as well, so the streams open nothing that the folder does not (section 1). What holds for it of the rules above:
+
+- `engine.hello` is required first, and the role is `cli`, given by the way in and not chosen by the client: asking for another is refused (`roadmap.md`, D75).
+- A line is size-limited as a frame is, at 4 MiB, and of a longer one nothing is kept. At most 64 requests wait for their answers at once, and lines that wait to be written are few: a client that sends without reading, or reads nothing, costs the engine no memory beyond that.
+- It listens on nothing and opens connections for the downloads it is given and for nothing else: `scripts\engine-network.ps1` asks Windows for its sockets before it has a download, while four are fetched and after they are there.
+- What it stores of a user and a password it stores as the desktop program does (section 8), with the key in its data folder; no line it writes holds either, which a test of the lines searches for (`crates/service-host/tests/lines.rs`).
+- One engine has a data folder at a time: a second `serve` on the folder, and a run of the harness's other commands, end at once and touch nothing.
+
 ## 7. Browser extension and bridge
 
 - **Permissions requested at install**: `downloads`, `contextMenus`, `nativeMessaging`, `storage`, `activeTab`, `scripting`. No host permissions.

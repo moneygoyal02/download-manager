@@ -43,10 +43,12 @@ impl InProcessClient {
             Err(poisoned) => poisoned.into_inner().take(),
         }
     }
-}
 
-impl EngineClient for InProcessClient {
-    async fn request(&self, request: RequestEnvelope) -> ResponseEnvelope {
+    /// Sends one request at once, and returns what waits for its answer. The engine takes the
+    /// requests of a session in the order in which they were sent, whenever their answers are
+    /// waited for: a caller that must keep that order sends each request before it reads the
+    /// next one, and waits for the answers as they come ([`crate::lines`]).
+    pub(crate) fn send(&self, request: RequestEnvelope) -> Sent {
         let id = request.id;
         let (reply, response) = oneshot::channel();
         let message = RouterMessage::Request {
@@ -54,12 +56,31 @@ impl EngineClient for InProcessClient {
             request,
             reply,
         };
-        if self.router.send(message).is_err() {
-            return ResponseEnvelope::failure(id, ErrorBody::engine_unavailable());
-        }
-        response
+        // An engine that takes nothing any more lets go of the way back, and the one who waits
+        // is told that the engine is not running.
+        let _ = self.router.send(message);
+        Sent { id, response }
+    }
+}
+
+/// A request that has been sent, and where its answer arrives.
+pub(crate) struct Sent {
+    id: u64,
+    response: oneshot::Receiver<ResponseEnvelope>,
+}
+
+impl Sent {
+    /// The answer. A failure to reach the engine is an answer that says so.
+    pub(crate) async fn answer(self) -> ResponseEnvelope {
+        self.response
             .await
-            .unwrap_or_else(|_| ResponseEnvelope::failure(id, ErrorBody::engine_unavailable()))
+            .unwrap_or_else(|_| ResponseEnvelope::failure(self.id, ErrorBody::engine_unavailable()))
+    }
+}
+
+impl EngineClient for InProcessClient {
+    async fn request(&self, request: RequestEnvelope) -> ResponseEnvelope {
+        self.send(request).answer().await
     }
 }
 

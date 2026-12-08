@@ -6,10 +6,15 @@
 //! again with `resume`, by this run of the program or by the next. Without one it stores nothing
 //! between runs, as before Phase 4C. A decision the engine needs cannot be answered while a run
 //! lasts; the run ends and says what is needed.
+//!
+//! `serve` is another thing: the download service of the desktop program on a data folder,
+//! speaking the engine's protocol on standard input and output (`serve.rs`). There a decision
+//! is answered, as every request is, in the protocol.
 
 mod arguments;
 mod output;
 mod run;
+mod serve;
 #[cfg(feature = "measurement")]
 mod timings;
 
@@ -39,7 +44,7 @@ fn main() -> ExitCode {
             return ExitCode::from(run::EXIT_USAGE);
         }
     };
-    match command {
+    match &command {
         Command::Help => {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -47,6 +52,11 @@ fn main() -> ExitCode {
         Command::Version => {
             println!("dlm-engine {}{}", env!("CARGO_PKG_VERSION"), BUILD_KIND);
             return ExitCode::SUCCESS;
+        }
+        // The service has a runtime of its own, as it has in the desktop program: this thread
+        // carries its lines to and fro and waits for it to end.
+        Command::Serve { data_dir } => {
+            return ExitCode::from(serve::serve(data_dir, std::io::stdin(), std::io::stdout()));
         }
         Command::Download(_) | Command::Resume(_) | Command::List { .. } | Command::Inspect { .. } => {}
     }

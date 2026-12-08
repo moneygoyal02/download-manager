@@ -4,7 +4,7 @@
 |---|---|
 | Phase | 2 — Architecture (types in Phase 3, in-process use from Phase 4, IPC transport in Phase 7) |
 | Status | Approved by the project owner on 2026-12-01 |
-| Crates | `ipc-protocol` (types), `service-host` (router, server), `browser-bridge` (native messaging) |
+| Crates | `ipc-protocol` (types), `service-host` (router, server, and since step 12 of Phase 5A the protocol over lines), `browser-bridge` (native messaging) |
 
 There are two protocols:
 
@@ -23,6 +23,8 @@ The engine exposes no TCP or HTTP listener of any kind. Both protocols connect p
 | B (Phase 7 on) | Windows named pipe / Unix domain socket | Desktop shell, CLI, browser bridge |
 
 Both carry the same envelopes, defined once as Rust types in `ipc-protocol`. TypeScript types for the UI and the extension are generated from those Rust types, and CI fails if the generated files are stale.
+
+Since step 12 of Phase 5A the envelopes have a third carrier, which belongs to neither stage: two streams of lines, the standard input and output of `dlm-engine serve` (section 1.10). It is for the program that starts the engine, a test or a script, and for nobody else: it has no endpoint, and nothing can connect to it.
 
 Stage A as built in Phase 3. The window may call five commands of the shell, and none of Tauri's own. The capability file grants exactly these, and `cargo xtask check-architecture` compares it with the list in the shell's build script.
 
@@ -95,6 +97,8 @@ The first request on a connection must be `engine.hello`:
 | `browser` | Bridge executable | `engine.hello`, `bridge.capture`, `bridge.add_urls`, `bridge.status` |
 
 A client can only request a role; the engine enforces the method list for it. The bridge always requests `browser` and builds its own requests from validated fields, so extension input is never forwarded verbatim. Operating-system access control on the endpoint is the primary boundary (see `security.md` §6).
+
+A way to the engine that says who is at its other end gives one role and no other (built in step 12 of Phase 5A; docs/roadmap.md, D75). The session of such a way asks for that role in its `engine.hello`, as every client says which role it takes itself for, and one that asks for another is refused with `bad_request`; it has no role then and may ask again. The lines of `dlm-engine serve` are such a way: whoever speaks there is the program that started the engine, and has the role `cli` (section 1.10). The channel inside the desktop program is not: its sessions have the role they ask for, as before. The endpoint of Phase 7 will say which role each of its clients has by the same means.
 
 ### 1.6 Methods
 
@@ -448,6 +452,29 @@ Two things a start of the engine does with its database, and how a client hears 
 - **What a client finds then.** No download is on record, numbers begin at 1 again, and the settings are those of an engine that was told nothing, of the window too: they were in the database. Nothing of the files was touched: what the downloads had completed is where it was, and so are their partial files, which no record names any more. Users and passwords that were stored stay sealed in the file that was moved aside. The snapshots that went with it are databases of the application as they were at their moments; nothing in this phase reads one back (below).
 - **Not built,** and each a possible addition: putting a snapshot in the place of a damaged database, by itself or on request, which is a decision of the user's and has no words in the protocol yet; a list of the snapshots; a snapshot on request; and looking for damage in a database that was closed in order, which is not checked at a start beyond whether its file is a database at all. Such a database is met where it is read: an engine that cannot open it does not start (shown by test), and one that cannot sort its records at a start starts nothing and answers every request about downloads with `internal` (tried by no test). Both are Phase 11's (`roadmap.md` §2.1).
 - **Shown by test** (`crates/storage/src/snapshot_tests.rs`, `crates/service-host/src/router.rs`, `crates/service-host/tests/downloads.rs` and `tests/host.rs`, `crates/ipc-protocol/tests`): a snapshot that a start made, opened as a database and compared with the database that start found; none on a second start of the same day, one a day later, and three kept; the setting in the run it is set in and in the run after it; a database with a damaged file through the service, with `engine.info`, the event for each of two clients, an empty list, the files where they were, the snapshots beside the file that was moved, and a start after it that says nothing; a listing of everything a run of the service created; and that a snapshot holds a stored user and password as the database holds them, sealed.
+
+### 1.10 The protocol over lines: `dlm-engine serve`, as built
+
+Built in step 12 of Phase 5A (`crates/service-host/src/lines.rs`, `apps/engine/src/serve.rs`; docs/phase-5a-plan.md, section 4.10; docs/roadmap.md, D52 and D75). `dlm-engine serve --data-dir <folder>` starts what the desktop program starts, the service host with its router, its download service, its database and its log, on a data folder of its own, and carries the envelopes of this document over its standard input and output. The kill loop, the scripts and the measurements drive the service through it, so that what they try is what the desktop program contains. It is the beginning of the engine process of Phase 7, which adds the endpoint.
+
+| | |
+|---|---|
+| In | One request envelope a line, as UTF-8, on standard input. A line ends with a line feed; a carriage return in front of it is white space. A byte-order mark in front of the first line is passed over: Windows PowerShell sends one to a program it starts |
+| Out | Answers and events, one envelope a line, on standard output. An envelope is written without a line feed inside it, whatever it holds |
+| Who | The program that started it, and nobody else: it has no endpoint and listens on nothing. The two streams are one session, with the role `cli` (section 1.5). It shakes hands as every client does |
+| Order | Requests are taken in the order of their lines: each is handed to the engine before the next line is read. Answers are written as they come, so that one that takes long holds up no other; a client tells them apart by `id`. Nothing is promised about the order of an answer and an event |
+| The longest line | 4 MiB without its end, as much as a frame of Stage B holds (section 1.2). Of a longer line nothing is kept; it is answered and the next line is read |
+| At once | At most 64 requests wait for their answers. Until one of them is answered, no further line is read |
+
+**A line that is no request is answered, and the next one is read.** Bytes that are not UTF-8, text that is not JSON and a line that is too long are answered with `bad_request` and the `id` 0, since none can be read. JSON that is not a request envelope is answered with `bad_request` and the `id` it carries, as the desktop program answers it. A line that holds nothing is passed over. What the engine refuses, a method it does not have, a version it does not speak, a request before the handshake, it refuses in the words of section 1.8, as on every way to it.
+
+**A client that does not read is not read from.** Lines that wait to be written are few. When the reader of the output takes nothing, the engine goes on with its downloads, no further request is read, and the events of the session are dropped beyond the 4,096 the engine keeps for a client that is behind, as for every client that does not read its events (section 1.9).
+
+**How it ends.** The end of its input is `engine.shutdown` with `pause_all`: every download at work is ended in order and queued again, what that does to them is said in events to a client that follows them, the database is closed, and the program ends with exit code 0. A client that sends `engine.shutdown` itself ends it in the same way with its input still open; a request that is read after the engine has ended is answered with `engine_unavailable`, and one that is not read by then is not answered. If what it writes cannot be delivered any more, the engine is ended in order as well, and the exit code is 1. So is it when the program cannot start: another engine holds the data folder (one engine has a folder at a time), the folder is inside one that a cloud client synchronises, or the folder or its database cannot be used. Ended by force, it leaves what an engine leaves that is ended by force: the next start sorts the records and takes up what was at work (docs/download-engine.md, section 9).
+
+**Its settings are those on record in the folder,** read at its start and changed with `settings.set`. It has no option for them, and none of the options of the harness's other commands: what a service is to do it is told in the protocol. Its log is `logs/dlm.log` in the data folder, written as the desktop program writes its own; the snapshots of its database are in `snapshots` there. Where the system keeps a key for the user, the user and the password of a download are stored sealed as in the desktop program, with the key in the data folder (section 1.9, "A user and a password").
+
+**What was tried.** The tests of `service-host` speak to a real engine over two streams of their own (`tests/lines.rs`): the role, lines that are no requests, 384 requests in one write that must be taken in their order, events, the two ways it ends, a download that is queued again when the input ends and taken up by the next engine, a user and a password that are in no line, and an output that nobody reads. The harness's tests run `serve` on a folder (`apps/engine/src/serve.rs`), `scripts\engine-harness-test.ps1` and `scripts\engine-network.ps1` run the built program, and round H of the kill loop ends it by force forty times with four downloads on record (`cargo xtask kill-loop --rounds H`).
 
 ## 2. Native-messaging protocol
 

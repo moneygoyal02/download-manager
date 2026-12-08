@@ -36,6 +36,10 @@ pub(crate) enum RouterMessage {
     Connect {
         session: SessionId,
         events: mpsc::Sender<EventEnvelope>,
+        /// The one role this session can have, where the way it came by says which: whoever
+        /// comes through `serve` of the harness is its caller, and has the role `cli`
+        /// ([`crate::lines`]). `None` for a session that has the role it asks for.
+        only: Option<Role>,
     },
     Request {
         session: SessionId,
@@ -51,6 +55,10 @@ pub(crate) enum RouterMessage {
     /// closes the database next, so the database is let go of here; from now on every request
     /// is answered as by an engine that is not running.
     EngineEnded,
+    /// Whoever hosts the engine asks it to end in order, as a client does with `engine.shutdown`
+    /// and `pause_all`, and goes on listening: the sessions stay, hear what the downloads that
+    /// were at work come to, and are answered as by an engine that is not running from then on.
+    EndInOrder,
     Shutdown {
         done: std::sync::mpsc::Sender<()>,
     },
@@ -111,6 +119,8 @@ const CAPABILITIES: &[Capability] = &[Capability::Settings, Capability::Download
 struct Session {
     /// Set by a successful `engine.hello`.
     role: Option<Role>,
+    /// The one role the session can ask for, where the way it came by says which.
+    only: Option<Role>,
     topics: BTreeSet<Topic>,
     events: mpsc::Sender<EventEnvelope>,
 }
@@ -153,11 +163,16 @@ pub(crate) async fn run(mut inbox: mpsc::UnboundedReceiver<RouterMessage>, conte
 
     while let Some(message) = inbox.recv().await {
         match message {
-            RouterMessage::Connect { session, events } => {
+            RouterMessage::Connect {
+                session,
+                events,
+                only,
+            } => {
                 router.sessions.insert(
                     session,
                     Session {
                         role: None,
+                        only,
                         topics: BTreeSet::new(),
                         events,
                     },
@@ -174,6 +189,7 @@ pub(crate) async fn run(mut inbox: mpsc::UnboundedReceiver<RouterMessage>, conte
             }
             RouterMessage::Publish(event) => router.publish(&event),
             RouterMessage::EngineEnded => router.engine_ended(),
+            RouterMessage::EndInOrder => router.end_in_order(),
             RouterMessage::Shutdown { done } => {
                 shutdown_acknowledgement = Some(done);
                 break;
@@ -224,6 +240,16 @@ impl Router {
     fn engine_ended(&mut self) {
         self.downloads.requests = None;
         self.database = None;
+    }
+
+    /// The host asks the engine to end in order. The download service is told, as it is at
+    /// the end of the host; the sessions stay, and what the service says on its way to its end
+    /// reaches them. When it has ended it says so ([`RouterMessage::EngineEnded`]).
+    fn end_in_order(&mut self) {
+        if let Some(service) = &self.downloads.requests {
+            // A service that has ended already is told nothing.
+            let _ = service.send(ToService::End);
+        }
     }
 
     /// The database is closed before the end of the host is acknowledged. The download service
@@ -358,6 +384,16 @@ impl Router {
         }
         let protocol = negotiate(&hello.protocols).ok_or_else(ErrorBody::protocol_unsupported)?;
         let role = hello.client.role;
+        // A session whose role is given by the way it came asks for that role or is refused:
+        // it gets no other by asking, and none without saying which it takes itself for.
+        if let Some(only) = session.only
+            && role != only
+        {
+            return Err(ErrorBody::bad_request(format!(
+                "client.role must be {} on this connection",
+                word_of(only)
+            )));
+        }
         session.role = Some(role);
         tracing::info!(session = session_id, ?role, client = %hello.client.name, "client connected");
 
@@ -516,6 +552,14 @@ fn encode<T: serde::Serialize>(result: T) -> Result<Value, ErrorBody> {
         .map_err(|error| ErrorBody::bad_request(format!("the result could not be encoded: {error}")))
 }
 
+/// A role as the protocol writes it.
+fn word_of(role: Role) -> String {
+    serde_json::to_value(role)
+        .ok()
+        .and_then(|word| word.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use ipc_protocol::{ErrorCode, Settings};
@@ -585,11 +629,88 @@ mod tests {
             id,
             Session {
                 role: Some(Role::Ui),
+                only: None,
                 topics: BTreeSet::new(),
                 events,
             },
         );
         received
+    }
+
+    /// A session that has not shaken hands yet, and the one role it can ask for, if the way it
+    /// came by says which.
+    fn newcomer(router: &mut Router, id: SessionId, only: Option<Role>) -> mpsc::Receiver<EventEnvelope> {
+        let (events, received) = mpsc::channel(8);
+        router.sessions.insert(
+            id,
+            Session {
+                role: None,
+                only,
+                topics: BTreeSet::new(),
+                events,
+            },
+        );
+        received
+    }
+
+    fn hello_as(role: Role) -> HelloParams {
+        HelloParams {
+            protocols: vec![ipc_protocol::PROTOCOL_VERSION],
+            client: ipc_protocol::ClientInfo {
+                role,
+                name: "test".to_owned(),
+                version: "0".to_owned(),
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn a_session_whose_way_gives_it_a_role_gets_that_role_and_no_other() {
+        let mut bench = bench();
+        let router = &mut bench.router;
+        let _events = newcomer(router, 1, Some(Role::Cli));
+
+        // Another role is refused, whichever it is, and the session has none afterwards: it
+        // may ask again.
+        for other in [Role::Ui, Role::Browser] {
+            let refused = router.hello(1, hello_as(other)).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::BadRequest, "{other:?}");
+            assert_eq!(refused.message, "client.role must be cli on this connection");
+            assert_eq!(router.sessions[&1].role, None);
+        }
+        let taken: HelloResult =
+            serde_json::from_value(router.hello(1, hello_as(Role::Cli)).unwrap()).unwrap();
+        assert_eq!(taken.role, Role::Cli);
+        assert_eq!(router.sessions[&1].role, Some(Role::Cli));
+
+        // A session whose way says nothing has the role it asks for, as before.
+        for (id, asked) in [(2, Role::Ui), (3, Role::Cli), (4, Role::Browser)] {
+            let _events = newcomer(router, id, None);
+            let taken: HelloResult =
+                serde_json::from_value(router.hello(id, hello_as(asked)).unwrap()).unwrap();
+            assert_eq!(taken.role, asked);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_host_that_asks_for_the_end_tells_the_service_and_keeps_its_sessions() {
+        let mut bench = bench();
+        let mut events = session(&mut bench.router, 1);
+        bench.router.change_topics(1, &[Topic::Settings], true).unwrap();
+
+        bench.router.end_in_order();
+        assert!(matches!(bench.asked.try_recv(), Ok(ToService::End)));
+        assert!(bench.asked.try_recv().is_err());
+
+        // The session is there, and hears what is said on the way to the end.
+        bench.router.publish(&Event::SettingsChanged(Settings::default()));
+        assert_eq!(events.try_recv().unwrap().event, "settings.changed");
+
+        // When the service has ended, a second word about the end goes nowhere.
+        bench.router.engine_ended();
+        bench.router.end_in_order();
+        assert!(bench.asked.try_recv().is_err());
+        assert!(bench.router.sessions.contains_key(&1));
     }
 
     #[tokio::test]

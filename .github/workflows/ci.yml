@@ -33,7 +33,7 @@ on:
         type: boolean
         default: false
       kills:
-        description: "Kills in each part of the kill loop. Empty: the numbers of the plan, 240 in all"
+        description: "Kills in each part of the kill loop. Empty: the numbers of the plans, 320 in all"
         type: string
         default: ""
 
@@ -147,6 +147,10 @@ jobs:
           cargo xtask audit-binary platform-tests
           cargo xtask audit-binary desktop
           cargo xtask audit-binary engine
+      # The last part of each of these two scripts is about `dlm-engine serve`, the download
+      # service of the desktop program told what to do in the engine's protocol on its standard
+      # input (step 12 of Phase 5A): what it answers and how it ends, and that it speaks to its
+      # caller and to the sources of its downloads and listens on nothing.
       - name: Harness against the test server
         if: ${{ !cancelled() }}
         shell: powershell
@@ -540,10 +544,14 @@ jobs:
   # asserts what a download does at a certain speed fails for the disk's sake.
   #
   # Then the kill loop (docs/phase-4c-plan.md, section 7.3): the built harness is ended by force
-  # 280 times, as the system ends a program, and what `resume --all` makes of each download is
+  # 320 times, as the system ends a program, and what the next run makes of each download is
   # judged by the test server's own program. Where the runner has a second volume, the round for
-  # it uses it; elsewhere that round runs on the volume of the checkout. The last forty of the
-  # kills are the round of Phase 4D, in which the downloads go through the proxy of the tests.
+  # it uses it; elsewhere that round runs on the volume of the checkout. Forty of the kills are
+  # the round of Phase 4D, in which the downloads go through the proxy of the tests. The last
+  # forty are the round of Phase 5A (docs/phase-5a-plan.md, section 7): what is ended there is
+  # `dlm-engine serve`, the download service of the desktop program, with four downloads on
+  # record and at most three of them at work, and every start after a kill is asked in the
+  # engine's protocol what it has on record.
   #
   # Written before the first run of this workflow; not yet tried on any runner.
   stress:

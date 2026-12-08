@@ -15,6 +15,7 @@
 //! dlm-engine list --data-dir <folder> [--events text|json]
 //! dlm-engine inspect <url> [--events text|json] [--proxy <address>|system|none]
 //!                           [--proxy-bypass <list>]
+//! dlm-engine serve --data-dir <folder>
 //! ```
 //!
 //! A build for measurements reads six more options of `download` and of `resume`, which a plain
@@ -33,6 +34,7 @@ Usage:
   dlm-engine resume <id> | --all  --data-dir <folder> [options]
   dlm-engine list --data-dir <folder> [--events text|json]
   dlm-engine inspect <url> [--events text|json] [--proxy ...] [--proxy-bypass ...]
+  dlm-engine serve --data-dir <folder>
   dlm-engine --help | --version
 
 Options of `download`:
@@ -99,6 +101,21 @@ Options of `resume`:
   --proxy, --proxy-bypass  As for `download`. Which way a download goes is said for the run
                            and is not on record: one that is taken up goes the way this run
                            is told, whichever way it went before.
+
+`serve`:
+  The download service of the desktop program, on a data folder of its own. It reads the
+  requests of the engine's protocol from standard input, one JSON envelope a line, and writes
+  its answers and its events to standard output, one a line (docs/api.md, section 1). Whoever
+  speaks to it has the role `cli`. It listens on nothing, and connects for the downloads it
+  is given and for nothing else.
+  --data-dir <folder>      Required: where the service keeps its records, its log and the
+                           snapshots of its database. The folder is made if it is not there.
+                           One engine has a folder at a time: a second one ends at once.
+  The end of its input ends it in order, as `engine.shutdown` with `pause_all` does: what was
+  at work is queued, and the next start takes it up. Ctrl+C ends it as a forced end does;
+  the next start takes up what was at work then, too. Its settings are those on record in the
+  folder, and are changed with `settings.set`: it has no option for them. It ends with 0 when
+  it ended in order, and with 1 when it could not start or could not write its answers.
 
 Exit codes:
   0  completed (or skipped, by the policy the user chose)
@@ -224,6 +241,11 @@ pub enum Command {
         /// Which way the requests go, as for `download`.
         proxy: Option<ProxySetting>,
     },
+    /// The download service on a data folder, speaking the protocol on standard input and
+    /// output (docs/phase-5a-plan.md, section 4.10).
+    Serve {
+        data_dir: PathBuf,
+    },
     Help,
     Version,
 }
@@ -260,6 +282,7 @@ pub fn parse(arguments: impl IntoIterator<Item = String>) -> Result<Command, Usa
         "resume" => parse_resume(words),
         "list" => parse_list(words),
         "inspect" => parse_inspect(words),
+        "serve" => parse_serve(words),
         other => usage(format!("`{other}` is not a command")),
     }
 }
@@ -602,6 +625,18 @@ fn parse_inspect(words: impl Iterator<Item = String>) -> Result<Command, UsageEr
     let proxy = parse_proxy(&mut found)?;
     found.nothing_left()?;
     Ok(Command::Inspect { url, events, proxy })
+}
+
+/// `serve` takes its data folder and nothing else: what the service is to do it is told in the
+/// protocol, and how it is set is on record in the folder.
+fn parse_serve(words: impl Iterator<Item = String>) -> Result<Command, UsageError> {
+    let mut found = gather(words, &[])?;
+    if let Some(extra) = found.positional.first() {
+        return usage(format!("`{extra}`: `serve` takes options only"));
+    }
+    let data_dir = the_data_dir(&mut found)?;
+    found.nothing_left()?;
+    Ok(Command::Serve { data_dir })
 }
 
 /// The certificate authorities named with `--trust-root`, each as the hexadecimal digits of its
@@ -1299,6 +1334,52 @@ mod tests {
         assert!(mistake("list 3 --data-dir d").contains("options only"));
         assert!(mistake("list --data-dir d --events none").contains("text or as json"));
         assert!(mistake("list --data-dir d --all x").contains("--all"));
+    }
+
+    #[test]
+    fn serve_takes_a_data_folder_and_nothing_else() {
+        for line in ["serve --data-dir data", "serve --data-dir=data"] {
+            assert_eq!(
+                parse(words(line)),
+                Ok(Command::Serve {
+                    data_dir: PathBuf::from("data")
+                })
+            );
+        }
+        assert!(mistake("serve").contains("--data-dir"));
+        assert!(mistake("serve data").contains("options only"));
+        assert!(mistake("serve --data-dir d --data-dir e").contains("more than once"));
+        // What the service is to do it is told in the protocol: no option of a run of the
+        // harness is one of `serve`, in either build.
+        for option in [
+            "--events json",
+            "--mode economy",
+            "--proxy none",
+            "--checkpoint-interval 300",
+            "--control stdin",
+            "--max-connections 2",
+            "--trust-root 3082",
+            "--threads 4",
+        ] {
+            let message = mistake(&format!("serve --data-dir d {option}"));
+            assert!(
+                message.contains("is not an option of this command"),
+                "{option}: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_usage_text_says_what_serve_is() {
+        for said in [
+            "dlm-engine serve --data-dir <folder>",
+            "one JSON envelope a line",
+            "the role `cli`",
+            "It listens on nothing",
+            "`engine.shutdown` with `pause_all`",
+        ] {
+            assert!(USAGE.contains(said), "{said}");
+        }
     }
 
     #[cfg(not(feature = "measurement"))]

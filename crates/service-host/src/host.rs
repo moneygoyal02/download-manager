@@ -181,13 +181,38 @@ impl ServiceHost {
         })
     }
 
-    /// Opens a new session with the engine.
+    /// Opens a new session with the engine. It has the role its client asks for.
     pub fn connect(&self) -> InProcessClient {
+        self.session(None)
+    }
+
+    /// Opens a new session that can have one role only: its client asks for that role, or is
+    /// refused. For a way to the engine that says who is at its other end
+    /// ([`crate::lines`]).
+    pub(crate) fn connect_as(&self, role: ipc_protocol::Role) -> InProcessClient {
+        self.session(Some(role))
+    }
+
+    fn session(&self, only: Option<ipc_protocol::Role>) -> InProcessClient {
         let session = self.next_session.fetch_add(1, Ordering::Relaxed);
         let (events, receiver) = mpsc::channel(EVENT_QUEUE_CAPACITY);
         // If the router has already stopped, the client's first request reports that.
-        let _ = self.router.send(RouterMessage::Connect { session, events });
+        let _ = self.router.send(RouterMessage::Connect {
+            session,
+            events,
+            only,
+        });
         InProcessClient::new(session, self.router.clone(), receiver)
+    }
+
+    /// Asks the engine to end in order and returns at once: every download at work is ended in
+    /// order and queued again, the records are brought up to date and the database is closed, as
+    /// after `engine.shutdown` with `pause_all`. The sessions stay and hear what the downloads
+    /// come to; [`ServiceHost::ended`] turns true when it is done, and
+    /// [`ServiceHost::shutdown`] ends the host after that.
+    pub(crate) fn end_in_order(&self) {
+        // A router that has stopped has ended the engine already.
+        let _ = self.router.send(RouterMessage::EndInOrder);
     }
 
     /// Whether the download engine has ended: `true` once every download that was at work is at

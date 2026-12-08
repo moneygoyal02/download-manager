@@ -32,6 +32,15 @@
     the script runs on, which the script reads and does not change. Every other download of the
     script says `--proxy none`, so that what it checks does not depend on that machine.
 
+    The last part is about `serve`: the download service of the desktop program on a data folder,
+    told what to do in the engine's protocol on its standard input, one JSON envelope a line. It
+    must give the role `cli` and no other, answer a line that is no request and go on, and turn a
+    second engine away from its folder. A download it is given is paused in the protocol; the end
+    of its input must end it in order, with the download on record as paused; the next one must
+    find it paused, resume it when told, and be ended by force; and the one after that must take
+    the download up without a word and complete it, with the SHA-256 the server generated. This
+    part takes about half a minute and writes 16 MiB.
+
     The programs talk over the loopback interface only. Files are written below `target\tmp` and
     removed at the end. Nothing is installed and no elevation is needed.
 
@@ -66,6 +75,9 @@ $recorded = $null
 $large = $null
 $signedIn = $null
 $socks = $null
+$served = $null
+# `dlm-engine serve` of the last part, while one runs: ended at the end whatever happens.
+$service = $null
 $exitCode = 1
 # The words for a run that goes to its source whatever the machine is set to.
 $noProxy = @("--proxy", "none")
@@ -594,10 +606,170 @@ try {
     Add-Check $checks "the destination holds the two files, and nothing else" `
         (($inKept -join ",") -eq "large.bin,recorded.bin") ($inKept -join ", ")
 
+    # --- the service ------------------------------------------------------------------------------
+    # `dlm-engine serve`: the download service of the desktop program on a data folder, told what
+    # to do in the engine's protocol. A server that gives a connection one mebibyte per second, and
+    # a file that lasts long enough at that speed to be paused, ended by force and taken up. The
+    # pause and the forced end come when the server has sent three mebibytes more.
+    $servedSize = 16 * 1024 * 1024 + 123
+    $aWhile = 3 * 1024 * 1024
+    $served = Start-FaultServer -Path $programs.Server -Arguments @(
+        "--size", "$servedSize", "--seed", "12", "--rate-per-connection", "1048576")
+    $serviceData = Join-Path $scratch "service data"
+    $serviceFiles = Join-Path $scratch "service files"
+    $null = New-Item -ItemType Directory -Force -Path $serviceFiles
+
+    $run = Invoke-Harness -Path $programs.Harness -Arguments @("serve")
+    Add-Check $checks "serve without a data folder exits with 2 and prints the usage" `
+        ($run.ExitCode -eq 2 -and $run.Errors.Contains("--data-dir") -and
+        $run.Errors.Contains("dlm-engine serve --data-dir <folder>") -and $run.Output -eq "") "exit code $($run.ExitCode)"
+
+    $service = Start-EngineService -Path $programs.Harness -DataDir $serviceData
+    $answer = Invoke-ServiceRequest -Service $service -Method "engine.info"
+    Add-Check $checks "serve refuses what comes before the handshake" `
+        (-not $answer.ok -and $answer.error.code -eq "handshake_required") "$(Get-JsonField (Get-JsonField $answer 'error') 'code')"
+    $answer = Send-ServiceHello -Service $service -Role "ui"
+    Add-Check $checks "whoever speaks to serve has the role cli: asking for another is refused" `
+        (-not $answer.ok -and $answer.error.code -eq "bad_request" -and
+        $answer.error.message -eq "client.role must be cli on this connection") `
+        "$(Get-JsonField (Get-JsonField $answer 'error') 'message')"
+    $answer = Send-ServiceHello -Service $service
+    Add-Check $checks "the handshake as cli is taken, in version 1 of the protocol" `
+        ($answer.ok -and $answer.result.role -eq "cli" -and $answer.result.protocol -eq 1) "role: $(Get-JsonField (Get-JsonField $answer 'result') 'role')"
+
+    # A word the other commands understand on their standard input is no request of the protocol.
+    Send-ServiceLine -Service $service -Line "pause"
+    $refusal = Read-ServiceLine -Service $service -TimeoutMilliseconds 10000
+    Add-Check $checks "a line that is no request is answered with bad_request and the number 0, and serve goes on" `
+        ($null -ne $refusal -and (Get-JsonField $refusal "id") -eq 0 -and (Get-JsonField $refusal "ok") -eq $false -and
+        $refusal.error.code -eq "bad_request") "$(Get-JsonField (Get-JsonField $refusal 'error') 'message')"
+
+    $info = Get-ServiceResult -Service $service -Method "engine.info"
+    Add-Check $checks "the service is on the data folder it was given, in the Balanced mode" `
+        ($info.paths.data_dir -eq [IO.Path]::GetFullPath($serviceData) -and $info.mode -eq "balanced" -and
+        $info.paths.database_file -eq (Join-Path ([IO.Path]::GetFullPath($serviceData)) "dlm.sqlite3")) `
+        "$($info.paths.data_dir), mode: $($info.mode)"
+    # To the server of the script, whatever this machine is set to. The setting is on record.
+    $null = Get-ServiceResult -Service $service -Method "settings.set" -Params @{ engine = @{ proxy = @{ kind = "none" } } }
+    $null = Get-ServiceResult -Service $service -Method "events.subscribe" -Params @{ topics = @("downloads") }
+
+    # One engine has a folder at a time.
+    $second = Invoke-Harness -Path $programs.Harness -Arguments @("serve", "--data-dir", $serviceData) -TimeoutSeconds 30
+    Add-Check $checks "a second serve on the same data folder ends at once with 1 and says that another engine has it" `
+        ($second.ExitCode -eq 1 -and $second.Errors.Contains("another engine is using the data folder") -and $second.Output -eq "") `
+        "exit code $($second.ExitCode)"
+    $meanwhile = Invoke-Harness -Path $programs.Harness -Arguments @("list", "--data-dir", $serviceData, "--events", "json")
+    Add-Check $checks "a run of the harness is turned away from the folder as well, while the service has it" `
+        ($meanwhile.ExitCode -eq 1 -and $meanwhile.Output.Contains("another engine is using the data folder")) "exit code $($meanwhile.ExitCode)"
+
+    # A download, given in the protocol with the digest its file must have, and paused in the
+    # protocol a while in.
+    $added = Get-ServiceResult -Service $service -Method "downloads.add" -Params @{
+        url     = $served.Info.url
+        options = @{ folder = $serviceFiles; file_name = "served.bin"; digest = "sha-256:$($served.Info.sha256)" }
+    }
+    $id = [long]$added.id
+    $downloading = Wait-ServiceEvent -Service $service -Name "download.updated" -Id $id -State "downloading" -TimeoutSeconds 30
+    Add-Check $checks "a download that is added is queued under a number, and the service says when it is fetched" `
+        ($id -ge 1 -and $added.state -eq "queued" -and $null -ne $downloading) "number $id, added as $($added.state)"
+    $null = Wait-ForServedBytes -Server $served -Bytes $aWhile -Process $service.Process
+    $pausing = Get-ServiceResult -Service $service -Method "downloads.pause" -Params @{ ids = @($id) }
+    $atRest = Wait-ServiceEvent -Service $service -Name "download.updated" -Id $id -State "paused" -TimeoutSeconds 30
+    $heldAtPause = -1
+    if ($null -ne $atRest) {
+        $heldAtPause = [long]$atRest.data.downloaded_size
+    }
+    Add-Check $checks "paused in the protocol, the download comes to rest with what it had" `
+        (@($pausing.accepted).Count -eq 1 -and @($pausing.refused).Count -eq 0 -and
+        $heldAtPause -gt 0 -and $heldAtPause -lt $servedSize) "$heldAtPause bytes on record"
+
+    # The end of the input is `engine.shutdown` with `pause_all`.
+    $ended = Stop-EngineService -Service $service
+    $service = $null
+    Add-Check $checks "the end of its input ends serve in order: exit code 0, nothing on standard error, the database closed" `
+        ($ended.ExitCode -eq 0 -and $ended.Errors.Trim() -eq "" -and
+        -not (Test-Path -LiteralPath (Join-Path $serviceData "dlm.sqlite3-wal"))) "exit code $($ended.ExitCode) $($ended.Errors.Trim())"
+    $run = Invoke-Harness -Path $programs.Harness -Arguments @("list", "--data-dir", $serviceData, "--events", "json")
+    $onRecord = @(Get-Objects $run.Output | Where-Object { $_.event -eq "download" })
+    $listed = Get-First $onRecord
+    Add-Check $checks "the harness's own list reads the records of the service: the download is paused, with what it held" `
+        ($run.ExitCode -eq 0 -and $onRecord.Count -eq 1 -and (Get-Field $listed "state") -eq "paused" -and
+        [long](Get-Field $listed "bytes") -eq $heldAtPause) "state: $(Get-Field $listed 'state'), bytes: $(Get-Field $listed 'bytes')"
+
+    # The next service finds it paused, and leaves it so until it is told. Resumed, it is ended
+    # by force a while in.
+    $service = Start-EngineService -Path $programs.Harness -DataDir $serviceData
+    $null = Send-ServiceHello -Service $service
+    $list = Get-ServiceResult -Service $service -Method "downloads.list" -Params @{ length = 10 }
+    $settings = Get-ServiceResult -Service $service -Method "settings.get"
+    $row = Get-First $list.rows
+    Add-Check $checks "the next serve has the download on record as paused, with what it held, and the setting that was set" `
+        ($list.matching -eq 1 -and (Get-JsonField $row "state") -eq "paused" -and
+        [long](Get-JsonField $row "downloaded_size") -eq $heldAtPause -and $settings.engine.proxy.kind -eq "none") `
+        "state: $(Get-JsonField $row 'state'), proxy: $($settings.engine.proxy.kind)"
+    $servedBefore = Get-ServedBytes -Server $served
+    $resuming = Get-ServiceResult -Service $service -Method "downloads.resume" -Params @{ ids = @($id) }
+    $null = Wait-ForServedBytes -Server $served -Bytes ($servedBefore + $aWhile) -Process $service.Process
+    Stop-EngineServiceByForce $service
+    $service = $null
+    Add-Check $checks "resumed in the protocol and ended by force, serve leaves the log of the database beside it" `
+        (@($resuming.accepted).Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $serviceData "dlm.sqlite3-wal")))
+
+    # The service after that is told nothing but the handshake: it takes the download up by
+    # itself, and completes it.
+    $service = Start-EngineService -Path $programs.Harness -DataDir $serviceData
+    $null = Send-ServiceHello -Service $service
+    $null = Get-ServiceResult -Service $service -Method "events.subscribe" -Params @{ topics = @("downloads") }
+    $completed = Wait-ServiceEvent -Service $service -Name "download.updated" -Id $id -State "completed" -TimeoutSeconds 180
+    $detail = Get-ServiceResult -Service $service -Method "downloads.get" -Params @{ id = $id; history = 200 }
+    $info = Get-ServiceResult -Service $service -Method "engine.info"
+    $file = Join-Path $serviceFiles "served.bin"
+    Add-Check $checks "after a forced end the next serve takes the download up without a word and completes it, with the digest it was given" `
+        ($null -ne $completed -and $detail.download.state -eq "completed" -and $detail.download.integrity -eq "hash_verified" -and
+        [long]$detail.download.downloaded_size -eq $servedSize -and
+        (Test-Path -LiteralPath $file) -and (Get-Sha256 $file) -eq $served.Info.sha256) `
+        "state: $($detail.download.state), integrity: $($detail.download.integrity)"
+    $takenUp = @($detail.history | Where-Object { $_.kind -eq "taken_up" })
+    $startedOver = @($detail.history | Where-Object { $_.kind -eq "started_over" })
+    $heldAfterKill = -1
+    if ($takenUp.Count -ge 1) {
+        $heldAfterKill = [long]$takenUp[-1].bytes
+    }
+    Add-Check $checks "it went on from what was on record, and not from the start" `
+        ($detail.generation -eq 0 -and $startedOver.Count -eq 0 -and $heldAfterKill -ge $heldAtPause -and $heldAfterKill -lt $servedSize) `
+        "taken up $($takenUp.Count) times, the last time with $heldAfterKill bytes; $heldAtPause were held at the pause"
+    Add-Check $checks "the database that was not closed passed its check: none was moved aside" `
+        ($null -eq (Get-JsonField $info "database_moved_aside"))
+    $ended = Stop-EngineService -Service $service
+    $service = $null
+    $servedSummary = Stop-FaultServer $served
+    Add-Check $checks "serve ends with 0 again, and the server sent every byte of the file and nothing but answers to GET and HEAD" `
+        ($ended.ExitCode -eq 0 -and $null -ne $servedSummary -and $servedSummary.bytes_missing -eq 0 -and
+        $servedSummary.violations -eq 0 -and $servedSummary.peak_connections -le 8) `
+        "exit code $($ended.ExitCode), missing: $(Get-Field $servedSummary 'bytes_missing'), sent twice: $(Get-Field $servedSummary 'bytes_repeated'), most connections at once: $(Get-Field $servedSummary 'peak_connections')"
+
+    # What the service leaves: its database, the lock, its log and one snapshot of the database
+    # in the data folder, and the file where it was to go.
+    $serviceRoot = [IO.Path]::GetFullPath($serviceData).TrimEnd("\") + "\"
+    $inService = @(Get-ChildItem -LiteralPath $serviceData -Recurse -Force -File | ForEach-Object { $_.FullName.Substring($serviceRoot.Length) } | Sort-Object)
+    $notItsOwn = @($inService | Where-Object { $_ -notmatch '^(dlm\.sqlite3|engine\.lock|logs\\dlm\.log|snapshots\\snapshot-\d+\.sqlite3)$' })
+    $inFiles = @(Get-NamesBelow $serviceFiles)
+    Add-Check $checks "the data folder of the service holds its database, the lock, its log and a snapshot, and the destination the file" `
+        ($notItsOwn.Count -eq 0 -and $inService -contains "dlm.sqlite3" -and $inService -contains "logs\dlm.log" -and
+        @($inService | Where-Object { $_ -like "snapshots\*" }).Count -eq 1 -and ($inFiles -join ",") -eq "served.bin") `
+        "$($inService -join ', ') | $($inFiles -join ', ')"
+    $log = Get-Content -LiteralPath (Join-Path $serviceData "logs\dlm.log") -Raw
+    $foundOpen = ([regex]::Matches($log, "the database was not closed by the run before; it passed its check")).Count
+    Add-Check $checks "the log of the service says once that the database had not been closed, and that it passed its check" `
+        ($foundOpen -eq 1) "said $foundOpen times"
+
     $exitCode = Complete-CheckList $checks "harness test"
 } finally {
+    if ($null -ne $service) {
+        Stop-EngineServiceByForce $service
+    }
     $null = Stop-FaultServer $server
-    foreach ($other in @($limited, $recorded, $large, $signedIn, $socks)) {
+    foreach ($other in @($limited, $recorded, $large, $signedIn, $socks, $served)) {
         if ($null -ne $other) {
             $null = Stop-FaultServer $other
         }

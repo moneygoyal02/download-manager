@@ -32,6 +32,18 @@
 
     The first three say `--proxy none`, so that what they show does not depend on the machine.
 
+    Then it watches `dlm-engine serve`, the download service of the desktop program, which is
+    told what to do in the engine's protocol on its standard input:
+
+      the service     before it is given anything it must have no connection, listen on nothing
+                      and have no UDP socket. Then it is given four downloads, each from a test
+                      server of its own, of which three are at work at once: every connection
+                      Windows shows must go to an address the service has on record for one of
+                      its downloads, and there must never be more of them than the sixteen the
+                      Balanced mode allows in all. When the files are there it must let go of the
+                      connections it kept, and be as it was before: speaking to its caller, and to
+                      nobody else
+
     What this cannot see: a connection that opens and closes between two readings. Seeing every
     connection needs a trace that only an administrator can start, which this script does not do.
     The server's own count has no such gap, and is checked beside what Windows showed.
@@ -368,6 +380,151 @@ function Watch-ResumedDownload {
     }
 }
 
+# The service, watched: `dlm-engine serve` on a data folder of its own, from before it is given
+# anything until after everything it was given is there. It is given four downloads, each from a
+# test server of its own, which gives a connection one mebibyte per second: three are at work at
+# once, and the fourth takes the place of the first that is complete.
+function Watch-Service {
+    param(
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][long]$Bytes,
+        # How long it is watched while it has nothing to do, before its downloads and after them.
+        [int]$IdleSeconds = 5
+    )
+    $servers = @()
+    $service = $null
+    $folder = Join-Path $scratch $Name
+    $data = Join-Path $scratch "$Name data"
+    $null = New-Item -ItemType Directory -Force -Path $folder
+    try {
+        foreach ($seed in 21..24) {
+            $servers += Start-FaultServer -Path $programs.Server -Arguments @("--size", "$Bytes", "--seed", "$seed")
+        }
+        $service = Start-EngineService -Path $programs.Harness -DataDir $data
+        $hello = Send-ServiceHello -Service $service
+        # To the servers of the script, whatever this machine is set to.
+        $null = Get-ServiceResult -Service $service -Method "settings.set" -Params @{ engine = @{ proxy = @{ kind = "none" } } }
+        $null = Get-ServiceResult -Service $service -Method "events.subscribe" -Params @{ topics = @("downloads") }
+
+        # With nothing to do.
+        $before = Watch-Sockets -Process $service.Process -Until { param($seconds) $seconds -ge $IdleSeconds }
+
+        $ids = @()
+        foreach ($server in $servers) {
+            $added = Get-ServiceResult -Service $service -Method "downloads.add" -Params @{
+                url     = "http://$($server.Info.address)/slow"
+                options = @{ folder = $folder; file_name = "watched-$($ids.Count + 1).bin" }
+            }
+            $ids += [long]$added.id
+        }
+        $left = New-Object System.Collections.Generic.HashSet[long]
+        foreach ($id in $ids) {
+            $null = $left.Add($id)
+        }
+        # Watched until the service has said of each download that it is complete.
+        $seen = Watch-Sockets -Process $service.Process -Until {
+            param($seconds)
+            while ($true) {
+                $said = Read-ServiceLine -Service $service -TimeoutMilliseconds 1
+                if ($null -eq $said) {
+                    break
+                }
+                if (Test-ServiceEvent -Said $said -Name "download.updated" -State "completed") {
+                    $null = $left.Remove([long]$said.data.id)
+                }
+            }
+            return $left.Count -eq 0 -or $seconds -ge 600
+        }
+
+        # Where the service says it went: the address of each download, and the address its
+        # redirects ended at.
+        $onRecord = @()
+        $states = @()
+        foreach ($id in $ids) {
+            $detail = Get-ServiceResult -Service $service -Method "downloads.get" -Params @{ id = $id }
+            $states += $detail.download.state
+            foreach ($address in @($detail.download.url, (Get-JsonField $detail "final_url"))) {
+                if ($address) {
+                    $uri = [Uri]$address
+                    $onRecord += "$($uri.Host):$($uri.Port)"
+                }
+            }
+        }
+        $onRecord = @($onRecord | Sort-Object -Unique)
+
+        # A connection that is not needed any more is kept for a while and then let go of. Asked
+        # every half second until none is left, for a minute at most.
+        $letGo = [Diagnostics.Stopwatch]::StartNew()
+        $stillHeld = -1
+        while ($letGo.Elapsed.TotalSeconds -lt 60 -and -not $service.Process.HasExited) {
+            $tcp = @(Get-NetTCPConnection -OwningProcess $service.Process.Id -ErrorAction SilentlyContinue)
+            $stillHeld = @($tcp | Where-Object {
+                    $_.State -ne "Listen" -and $_.State -ne "Bound" -and $_.RemotePort -ne 0 -and $closedStates -notcontains "$($_.State)" }).Count
+            if ($stillHeld -eq 0) {
+                break
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        $secondsUntilNone = [Math]::Round($letGo.Elapsed.TotalSeconds, 1)
+
+        # With nothing to do again.
+        $after = Watch-Sockets -Process $service.Process -Until { param($seconds) $seconds -ge $IdleSeconds }
+
+        $ended = Stop-EngineService -Service $service
+        $service = $null
+        $summaries = @()
+        $sameFiles = 0
+        for ($index = 0; $index -lt $servers.Count; $index++) {
+            $summaries += Stop-FaultServer $servers[$index]
+            $file = Join-Path $folder "watched-$($index + 1).bin"
+            if ((Test-Path -LiteralPath $file) -and (Get-Sha256 $file) -eq $servers[$index].Info.sha256) {
+                $sameFiles += 1
+            }
+        }
+        $counted = @($summaries | Where-Object { $null -ne $_ })
+        return [pscustomobject]@{
+            name                        = $Name
+            role                        = $(if ($hello.ok) { $hello.result.role } else { $null })
+            downloads                   = $ids.Count
+            bytes_each                  = $Bytes
+            states                      = $states
+            files_with_their_sha256     = $sameFiles
+            exit_code                   = $ended.ExitCode
+            download_seconds            = [Math]::Round($seen.Seconds, 1)
+            readings                    = $seen.Readings
+            readings_with_a_connection  = $seen.WithConnection
+            remote_endpoints            = $seen.Remotes
+            test_servers                = @($servers | ForEach-Object { $_.Info.address } | Sort-Object)
+            on_record                   = $onRecord
+            most_connections_at_once    = $seen.MostAtOnce
+            listening_sockets           = @($before.Listening + $seen.Listening + $after.Listening | Sort-Object -Unique)
+            udp_sockets                 = @($before.Datagram + $seen.Datagram + $after.Datagram | Sort-Object -Unique)
+            idle_before                 = [pscustomobject]@{
+                seconds = [Math]::Round($before.Seconds, 1); readings = $before.Readings
+                readings_with_a_connection = $before.WithConnection; remote_endpoints = $before.Remotes
+            }
+            seconds_until_no_connection = $secondsUntilNone
+            connections_still_held      = $stillHeld
+            idle_after                  = [pscustomobject]@{
+                seconds = [Math]::Round($after.Seconds, 1); readings = $after.Readings
+                readings_with_a_connection = $after.WithConnection; remote_endpoints = $after.Remotes
+            }
+            servers_counted             = $counted.Count
+            server_most_at_once         = @($counted | ForEach-Object { $_.peak_connections })
+            server_connections          = @($counted | ForEach-Object { $_.connections })
+            server_violations           = @($counted | ForEach-Object { $_.violations })
+            servers_that_sent_every_byte_once = @($counted | Where-Object { $_.served_exactly_once -eq $true }).Count
+        }
+    } finally {
+        if ($null -ne $service) {
+            Stop-EngineServiceByForce $service
+        }
+        foreach ($server in $servers) {
+            $null = Stop-FaultServer $server
+        }
+    }
+}
+
 # What Windows showed of one watched run, whatever its ceiling and however it ended.
 function Add-SocketChecks {
     param([Parameter(Mandatory)]$Watched)
@@ -507,6 +664,46 @@ try {
         ($asItComes.listening_sockets.Count -eq 0 -and $asItComes.udp_sockets.Count -eq 0) `
         "$($asItComes.listening_sockets -join ', ') $($asItComes.udp_sockets -join ', ')"
 
+    # --- the service ------------------------------------------------------------------------------
+    # `dlm-engine serve`: what Windows shows of it before it is given anything, while four
+    # downloads run of which three are at work at once, and after they are there.
+    $half = [int][Math]::Max(5, [Math]::Floor($Seconds / 2))
+    $served = Watch-Service -Name "the service" -Bytes ((Get-MebibytesFetched -InSeconds $half -Connections 4) * $mebibyte)
+    Add-Check $checks "the service: whoever speaks to it has the role cli" ($served.role -eq "cli") "role: $($served.role)"
+    Add-Check $checks "the service: before it is given a download it has no connection" `
+        ($served.idle_before.readings -ge 3 -and $served.idle_before.readings_with_a_connection -eq 0 -and
+        $served.idle_before.remote_endpoints.Count -eq 0) `
+        "$($served.idle_before.readings) readings in $($served.idle_before.seconds) s, $($served.idle_before.readings_with_a_connection) with a connection"
+    Add-Check $checks "the service: the four downloads complete, each file with the SHA-256 its server generated" `
+        ($served.downloads -eq 4 -and @($served.states | Where-Object { $_ -eq "completed" }).Count -eq 4 -and
+        $served.files_with_their_sha256 -eq 4) "$($served.states -join ', '); $($served.download_seconds) s"
+    Add-Check $checks "the service: Windows was asked often enough to say something, and saw a connection in most readings" `
+        ($served.readings -ge 10 -and $served.readings_with_a_connection -ge [Math]::Floor($served.readings * 0.8)) `
+        "$($served.readings_with_a_connection) of $($served.readings) readings"
+    $unaccounted = @($served.remote_endpoints | Where-Object { $served.on_record -notcontains $_ })
+    Add-Check $checks "the service: every connection that was seen went to an address it has on record for one of its downloads" `
+        ($served.remote_endpoints.Count -ge 1 -and $unaccounted.Count -eq 0) `
+        "Windows: $($served.remote_endpoints -join ', '); on record: $($served.on_record -join ', ')"
+    Add-Check $checks "the service: what it has on record are the four test servers, and each of them was seen" `
+        (($served.on_record -join ",") -eq ($served.test_servers -join ",") -and
+        ($served.remote_endpoints -join ",") -eq ($served.test_servers -join ",")) "$($served.test_servers -join ', ')"
+    Add-Check $checks "the service: Windows showed several connections at once, and never more than the sixteen the Balanced mode allows in all" `
+        ($served.most_connections_at_once -ge 2 -and $served.most_connections_at_once -le 16) "most at once: $($served.most_connections_at_once)"
+    Add-Check $checks "the service: the process never listened on a TCP port and never had a UDP socket, at work or at rest" `
+        ($served.listening_sockets.Count -eq 0 -and $served.udp_sockets.Count -eq 0) `
+        "$($served.listening_sockets -join ', ') $($served.udp_sockets -join ', ')"
+    Add-Check $checks "the service: no server had more than the eight connections of one download, each sent every byte once, and none was asked anything but GET without a body" `
+        ($served.servers_counted -eq 4 -and @($served.server_most_at_once | Where-Object { $_ -lt 1 -or $_ -gt 8 }).Count -eq 0 -and
+        $served.servers_that_sent_every_byte_once -eq 4 -and @($served.server_violations | Where-Object { $_ -ne 0 }).Count -eq 0) `
+        "most at once: $($served.server_most_at_once -join ', '); connections in all: $($served.server_connections -join ', ')"
+    Add-Check $checks "the service: when its downloads are there it lets go of the connections it kept" `
+        ($served.connections_still_held -eq 0) "none was left after $($served.seconds_until_no_connection) s"
+    Add-Check $checks "the service: at rest after its downloads it has no connection again" `
+        ($served.idle_after.readings -ge 3 -and $served.idle_after.readings_with_a_connection -eq 0 -and
+        $served.idle_after.remote_endpoints.Count -eq 0) `
+        "$($served.idle_after.readings) readings in $($served.idle_after.seconds) s, $($served.idle_after.readings_with_a_connection) with a connection"
+    Add-Check $checks "the service: the end of its input ends it with exit code 0" ($served.exit_code -eq 0) "exit code $($served.exit_code)"
+
     if ($OutputFile) {
         $folder = Split-Path -Parent $OutputFile
         if ($folder) {
@@ -517,6 +714,7 @@ try {
             profile               = $Profile
             table_reading_ms      = $tableReading
             downloads             = @($one, $several, $recorded.paused, $recorded.resumed, $proxied, $asItComes)
+            service               = $served
             checks_passed         = $checks.Passed
             checks_failed         = $checks.Failed
             limit                 = "a connection that opens and closes between two readings is not seen by Windows; the server's count has no such gap"

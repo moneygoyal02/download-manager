@@ -24,9 +24,16 @@
 //! the same. The proxy must have been asked for everything by name and for nothing an engine
 //! must never ask, and where it wants a user and a password, every run must have signed in.
 //!
+//! Round H is the round of the service (docs/phase-5a-plan.md, section 7; `service.rs`): what is
+//! ended by force there is `dlm-engine serve`, the download service of the desktop program, with
+//! four downloads on record and at most three of them at work. It is told what to do in the
+//! engine's protocol, and after every kill it is asked, in the protocol, what it has on record.
+//!
 //! A program that is ended by force loses nothing the system has already taken from it, so this
 //! loop cannot show that a record waits for the sync of what it describes. The power-cut model
 //! in the tests of the engine shows that (section 7.4).
+
+mod service;
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
@@ -42,7 +49,7 @@ const USAGE: &str = "\
 usage: cargo xtask kill-loop [--rounds <letters>] [--kills <n>] [--seed <n>] [--skip-build]
                              [--second-volume <folder>] [--results <file>]
 
---rounds <letters>        the rounds to run, as in `--rounds ACE`. All seven without it: A to G
+--rounds <letters>        the rounds to run, as in `--rounds ACE`. All eight without it: A to H
 --kills <n>               this many kills in each part of a round, in place of the number of the
                           plan: for a short run
 --seed <n>                the seed of the generator that picks the moments and the sizes. 4 without
@@ -151,6 +158,11 @@ struct Part {
     ceiling: u64,
     /// The proxy the downloads go through, if they go through one.
     proxy: Option<Through>,
+    /// The downloads are given to `dlm-engine serve`, four at a time, in the engine's protocol,
+    /// and it is the service that is ended by force (`service.rs`). The numbers of the part are
+    /// then those of each of the four: the sizes of the files, what the server gives each
+    /// connection, and the most connections one download may have.
+    service: bool,
 }
 
 impl Part {
@@ -220,6 +232,7 @@ const PARTS: &[Part] = &[
         interval: Duration::from_millis(300),
         ceiling: 1,
         proxy: None,
+        service: false,
     },
     Part {
         name: "B",
@@ -239,6 +252,7 @@ const PARTS: &[Part] = &[
         interval: Duration::from_secs(10),
         ceiling: 16,
         proxy: None,
+        service: false,
     },
     Part {
         name: "C",
@@ -258,6 +272,7 @@ const PARTS: &[Part] = &[
         interval: Duration::from_millis(300),
         ceiling: 4,
         proxy: None,
+        service: false,
     },
     Part {
         name: "D",
@@ -277,6 +292,7 @@ const PARTS: &[Part] = &[
         interval: Duration::from_millis(300),
         ceiling: 4,
         proxy: None,
+        service: false,
     },
     Part {
         name: "E1",
@@ -296,6 +312,7 @@ const PARTS: &[Part] = &[
         interval: Duration::from_millis(300),
         ceiling: 8,
         proxy: None,
+        service: false,
     },
     Part {
         name: "E2",
@@ -315,6 +332,7 @@ const PARTS: &[Part] = &[
         interval: Duration::from_millis(300),
         ceiling: 8,
         proxy: None,
+        service: false,
     },
     Part {
         name: "F1",
@@ -334,6 +352,7 @@ const PARTS: &[Part] = &[
         interval: Duration::from_millis(300),
         ceiling: 8,
         proxy: None,
+        service: false,
     },
     Part {
         name: "F2",
@@ -353,6 +372,7 @@ const PARTS: &[Part] = &[
         interval: Duration::from_millis(300),
         ceiling: 8,
         proxy: None,
+        service: false,
     },
     Part {
         name: "G1",
@@ -373,6 +393,7 @@ const PARTS: &[Part] = &[
         interval: Duration::from_millis(300),
         ceiling: 4,
         proxy: Some(Through::HttpWithAccount),
+        service: false,
     },
     Part {
         name: "G2",
@@ -392,6 +413,34 @@ const PARTS: &[Part] = &[
         interval: Duration::from_millis(300),
         ceiling: 4,
         proxy: Some(Through::Socks5),
+        service: false,
+    },
+    Part {
+        name: "H",
+        what: "the service: four downloads on record and at most three at work, the checkpoint of the product",
+        measurement: false,
+        kills: 40,
+        // Not through one checkpoint of the product, or through one, or through two: a run
+        // that is ended before its first checkpoint loses everything it fetched, and is within
+        // what the engine promises.
+        after: (0.2, 30.0),
+        when: When::AfterATime,
+        place: Place::Here,
+        server: &["--validators", "strong"],
+        download: &[],
+        both: &[],
+        tls: false,
+        digest: false,
+        // Small files and large ones: a small one is complete before the others, and its place
+        // goes to the one that waited while they are still at work.
+        megabytes: (16, 128),
+        per_connection: 512 * KIB,
+        // The interval of the Balanced mode, which a service that is told nothing is in
+        // (crates/resource-manager/src/modes.rs).
+        interval: Duration::from_secs(10),
+        ceiling: 8,
+        proxy: None,
+        service: true,
     },
 ];
 
@@ -408,7 +457,7 @@ struct Request {
 
 fn parse(arguments: &[String]) -> Result<Request, String> {
     let mut request = Request {
-        rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G'],
+        rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'],
         kills: None,
         seed: 4,
         skip_build: false,
@@ -421,7 +470,7 @@ fn parse(arguments: &[String]) -> Result<Request, String> {
         match argument.as_str() {
             "--rounds" => {
                 let letters: Vec<char> = value()?.to_ascii_uppercase().chars().collect();
-                if letters.is_empty() || letters.iter().any(|letter| !('A'..='G').contains(letter)) {
+                if letters.is_empty() || letters.iter().any(|letter| !('A'..='H').contains(letter)) {
                     return Err(USAGE.to_owned());
                 }
                 request.rounds = letters;
@@ -1746,6 +1795,9 @@ impl Loop<'_> {
     }
 
     fn part(&mut self, part: &Part, kills: usize) -> Result<(), String> {
+        if part.service {
+            return service::round(self, part, kills);
+        }
         let on_one_volume = part.on_one_volume();
         let without_its_volume = part.place != Place::Here && self.second_volume.is_none();
         let part = if without_its_volume { &on_one_volume } else { part };
@@ -2071,18 +2123,41 @@ mod tests {
     #[test]
     fn the_rounds_of_the_plan_make_two_hundred_and_forty_kills() {
         // The six rounds of Phase 4C, as its plan numbers them.
-        let kills: usize = PARTS
+        let kills_of = |rounds: std::ops::RangeInclusive<char>| -> usize {
+            PARTS
+                .iter()
+                .filter(|part| part.name.starts_with(|round| rounds.contains(&round)))
+                .map(|part| part.kills)
+                .sum()
+        };
+        assert_eq!(kills_of('A'..='F'), 240);
+        // The round of Phase 4D, through a proxy, and the round of Phase 5A, of the service:
+        // forty kills each.
+        assert_eq!(kills_of('G'..='G'), 40);
+        assert_eq!(kills_of('H'..='H'), 40);
+        assert_eq!(kills_of('A'..='H'), 320);
+        // No part without a proxy is outside those: the six rounds of Phase 4C and round H.
+        let without_a_proxy: usize = PARTS
             .iter()
             .filter(|part| part.proxy.is_none())
             .map(|part| part.kills)
             .sum();
-        assert_eq!(kills, 240);
-        // Seven rounds, three of them in two parts. The last one is the round of Phase 4D.
+        assert_eq!(without_a_proxy, 240 + 40);
+        // Eight rounds, three of them in two parts. Round G is the round of Phase 4D, round H
+        // the round of Phase 5A.
         let rounds: Vec<char> = PARTS
             .iter()
             .map(|part| part.name.chars().next().unwrap_or('?'))
             .collect();
-        assert_eq!(rounds, ['A', 'B', 'C', 'D', 'E', 'E', 'F', 'F', 'G', 'G']);
+        assert_eq!(rounds, ['A', 'B', 'C', 'D', 'E', 'E', 'F', 'F', 'G', 'G', 'H']);
+        // One part is the service's, and it is one of the plain build: a service is told its
+        // connections by nobody.
+        let of_the_service: Vec<(&str, bool, Duration, u64)> = PARTS
+            .iter()
+            .filter(|part| part.service)
+            .map(|part| (part.name, part.measurement, part.interval, part.ceiling))
+            .collect();
+        assert_eq!(of_the_service, [("H", false, Duration::from_secs(10), 8)]);
         // The rounds whose file cannot be told by a strong tag compare when they take it up.
         let comparing: Vec<(&str, u64)> = PARTS
             .iter()
@@ -2124,7 +2199,7 @@ mod tests {
         assert_eq!(
             parse(&[]).unwrap(),
             Request {
-                rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G'],
+                rounds: vec!['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'],
                 kills: None,
                 seed: 4,
                 skip_build: false,
@@ -2144,9 +2219,10 @@ mod tests {
         assert_eq!(request.second_volume, Some(PathBuf::from("D:\\scratch")));
         assert_eq!(request.results, Some(PathBuf::from("out.txt")));
         assert_eq!(parse(&words("--rounds g")).unwrap().rounds, ['G']);
+        assert_eq!(parse(&words("--rounds gh")).unwrap().rounds, ['G', 'H']);
         for mistake in [
             "--rounds",
-            "--rounds H",
+            "--rounds I",
             "--kills 0",
             "--kills few",
             "--seed x",

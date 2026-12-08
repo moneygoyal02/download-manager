@@ -102,7 +102,8 @@ pub async fn run_told(command: Command, out: impl Write, keyboard: Keyboard) -> 
         Command::Resume(arguments) => resume(*arguments, out, keyboard).await,
         Command::List { data_dir, events } => list(&data_dir, events, out).await,
         Command::Inspect { url, events, proxy } => inspect(&url, events, proxy, out).await,
-        Command::Help | Command::Version => EXIT_COMPLETED,
+        // Answered by `main` before a run begins: none of them is a run.
+        Command::Help | Command::Version | Command::Serve { .. } => EXIT_COMPLETED,
     }
 }
 

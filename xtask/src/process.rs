@@ -204,6 +204,12 @@ impl Running {
             .map_err(|error| format!("the program could not be told `{line}`: {error}"))
     }
 
+    /// Ends the program's standard input: a program that reads it to its end learns that
+    /// nothing more comes. Nothing can be said to it afterwards.
+    pub fn end_input(&mut self) {
+        self.input = None;
+    }
+
     /// The exit code of the program, if it has ended. A program that was ended by a signal has
     /// none of its own, and counts as -1.
     pub fn ended(&mut self) -> Result<Option<i32>, String> {
