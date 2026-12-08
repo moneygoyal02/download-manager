@@ -4,12 +4,14 @@
 # [libraries]     every library the program is linked against
 # [network]       operating-system networking functions
 # [certificates]  functions of the system's certificate stores and of its own verifier
+# [secrets]       functions with which the system seals data for the user of the machine,
+#                 or keeps a secret for that user
 # [process]       functions that start another program
 # [dynamic]       functions that load code or system components at run time
 # [registry]      functions of the registry of Windows, which holds the settings of the
 #                 system and of the user
 # 
-# Every entry in the last five sections carries the reason it is present. A difference
+# Every entry in the last six sections carries the reason it is present. A difference
 # between this file and a built program fails `cargo xtask audit-binary engine`.
 
 [libraries]
@@ -36,6 +38,8 @@
 /System/Library/Frameworks/Security.framework/Versions/A/Security!SecCopyErrorMessageString          # security-framework: the words of macOS for the status of a call that failed, for the message of the error. It is given a number and returns text
 /System/Library/Frameworks/Security.framework/Versions/A/Security!SecTrustSettingsCopyCertificates   # security-framework, for rustls-native-certs: lists the certificates that carry trust settings of the user, of the administrator and of the system, to read them (docs/roadmap.md, D19). Nothing is written, and nothing else of a keychain, such as a password or a key, is asked for
 /System/Library/Frameworks/Security.framework/Versions/A/Security!SecTrustSettingsCopyTrustSettings  # security-framework, for rustls-native-certs: reads what those settings say about one certificate, so that only authorities trusted as roots are kept. The verifier of macOS (`SecTrustEvaluateWithError` and its like) is not imported: rustls builds and checks every certificate chain itself
+
+[secrets]
 
 [process]
 

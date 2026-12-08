@@ -8,7 +8,10 @@ export interface DiagnosticsPanelProps {
   interfaceVersion: string;
 }
 
-/** Shows what the running engine reported about itself. Nothing here is computed in the page. */
+/**
+ * Shows what the running engine reported about itself: every value is one the engine said, or a
+ * sentence that stands for one. Nothing here is computed in the page.
+ */
 export function DiagnosticsPanel({ engine, interfaceVersion }: DiagnosticsPanelProps) {
   return (
     <section aria-labelledby="diagnostics-heading" className="max-w-3xl">
@@ -33,17 +36,40 @@ function renderBody(engine: EngineStatus, interfaceVersion: string): ReactNode {
     hello.capabilities.length > 0
       ? hello.capabilities.join(", ")
       : strings.diagnostics.noCapabilities;
-  const rows: ReadonlyArray<readonly [string, string]> = [
+  const rows: (readonly [string, string])[] = [
     [strings.diagnostics.engineVersion, info.engine_version],
     [strings.diagnostics.interfaceVersion, interfaceVersion],
     [strings.diagnostics.protocol, String(hello.protocol)],
     [strings.diagnostics.capabilities, capabilities],
+    [
+      strings.diagnostics.downloadEngine,
+      hello.capabilities.includes("downloads")
+        ? strings.diagnostics.downloadEnginePresent
+        : strings.diagnostics.downloadEngineAbsent,
+    ],
+  ];
+  // What an engine says only when it runs downloads is shown only when it was said.
+  if (info.mode !== undefined) {
+    rows.push([strings.diagnostics.mode, strings.diagnostics.modes[info.mode]]);
+  }
+  if (info.credentials_kept !== undefined) {
+    rows.push([
+      strings.diagnostics.credentials,
+      info.credentials_kept
+        ? strings.diagnostics.credentialsKept
+        : strings.diagnostics.credentialsNotKept,
+    ]);
+  }
+  rows.push(
     [strings.diagnostics.schemaVersion, String(info.schema_version)],
     [strings.diagnostics.dataFolder, info.paths.data_dir],
     [strings.diagnostics.logsFolder, info.paths.logs_dir],
     [strings.diagnostics.cacheFolder, info.paths.cache_dir],
     [strings.diagnostics.databaseFile, info.paths.database_file],
-  ];
+  );
+  if (info.database_moved_aside !== undefined) {
+    rows.push([strings.diagnostics.databaseMovedAside, info.database_moved_aside]);
+  }
 
   return (
     <>
@@ -55,6 +81,11 @@ function renderBody(engine: EngineStatus, interfaceVersion: string): ReactNode {
           </div>
         ))}
       </dl>
+      {info.database_moved_aside !== undefined && (
+        <p role="note" className="mt-4">
+          {strings.diagnostics.databaseMovedAsideNote}
+        </p>
+      )}
       <p className="mt-4 text-content-muted">{strings.diagnostics.localOnly}</p>
     </>
   );

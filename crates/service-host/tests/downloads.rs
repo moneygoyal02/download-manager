@@ -6,7 +6,6 @@
 //! What only shows where the router and the service stand, that nothing is made of an event
 //! nobody asked for, is tested there (`src/router.rs`, `src/downloads/tests.rs`).
 
-#![cfg(feature = "engine")]
 // Test helpers outside `#[test]` functions may unwrap: a failure there should fail the test.
 #![allow(clippy::unwrap_used)]
 

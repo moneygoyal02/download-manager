@@ -1,0 +1,40 @@
+Smoke test of the desktop program with the download engine inside (Phase 5A, step 11), in the closing run of the step.
+Date: 2026-12-08 (local time). Command: scripts\smoke-test.ps1
+Program: target\release\dlm-desktop.exe, 16876544 bytes, SHA-256 70668ec5bfc810c0aa11eb9170c8759170d5822689c376eb23deea1d5cc5126a, built 2026-12-08 11:18:35 local time
+Result: passed (34 checks; 26 before this step).
+
+ok    the program starts and shows its window  (844 ms)
+ok    the window carries the configured name  (Download Manager (dev))
+ok    the interface connects to the engine  (Engine: connected, version 0.1.0, protocol 1, 1275 ms after the start)
+ok    the page shows no downloads, and says that the window cannot show any yet
+ok    the page no longer says that the program has no download engine
+ok    diagnostics report the database in the application's own folder  (%USERPROFILE%\AppData\Local\dev.dlm.placeholder\data\dlm.sqlite3)
+ok    that folder is not a roaming or synchronised one
+ok    the database file exists where the engine says it is
+ok    diagnostics list the downloads among what the engine can do
+ok    diagnostics report the download engine as part of the program
+ok    diagnostics report the mode the engine is in
+ok    diagnostics say that sign-ins of downloads are kept sealed on this system
+ok    the engine found its database in order: it says nothing of one that was moved aside
+ok    the engine holds the lock of its data folder while the program runs
+ok    the settings are at their defaults
+ok    closing the window leaves the program running
+ok    the window is gone
+ok    the system WebView's processes end with the window
+ok    a second launch exits by itself  (exit code 0)
+ok    the second launch brings the window back in the first instance
+ok    exactly one instance is running
+ok    the new window connects to the same running engine
+ok    changed settings are shown once the engine has confirmed them
+ok    with the close button set to quit, closing the window quits the program
+ok    it exits with code 0  (exit code 0)
+ok    no process is left behind
+ok    both settings are still in place after a restart
+ok    the default settings are restored
+ok    --quit ends the program within 5 s  (112 ms)
+ok    the quit request and the program both exit with code 0
+ok    no child process is left
+ok    the database was closed cleanly: no write-ahead log remains
+ok    the lock of the data folder is free again when the program has quit
+ok    --quit with nothing running exits at once and starts nothing
+smoke test: passed (34 checks)

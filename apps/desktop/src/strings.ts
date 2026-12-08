@@ -13,7 +13,7 @@ export const strings = {
   downloads: {
     emptyHeading: "No downloads yet",
     emptyBody:
-      "The download engine is not part of this build yet. This window currently offers settings and diagnostics only.",
+      "The download engine is part of this program now, but this window cannot add or show downloads yet. It offers settings and diagnostics only. The Diagnostics view shows what the engine reports about itself.",
   },
   status: {
     connecting: "Engine: connecting",
@@ -48,11 +48,26 @@ export const strings = {
     protocol: "Protocol version",
     capabilities: "Capabilities",
     noCapabilities: "None",
+    downloadEngine: "Download engine",
+    downloadEnginePresent: "Part of this program",
+    downloadEngineAbsent: "Not part of this program",
+    mode: "Resource mode",
+    modes: {
+      economy: "Economy",
+      balanced: "Balanced",
+      performance: "Performance",
+    },
+    credentials: "Sign-ins of downloads",
+    credentialsKept: "Stored on this computer, sealed for your user account",
+    credentialsNotKept: "Not stored on this system: held in memory until the engine stops",
     schemaVersion: "Database schema version",
     dataFolder: "Data folder",
     logsFolder: "Logs folder",
     cacheFolder: "Cache folder",
     databaseFile: "Database file",
+    databaseMovedAside: "Earlier database, moved aside",
+    databaseMovedAsideNote:
+      "The engine could not read its database when it started. It moved the file aside and runs on a new, empty one: the earlier list of downloads and the earlier settings are not in use. Downloaded files are where they were.",
     localOnly:
       "These are the application's own files. They stay on this computer. Downloaded files are separate and go to the folder you choose.",
   },

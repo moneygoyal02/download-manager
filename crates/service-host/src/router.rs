@@ -3,31 +3,31 @@
 //! One task owns every session and handles requests one at a time, so settings changes are applied
 //! in a single order and no lock is needed.
 //!
-//! With the download engine inside (the feature `engine`), the requests about downloads are not
-//! answered here. They are handed to the download service ([`crate::downloads`]), each with the
-//! way back to whoever asked, and this task goes on with the next request: a download can take
-//! as long as it takes, and a request about another one is not held up by it. What the service
-//! has to tell the subscribers comes back as a message and is sent from here, where the sessions
-//! are. The settings are the service's to answer for as well, since they hold those of the
-//! engine (step 8 of Phase 5A): the service knows which are in force, and a change is put in
-//! force in the order in which the service comes to it.
+//! The requests about downloads are not answered here. They are handed to the download service
+//! ([`crate::downloads`]), each with the way back to whoever asked, and this task goes on with
+//! the next request: a download can take as long as it takes, and a request about another one
+//! is not held up by it. What the service has to tell the subscribers comes back as a message
+//! and is sent from here, where the sessions are. The settings are the service's to answer for
+//! as well, since they hold those of the engine (step 8 of Phase 5A): the service knows which
+//! are in force, and a change is put in force in the order in which the service comes to it.
+//!
+//! Until step 11 of Phase 5A a host could be built without the download engine, and this task
+//! then answered the settings itself and refused every method of the downloads. That build is
+//! gone: every host has the engine inside.
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
-#[cfg(not(feature = "engine"))]
-use ipc_protocol::SettingsPatch;
 use ipc_protocol::{
-    Capability, Command, DatabaseMovedAside, EngineInfo, ErrorBody, ErrorCode, Event, EventEnvelope,
-    HelloParams, HelloResult, MAX_SAFE_INTEGER, PathsInfo, RequestEnvelope, ResponseEnvelope, Role,
-    SUPPORTED_PROTOCOLS, Topic, TopicsResult, method, negotiate, role_allows,
+    Capability, Command, DatabaseMovedAside, EngineInfo, ErrorBody, Event, EventEnvelope, HelloParams,
+    HelloResult, MAX_SAFE_INTEGER, PathsInfo, RequestEnvelope, ResponseEnvelope, Role, SUPPORTED_PROTOCOLS,
+    Topic, TopicsResult, method, negotiate, role_allows,
 };
 use platform_services::AppPaths;
 use serde_json::Value;
 use storage::{Database, StorageError};
 use tokio::sync::{mpsc, oneshot};
 
-#[cfg(feature = "engine")]
 use crate::downloads::ToService;
 
 pub(crate) type SessionId = u64;
@@ -46,12 +46,10 @@ pub(crate) enum RouterMessage {
         session: SessionId,
     },
     /// The download service has something to tell the subscribers.
-    #[cfg(feature = "engine")]
     Publish(Event),
     /// The download service has ended because a client asked for the engine to shut down. It
     /// closes the database next, so the database is let go of here; from now on every request
     /// is answered as by an engine that is not running.
-    #[cfg(feature = "engine")]
     EngineEnded,
     Shutdown {
         done: std::sync::mpsc::Sender<()>,
@@ -63,12 +61,10 @@ pub(crate) struct RouterContext {
     pub engine_version: String,
     pub paths: AppPaths,
     /// The download service.
-    #[cfg(feature = "engine")]
     pub service: Service,
 }
 
 /// What the router holds of the download service.
-#[cfg(feature = "engine")]
 pub(crate) struct Service {
     /// Where the service takes its requests.
     pub requests: mpsc::UnboundedSender<ToService>,
@@ -102,7 +98,7 @@ impl Responder {
 
     /// The way back for a request a test makes of the download service itself, and where its
     /// answer arrives.
-    #[cfg(all(test, feature = "engine"))]
+    #[cfg(test)]
     pub(crate) fn for_a_test(id: u64) -> (Self, oneshot::Receiver<ResponseEnvelope>) {
         let (reply, answer) = oneshot::channel();
         (Self { id, reply }, answer)
@@ -110,20 +106,7 @@ impl Responder {
 }
 
 /// What this engine build implements. A capability is listed only once its feature works.
-#[cfg(not(feature = "engine"))]
-const CAPABILITIES: &[Capability] = &[Capability::Settings];
-#[cfg(feature = "engine")]
 const CAPABILITIES: &[Capability] = &[Capability::Settings, Capability::Downloads];
-
-/// The topics this engine build sends events of. A client that asks for another is told that it
-/// is not served, so that it does not wait for events that cannot come.
-///
-/// Without the download engine inside, nothing is sent of the downloads
-/// (docs/phase-5a-plan.md, section 5, step 11).
-#[cfg(not(feature = "engine"))]
-const SERVED_TOPICS: &[Topic] = &[Topic::Settings];
-#[cfg(feature = "engine")]
-const SERVED_TOPICS: &[Topic] = Topic::ALL;
 
 struct Session {
     /// Set by a successful `engine.hello`.
@@ -144,7 +127,6 @@ struct Router {
     paths: AppPaths,
     sessions: HashMap<SessionId, Session>,
     internal_errors: u64,
-    #[cfg(feature = "engine")]
     downloads: Downloads,
     /// How many events were encoded. An event nobody is subscribed to is not one of them.
     #[cfg(test)]
@@ -152,7 +134,6 @@ struct Router {
 }
 
 /// What the router knows of the download service.
-#[cfg(feature = "engine")]
 struct Downloads {
     /// Where the service takes its requests. `None` once it has ended.
     requests: Option<mpsc::UnboundedSender<ToService>>,
@@ -191,9 +172,7 @@ pub(crate) async fn run(mut inbox: mpsc::UnboundedReceiver<RouterMessage>, conte
                 router.sessions.remove(&session);
                 router.subscriptions_changed();
             }
-            #[cfg(feature = "engine")]
             RouterMessage::Publish(event) => router.publish(&event),
-            #[cfg(feature = "engine")]
             RouterMessage::EngineEnded => router.engine_ended(),
             RouterMessage::Shutdown { done } => {
                 shutdown_acknowledgement = Some(done);
@@ -228,7 +207,6 @@ impl Router {
             paths: context.paths,
             sessions: HashMap::new(),
             internal_errors: 0,
-            #[cfg(feature = "engine")]
             downloads: Downloads {
                 requests: Some(context.service.requests),
                 ended: context.service.ended,
@@ -243,25 +221,14 @@ impl Router {
 
     /// The download service has ended because a client asked for it, and closes the database
     /// next: the database is let go of, and nothing is asked of the service any more.
-    #[cfg(feature = "engine")]
     fn engine_ended(&mut self) {
         self.downloads.requests = None;
         self.database = None;
     }
 
-    /// The database is closed before the end of the host is acknowledged.
-    #[cfg(not(feature = "engine"))]
-    async fn close_the_database(&mut self) {
-        // Nobody else holds it in a build without the download engine.
-        if let Some(database) = self.database.take().and_then(Arc::into_inner) {
-            database.close();
-        }
-    }
-
-    /// The database is closed before the end of the host is acknowledged. With the download
-    /// engine inside, the download service closes it: when every download at work has handed
-    /// its bytes to the disk and its record is up to date.
-    #[cfg(feature = "engine")]
+    /// The database is closed before the end of the host is acknowledged. The download service
+    /// closes it: when every download at work has handed its bytes to the disk and its record
+    /// is up to date.
     async fn close_the_database(&mut self) {
         if let Some(service) = self.downloads.requests.take() {
             // A service that has ended already is told nothing.
@@ -292,13 +259,8 @@ impl Router {
         match command {
             Command::EngineHello(hello) => respond.answer(self.hello(session, hello)),
             Command::EngineInfo => respond.answer(self.info().await),
-            #[cfg(not(feature = "engine"))]
-            Command::SettingsGet => respond.answer(self.settings().await),
-            #[cfg(not(feature = "engine"))]
-            Command::SettingsSet(patch) => respond.answer(self.set_settings(patch).await),
-            // With the download engine inside, its service answers for the settings: it knows
-            // which are in force, and puts in force what is set (step 8 of Phase 5A).
-            #[cfg(feature = "engine")]
+            // The download service answers for the settings: it knows which are in force, and
+            // puts in force what is set (step 8 of Phase 5A).
             of_the_service @ (Command::SettingsGet | Command::SettingsSet(_)) => {
                 self.hand_over(of_the_service, role, respond);
             }
@@ -365,16 +327,7 @@ impl Router {
         Ok((command, role))
     }
 
-    /// A build without the download engine serves none of its methods: each is refused in the
-    /// word for that, after the handshake, the parameters and the role have been judged as for
-    /// every method.
-    #[cfg(not(feature = "engine"))]
-    fn hand_over(&mut self, command: Command, _role: Option<Role>, respond: Responder) {
-        respond.answer(Err(ErrorBody::unsupported(command.method())));
-    }
-
     /// Hands a request to the download service, which answers it.
-    #[cfg(feature = "engine")]
     fn hand_over(&mut self, command: Command, role: Option<Role>, respond: Responder) {
         let Some(role) = role else {
             respond.answer(Err(ErrorBody::handshake_required()));
@@ -438,15 +391,9 @@ impl Router {
                 database_file: paths.database_file().to_string_lossy().into_owned(),
             },
             mode: self.mode().await,
-            credentials_kept: self.credentials_kept(),
+            credentials_kept: Some(self.credentials_kept()),
             database_moved_aside: self.database_moved_aside.clone(),
         })
-    }
-
-    /// The resource mode the engine is in. An engine that runs no downloads has none.
-    #[cfg(not(feature = "engine"))]
-    async fn mode(&mut self) -> Option<ipc_protocol::ResourceMode> {
-        None
     }
 
     /// The resource mode the engine is in, as the download service says it.
@@ -454,7 +401,6 @@ impl Router {
     /// The mode is a setting, and the service says which it is in when it has read its
     /// settings, a moment after the start. A client that asks in that moment is answered when
     /// the service has said it, and is not told a mode that the engine is not in.
-    #[cfg(feature = "engine")]
     async fn mode(&mut self) -> Option<ipc_protocol::ResourceMode> {
         match self.downloads.mode.wait_for(Option::is_some).await {
             Ok(mode) => *mode,
@@ -463,49 +409,11 @@ impl Router {
         }
     }
 
-    /// Whether the user and the password of a download are kept for the next run. An engine
-    /// that runs no downloads takes none, and says nothing.
-    #[cfg(not(feature = "engine"))]
-    const fn credentials_kept(&self) -> Option<bool> {
-        None
-    }
-
     /// Whether the user and the password of a download are kept for the next run.
-    #[cfg(feature = "engine")]
-    fn credentials_kept(&self) -> Option<bool> {
-        Some(
-            self.downloads
-                .credentials_kept
-                .load(std::sync::atomic::Ordering::Relaxed),
-        )
-    }
-
-    /// `settings.get` of an engine that runs no downloads: the settings of the window.
-    #[cfg(not(feature = "engine"))]
-    async fn settings(&mut self) -> Result<Value, ErrorBody> {
-        let settings = self.database()?.load_settings().await;
-        encode(settings.map_err(|error| self.internal("settings.get", &error))?)
-    }
-
-    /// `settings.set` of an engine that runs no downloads. It has no settings of a download
-    /// engine: a patch that names some is refused as a whole, and nothing of it is written.
-    #[cfg(not(feature = "engine"))]
-    async fn set_settings(&mut self, patch: SettingsPatch) -> Result<Value, ErrorBody> {
-        if patch.engine.is_some() {
-            return Err(ErrorBody::new(
-                ErrorCode::Unsupported,
-                "this engine build runs no downloads and has no settings of a download engine: `engine` is not taken",
-            ));
-        }
-        let database = self.database()?;
-        if patch.is_empty() {
-            let settings = database.load_settings().await;
-            return encode(settings.map_err(|error| self.internal("settings.set", &error))?);
-        }
-        let updated = database.update_settings(patch).await;
-        let settings = updated.map_err(|error| self.internal("settings.set", &error))?;
-        self.publish(&Event::SettingsChanged(settings.clone()));
-        encode(settings)
+    fn credentials_kept(&self) -> bool {
+        self.downloads
+            .credentials_kept
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn change_topics(
@@ -517,16 +425,8 @@ impl Router {
         let Some(session) = self.sessions.get_mut(&session_id) else {
             return Err(ErrorBody::engine_unavailable());
         };
-        // A request that names a topic this build sends nothing of changes nothing.
-        if subscribe && let Some(unserved) = topics.iter().find(|topic| !SERVED_TOPICS.contains(topic)) {
-            return Err(ErrorBody::new(
-                ErrorCode::Unsupported,
-                format!(
-                    "this engine build sends no events of the topic {}",
-                    unserved.as_str()
-                ),
-            ));
-        }
+        // Every topic of the protocol is one this engine sends events of: a topic it does not
+        // know is refused where the request is decoded.
         let mut begins_to_follow_the_downloads = false;
         for topic in topics {
             if subscribe {
@@ -560,14 +460,9 @@ impl Router {
         encode(subscribed)
     }
 
-    /// A build without the download engine makes no numbers of downloads, whoever asks.
-    #[cfg(not(feature = "engine"))]
-    const fn subscriptions_changed(&self) {}
-
     /// Tells the download service whether any session wants the numbers of the downloads at
     /// work, when that has changed: while none does, the service makes none
     /// (docs/api.md, section 1.7).
-    #[cfg(feature = "engine")]
     fn subscriptions_changed(&mut self) {
         let wanted = self
             .sessions
@@ -623,7 +518,7 @@ fn encode<T: serde::Serialize>(result: T) -> Result<Value, ErrorBody> {
 
 #[cfg(test)]
 mod tests {
-    use ipc_protocol::Settings;
+    use ipc_protocol::{ErrorCode, Settings};
     use test_support::{TempDir, scratch_dir};
 
     use super::*;
@@ -632,15 +527,11 @@ mod tests {
     /// holds of the download service.
     struct Bench {
         router: Router,
-        #[cfg(feature = "engine")]
         asked: mpsc::UnboundedReceiver<ToService>,
-        #[cfg(feature = "engine")]
         _say_ended: tokio::sync::watch::Sender<bool>,
         /// What the download service says of the keeping of credentials.
-        #[cfg(feature = "engine")]
         credentials_kept: Arc<std::sync::atomic::AtomicBool>,
         /// Where the download service says which mode the engine is in.
-        #[cfg(feature = "engine")]
         say_mode: tokio::sync::watch::Sender<Option<ipc_protocol::ResourceMode>>,
         _folder: TempDir,
     }
@@ -656,15 +547,11 @@ mod tests {
         let file = folder.path().join("router.sqlite3");
         before(&file);
         let database = Arc::new(Database::open(&file).unwrap());
-        #[cfg(feature = "engine")]
         let (requests, asked) = mpsc::unbounded_channel();
-        #[cfg(feature = "engine")]
         let (say_ended, ended) = tokio::sync::watch::channel(false);
-        #[cfg(feature = "engine")]
         let credentials_kept = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // A service that has read its settings, and found the mode of an engine that was told
         // nothing.
-        #[cfg(feature = "engine")]
         let (say_mode, mode) = tokio::sync::watch::channel(Some(ipc_protocol::ResourceMode::default()));
         let context = RouterContext {
             database,
@@ -674,7 +561,6 @@ mod tests {
                 logs_dir: folder.path().join("logs"),
                 cache_dir: folder.path().join("cache"),
             },
-            #[cfg(feature = "engine")]
             service: Service {
                 requests,
                 ended,
@@ -684,13 +570,9 @@ mod tests {
         };
         Bench {
             router: Router::new(context),
-            #[cfg(feature = "engine")]
             asked,
-            #[cfg(feature = "engine")]
             _say_ended: say_ended,
-            #[cfg(feature = "engine")]
             credentials_kept,
-            #[cfg(feature = "engine")]
             say_mode,
             _folder: folder,
         }
@@ -744,7 +626,6 @@ mod tests {
         assert!(first.try_recv().is_err());
     }
 
-    #[cfg(feature = "engine")]
     mod with_the_download_service {
         use ipc_protocol::{DownloadState, DownloadSummary, ProgressData, ProgressRow, ResourceMode};
         use serde_json::json;

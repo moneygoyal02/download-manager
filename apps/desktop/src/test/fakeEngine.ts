@@ -13,11 +13,25 @@ interface PlannedFailure {
  * events go only to a client that subscribed. Used by interface tests in place of the desktop shell.
  */
 export class FakeEngine implements Transport {
-  settings: Settings = { general: { theme: "system", close_button: "tray" } };
-  readonly info: EngineInfo = {
+  /** The settings of an engine that was told nothing: those of the window, and those of its downloads. */
+  settings: Settings = {
+    general: { theme: "system", close_button: "tray" },
+    engine: {
+      mode: "balanced",
+      proxy: { kind: "system" },
+      changed_source: "start_over",
+      history: { days: 30, entries: 10000 },
+      snapshots: true,
+    },
+  };
+  /**
+   * What the engine says about itself: as an engine that runs downloads says it. A test that wants
+   * an engine that says less, or more, puts another value here before the interface asks.
+   */
+  info: EngineInfo = {
     engine_version: "9.9.9",
     protocol: 1,
-    capabilities: ["settings"],
+    capabilities: ["settings", "downloads"],
     schema_version: 1,
     paths: {
       data_dir: "/data",
@@ -25,6 +39,8 @@ export class FakeEngine implements Transport {
       cache_dir: "/cache",
       database_file: "/data/dlm.sqlite3",
     },
+    mode: "balanced",
+    credentials_kept: true,
   };
   /** Every request received, in order. */
   readonly requests: { method: string; params: unknown }[] = [];
@@ -87,8 +103,13 @@ export class FakeEngine implements Transport {
       case "settings.get":
         return succeed(this.settings);
       case "settings.set": {
+        // Only the settings of the window are changed through the interface so far. What the
+        // engine holds beside them stays as it is, as in the engine.
         const patch = params as { general?: Partial<Settings["general"]> };
-        this.settings = { general: { ...this.settings.general, ...patch.general } };
+        this.settings = {
+          ...this.settings,
+          general: { ...this.settings.general, ...patch.general },
+        };
         return succeed(this.settings);
       }
       case "events.subscribe":

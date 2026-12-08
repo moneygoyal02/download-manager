@@ -1,22 +1,36 @@
 # Libraries in the desktop shell (apps/desktop/src-tauri) that are able to open network connections,
 # for each system the shell is built for.
 #
-# The library crates may contain none of these (xtask/baselines/library-dependencies.txt). The shell
-# is built on Tauri, which brings some, so they cannot be refused there. Instead each one is recorded
-# here with the reason it is present. `cargo xtask check-architecture` resolves the shell's
-# dependency graph for each system and fails if such a library appears that is not listed, if a
-# listed one is gone, or if tokio is built with other features than the ones written here.
+# The library crates may contain none of these, but for network-manager, the one crate that opens
+# connections (xtask/baselines/library-dependencies.txt). The shell contains them for two reasons,
+# and each one is recorded here with the reason it is present:
+#
+# - It is built on Tauri, which brings some, so they cannot be refused there.
+# - Since step 11 of Phase 5A it contains the download engine (docs/phase-5a-plan.md, section 4.9),
+#   and with it the libraries network-manager is built from. Those are the engine's: no library of
+#   the desktop framework asks for one of them, and no code of the shell names one.
+#
+# `cargo xtask check-architecture` resolves the shell's dependency graph for each system and fails
+# if such a library appears that is not listed, if a listed one is gone, or if tokio is built with
+# other features than the ones written here. The libraries of the engine are held to the features
+# that were reviewed for network-manager, which are written in that list and in no second place: a
+# feature beyond them fails the check and cannot be recorded here.
 #
 # Being listed does not mean that a connection is made. What the built program imports from the
 # operating system is audited separately (`cargo xtask audit-binary desktop`), and what it does when
 # it runs is tested (scripts/isolation-test.ps1, scripts/measure.ps1).
 
-# On Windows a second launch is handed over with a named mutex and a window message,
-# so tokio's networking is compiled in but not used.
+# On Windows a second launch is handed over with a named mutex and a window message, so nothing
+# of the desktop framework uses tokio's networking here. The download engine does.
 [x86_64-pc-windows-msvc]
-mio  # tokio's event loop; it includes socket support because tokio's `net` feature is on (see tokio)
-socket2  # socket options for tokio's `net` feature (see tokio)
-tokio = bytes, default, fs, io-util, libc, mio, net, rt, rt-multi-thread, socket2, sync, time, windows-sys  # the asynchronous runtime of Tauri and of the engine host. Its `net` feature is switched on by tauri-plugin-single-instance, which needs it on macOS only. No code of this project uses it
+hyper  # the download engine (network-manager): the HTTP/1.1 protocol, client side only, with no server and no HTTP/2
+hyper-util  # the download engine (network-manager): the connector that opens a socket to an address the engine's gate let through, and the adapter between tokio and hyper. Its client with a connection pool of its own is compiled along and never used: a lint forbids naming it (clippy.toml)
+mio  # tokio's event loop with sockets: it waits for the connections of the download engine (see tokio)
+rustls  # the download engine (network-manager): TLS 1.2 and 1.3 for its connections, with ring as the only cryptography provider. It checks every certificate chain itself and contacts nobody for it
+schannel  # the download engine (network-manager), through rustls-native-certs: opens the current user's store of trusted root authorities, to read it (docs/roadmap.md, D19). The crate is also a binding to the TLS of Windows, which nothing here uses: the built program imports nothing from the libraries of that TLS, which its audit shows
+socket2  # the download engine (network-manager): creates the sockets of its connections and sets their options, for hyper-util's connector and for tokio
+tokio = bytes, default, fs, io-util, libc, macros, mio, net, rt, rt-multi-thread, socket2, sync, time, tokio-macros, windows-sys  # the asynchronous runtime of Tauri and of the engine host. Its `net` feature is asked for by network-manager, for the connections of the download engine, which the runtime of the engine host drives; tauri-plugin-single-instance asks for it as well, and needs it on macOS only. `macros` is the `select!` of the engine and of its host, which runs at build time. No `process` and no `signal`: the runtime starts no program and waits for no signal
+tokio-rustls  # the download engine (network-manager): joins rustls to a socket, for the TLS handshake and the encrypted stream
 
 # On Linux a second launch is handed over through the D-Bus session bus, which stays on this
 # machine. WebKitGTK is not yet started without a route to the network on this system
@@ -24,23 +38,38 @@ tokio = bytes, default, fs, io-util, libc, mio, net, rt, rt-multi-thread, socket
 [x86_64-unknown-linux-gnu]
 async-io  # zbus's event loop
 dbus  # tao, the window library under Tauri: the D-Bus session bus of this machine, to ask the desktop for its settings, such as the light or dark theme
-mio  # tokio's event loop; it includes socket support because tokio's `net` feature is on (see tokio)
+hyper  # the download engine (network-manager): the HTTP/1.1 protocol, client side only, with no server and no HTTP/2
+hyper-util  # the download engine (network-manager): the connector that opens a socket to an address the engine's gate let through, and the adapter between tokio and hyper. Its client with a connection pool of its own is compiled along and never used: a lint forbids naming it (clippy.toml)
+mio  # tokio's event loop with sockets: it waits for the connections of the download engine (see tokio)
 polling  # part of async-io
-socket2  # socket options for tokio's `net` feature (see tokio)
+rustls  # the download engine (network-manager): TLS 1.2 and 1.3 for its connections, with ring as the only cryptography provider. It checks every certificate chain itself and contacts nobody for it
+socket2  # the download engine (network-manager): creates the sockets of its connections and sets their options, for hyper-util's connector and for tokio
 soup3  # binding to libsoup, the HTTP library inside WebKitGTK, the system WebView. Tauri's WebView layer uses its types to answer the page's requests for the bundled interface. The built program is linked against libsoup for it, which the audit of built programs allows for this program on Linux only (docs/roadmap.md, D58)
 soup3-sys  # part of soup3
-tokio = bytes, default, fs, io-util, libc, mio, net, rt, rt-multi-thread, socket2, sync, time  # the asynchronous runtime of Tauri and of the engine host. Its `net` feature is switched on by tauri-plugin-single-instance, which needs it on macOS only. No code of this project uses it
+tokio = bytes, default, fs, io-util, libc, macros, mio, net, rt, rt-multi-thread, socket2, sync, time, tokio-macros  # the asynchronous runtime of Tauri and of the engine host. Its `net` feature is asked for by network-manager, for the connections of the download engine, which the runtime of the engine host drives; tauri-plugin-single-instance asks for it as well, and needs it on macOS only. `macros` is the `select!` of the engine and of its host, which runs at build time. No `process` and no `signal`: the runtime starts no program and waits for no signal
+tokio-rustls  # the download engine (network-manager): joins rustls to a socket, for the TLS handshake and the encrypted stream
 zbus  # tauri-plugin-single-instance: the D-Bus session bus of this machine, through which a second launch finds the running program
 
 # On macOS a second launch is handed over through a Unix socket in /tmp, which stays on this
-# machine. This is the one use of tokio's `net` feature.
+# machine. That and the connections of the download engine are the two uses of tokio's `net`
+# feature.
 [aarch64-apple-darwin]
-mio  # tokio's event loop; it includes socket support because tokio's `net` feature is on (see tokio)
-socket2  # socket options for tokio's `net` feature (see tokio)
-tokio = bytes, default, fs, io-util, libc, mio, net, rt, rt-multi-thread, socket2, sync, time  # the asynchronous runtime of Tauri and of the engine host. Its `net` feature is switched on by tauri-plugin-single-instance, which needs it on macOS only. No code of this project uses it
+hyper  # the download engine (network-manager): the HTTP/1.1 protocol, client side only, with no server and no HTTP/2
+hyper-util  # the download engine (network-manager): the connector that opens a socket to an address the engine's gate let through, and the adapter between tokio and hyper. Its client with a connection pool of its own is compiled along and never used: a lint forbids naming it (clippy.toml)
+mio  # tokio's event loop with sockets: it waits for the connections of the download engine and on the socket file of tauri-plugin-single-instance (see tokio)
+rustls  # the download engine (network-manager): TLS 1.2 and 1.3 for its connections, with ring as the only cryptography provider. It checks every certificate chain itself and contacts nobody for it
+security-framework  # the download engine (network-manager), through rustls-native-certs: reads the trust settings of the keychain, to learn which root authorities the system trusts (docs/roadmap.md, D19). The crate is also a binding to the TLS of macOS and to the items of the keychain, which nothing here uses: the audit of the built program lists every function of that framework it imports
+socket2  # the download engine (network-manager): creates the sockets of its connections and sets their options, for hyper-util's connector and for tokio
+tokio = bytes, default, fs, io-util, libc, macros, mio, net, rt, rt-multi-thread, socket2, sync, time, tokio-macros  # the asynchronous runtime of Tauri and of the engine host. Its `net` feature is asked for by network-manager, for the connections of the download engine, which the runtime of the engine host drives, and by tauri-plugin-single-instance, for its socket file. `macros` is the `select!` of the engine and of its host, which runs at build time. No `process` and no `signal`: the runtime starts no program and waits for no signal
+tokio-rustls  # the download engine (network-manager): joins rustls to a socket, for the TLS handshake and the encrypted stream
 
 # As for aarch64-apple-darwin.
 [x86_64-apple-darwin]
-mio  # tokio's event loop; it includes socket support because tokio's `net` feature is on (see tokio)
-socket2  # socket options for tokio's `net` feature (see tokio)
-tokio = bytes, default, fs, io-util, libc, mio, net, rt, rt-multi-thread, socket2, sync, time  # the asynchronous runtime of Tauri and of the engine host. Its `net` feature is switched on by tauri-plugin-single-instance, which needs it on macOS only. No code of this project uses it
+hyper  # the download engine (network-manager): the HTTP/1.1 protocol, client side only, with no server and no HTTP/2
+hyper-util  # the download engine (network-manager): the connector that opens a socket to an address the engine's gate let through, and the adapter between tokio and hyper. Its client with a connection pool of its own is compiled along and never used: a lint forbids naming it (clippy.toml)
+mio  # tokio's event loop with sockets: it waits for the connections of the download engine and on the socket file of tauri-plugin-single-instance (see tokio)
+rustls  # the download engine (network-manager): TLS 1.2 and 1.3 for its connections, with ring as the only cryptography provider. It checks every certificate chain itself and contacts nobody for it
+security-framework  # the download engine (network-manager), through rustls-native-certs: reads the trust settings of the keychain, to learn which root authorities the system trusts (docs/roadmap.md, D19). The crate is also a binding to the TLS of macOS and to the items of the keychain, which nothing here uses: the audit of the built program lists every function of that framework it imports
+socket2  # the download engine (network-manager): creates the sockets of its connections and sets their options, for hyper-util's connector and for tokio
+tokio = bytes, default, fs, io-util, libc, macros, mio, net, rt, rt-multi-thread, socket2, sync, time, tokio-macros  # the asynchronous runtime of Tauri and of the engine host. Its `net` feature is asked for by network-manager, for the connections of the download engine, which the runtime of the engine host drives, and by tauri-plugin-single-instance, for its socket file. `macros` is the `select!` of the engine and of its host, which runs at build time. No `process` and no `signal`: the runtime starts no program and waits for no signal
+tokio-rustls  # the download engine (network-manager): joins rustls to a socket, for the TLS handshake and the encrypted stream

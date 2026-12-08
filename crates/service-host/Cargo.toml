@@ -6,36 +6,32 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-[features]
-# The download engine, the piece that joins its records to the database (src/records.rs), and
-# the download service, which answers the requests about downloads (src/downloads).
-# While Phase 5A is being built this feature orders the work: the harness asks for it; the
-# desktop program does not before step 11 of docs/phase-5a-plan.md, so that the program
-# `pnpm build` makes contains no networking code until its lists have been reviewed with the
-# engine inside. After that step the feature goes.
-# The runtime of the host drives the connections of the engine: `net` is what gives a runtime
-# of tokio that part. This crate still names no socket; `network-manager` opens every one.
-# With the engine come the cipher of the database (`storage/secrets`) and the keeping of its
-# key (`platform-services/secrets`): the user and the password of a download are stored
-# sealed, under a key that the system keeps for the user of this machine where it has a way
-# to (src/keeping.rs; docs/phase-5a-plan.md, section 4.6; docs/roadmap.md, D50).
-engine = [
-    "dep:download-engine",
-    "platform-services/secrets",
-    "storage/secrets",
-    "tokio/macros",
-    "tokio/net",
-]
+# Until step 11 of Phase 5A this crate reached the download engine through a feature of its
+# own, `engine`, which the harness asked for and the desktop program did not: the program
+# `pnpm build` makes was to contain no networking code until its lists had been reviewed with
+# the engine inside. They have been, and the feature is gone: every host has the engine. The
+# features `secrets` of `storage` and of `platform-services`, which that feature asked for,
+# went with it.
+#
+# The runtime of the host drives the connections of the engine. The part of tokio that does
+# that is its `net`, which `network-manager` asks for, the one crate that opens a connection;
+# this crate asks tokio for none of it and names no socket (src/host.rs). Until step 11 the
+# feature `engine` asked for `net` here as well, which the rule that only `network-manager`
+# may ask for it did not see in a table of features (xtask/src/graph.rs).
+# With the engine come the cipher of the database (`storage`) and the keeping of its key
+# (`platform-services`): the user and the password of a download are stored sealed, under a
+# key that the system keeps for the user of this machine where it has a way to
+# (src/keeping.rs; docs/phase-5a-plan.md, section 4.6; docs/roadmap.md, D50).
 
 [dependencies]
-download-engine = { workspace = true, optional = true }
+download-engine = { workspace = true }
 ipc-protocol = { workspace = true }
 platform-services = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 storage = { workspace = true }
 thiserror = { workspace = true }
-tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }
 tracing = { workspace = true }
 tracing-appender = { workspace = true }
 tracing-subscriber = { workspace = true }

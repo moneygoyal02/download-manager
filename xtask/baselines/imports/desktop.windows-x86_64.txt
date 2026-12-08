@@ -4,12 +4,14 @@
 # [libraries]     every library the program is linked against
 # [network]       operating-system networking functions
 # [certificates]  functions of the system's certificate stores and of its own verifier
+# [secrets]       functions with which the system seals data for the user of the machine,
+#                 or keeps a secret for that user
 # [process]       functions that start another program
 # [dynamic]       functions that load code or system components at run time
 # [registry]      functions of the registry of Windows, which holds the settings of the
 #                 system and of the user
 # 
-# Every entry in the last five sections carries the reason it is present. A difference
+# Every entry in the last six sections carries the reason it is present. A difference
 # between this file and a built program fails `cargo xtask audit-binary desktop`.
 
 [libraries]
@@ -25,9 +27,11 @@ api-ms-win-crt-stdio-l1-1-0.dll
 api-ms-win-crt-string-l1-1-0.dll
 api-ms-win-crt-time-l1-1-0.dll
 api-ms-win-crt-utility-l1-1-0.dll
+bcrypt.dll
 bcryptprimitives.dll
 combase.dll
 comctl32.dll
+crypt32.dll
 dwmapi.dll
 gdi32.dll
 imm32.dll
@@ -39,10 +43,39 @@ oleaut32.dll
 shell32.dll
 shlwapi.dll
 user32.dll
+ws2_32.dll
 
 [network]
+ws2_32.dll!WSAGetLastError  # The download engine, which is inside this program since step 11 of Phase 5A, as for every entry of this section: the socket code of the runtime (mio) and the Rust standard library read why a socket call failed. Nothing of the desktop framework takes a socket function on Windows: the program imported none before the engine came into it, and the 17 here are the 17 of the engine's own program (engine.windows-x86_64.txt)
+ws2_32.dll!WSAIoctl         # mio: asks Windows for the base handle of a socket, which its event loop needs. socket2 has the same call for keep-alive times, which the connector is not told to set
+ws2_32.dll!WSASend          # socket2 and the Rust standard library: write several buffers to a connected socket in one call. What hyper sends this way is the head of a GET or HEAD request. A request with a body cannot be sent on a connection of the engine: the body type is fixed to an empty one where a connection is handed to hyper (network-manager, wire.rs)
+ws2_32.dll!WSASocketW       # socket2 and mio: create the socket of an outgoing connection
+ws2_32.dll!WSAStartup       # Rust standard library: starts Winsock before the first socket call
+ws2_32.dll!bind             # socket2, for hyper-util's connector: gives each outgoing socket an unspecified local address and a port the system chooses, which Windows wants before a non-blocking connect. `listen` and `accept` are not imported: no socket of this program can receive a connection
+ws2_32.dll!closesocket      # mio and the Rust standard library: close a socket
+ws2_32.dll!connect          # socket2 and mio, for hyper-util's connector: open the connection to the source of a download, or to the proxy it is sent through. The address of a source has passed the engine's address rules first (network-manager: session.rs for an address written into the URL, gate.rs for a resolved name), and the address the socket really reached is judged once more before anything is sent on it (connection.rs). A proxy is the one the setting names; where its socket ended up is written into the record of connections. No connection is opened while no download runs: the window cannot add one yet, and what the program does when it is left alone is measured from outside (scripts/measure.ps1)
+ws2_32.dll!freeaddrinfo     # Rust standard library: releases the answer of getaddrinfo
+ws2_32.dll!getaddrinfo      # Rust standard library, reached from the one permitted place (network-manager, resolver.rs): asks Windows for the addresses of the host of a download. Windows asks the DNS server the user's connection is set up with (docs/architecture.md, section 18.2). Nothing else in the program looks up a name
+ws2_32.dll!getpeername      # socket2 and the Rust standard library: the remote address of a connection. The engine reads it the moment a connection exists (network-manager, wire.rs), checks it against its address rules a second time and writes it into its record of connections
+ws2_32.dll!getsockopt       # socket2, mio and the Rust standard library: read whether a connection attempt failed, and socket options
+ws2_32.dll!ioctlsocket      # mio and socket2: switch a socket to non-blocking mode for the runtime's event loop
+ws2_32.dll!recv             # mio and the Rust standard library: read from a connected socket
+ws2_32.dll!send             # mio and the Rust standard library: write to a connected socket
+ws2_32.dll!setsockopt       # socket2 and mio: socket options such as TCP_NODELAY, which the connector switches on (network-manager, wire.rs)
+ws2_32.dll!shutdown         # mio and the Rust standard library: end a connection in an orderly way
 
 [certificates]
+crypt32.dll!CertCloseStore                   # The download engine, which is inside this program since step 11 of Phase 5A, as for every entry of this section: schannel, for rustls-native-certs, closes the store when the list of authorities has been read. The seven here are the seven of the engine's own program
+crypt32.dll!CertDuplicateCertificateContext  # schannel: holds on to a certificate while the store is gone through
+crypt32.dll!CertEnumCertificatesInStore      # schannel, for rustls-native-certs: goes through the certificates of that store
+crypt32.dll!CertFreeCertificateContext       # schannel: releases a certificate it held on to
+crypt32.dll!CertGetEnhancedKeyUsage          # schannel, for rustls-native-certs: keeps only authorities that Windows trusts for identifying servers
+crypt32.dll!CertOpenStore                    # schannel, for rustls-native-certs: opens the current user's store of trusted root authorities, to read it (docs/roadmap.md, D19). The store is never written. No function that builds or checks a certificate chain is imported: rustls checks every chain itself, and the verifier of Windows is not in the program
+crypt32.dll!CertVerifyTimeValidity           # schannel, for rustls-native-certs: leaves out authorities whose certificate has expired. Compares dates; contacts nobody
+
+[secrets]
+crypt32.dll!CryptProtectData    # platform-services (windows.rs, the seventh of its nine calls to Windows; docs/roadmap.md, D50), for the engine host: has Windows seal the key of the stored credentials for the user who runs the program, on this machine, when the first user and password of a download or of the proxy are to be stored. Windows is told to show nothing for it and to fail where it would have to (CRYPTPROTECT_UI_FORBIDDEN). The call stores nothing: what it hands back is kept as the file `secrets.key` in the application's data folder (keys.rs)
+crypt32.dll!CryptUnprotectData  # platform-services (windows.rs, the eighth): opens that key again when the engine starts, for the same user on the same machine and for nobody else. With the one above this is every function of this kind in the program: nothing of the credential manager is imported, and the other seven functions the program takes from this library read the list of trusted authorities (see [certificates])
 
 [process]
 kernel32.dll!CreateProcessW  # Rust standard library's way of starting a program, linked because Tauri is able to restart the program (tauri::process::restart, reached from its event loop). This project never asks for a restart, and its own code may not start programs (clippy.toml)
@@ -58,6 +91,6 @@ ole32.dll!CoCreateInstance   # tao: the taskbar's own object (ITaskbarList), use
 
 [registry]
 advapi32.dll!RegCloseKey       # Microsoft's WebView2 loader, linked statically through webview2-com-sys: closes the key it opened to find the installed WebView2 Runtime
-advapi32.dll!RegGetValueW      # tao (dark_mode.rs): reads whether the user has chosen the light or the dark theme for programs, so that the window's frame matches. Microsoft's WebView2 loader refers to it as well. No code of this project calls it in this program: reading the proxy setting belongs to the download engine, which this program does not contain. The program had this import before the engine learned to read that setting
+advapi32.dll!RegGetValueW      # tao (dark_mode.rs): reads whether the user has chosen the light or the dark theme for programs, so that the window's frame matches. Microsoft's WebView2 loader refers to it as well. Since step 11 of Phase 5A the download engine is inside this program, and platform-services calls it too (windows.rs, the sixth of its calls to Windows; docs/roadmap.md, D41): it reads one value of the current user's Internet settings at a time, when a download starts or is taken up on an engine that follows the system's proxy setting. It reads and cannot write
 advapi32.dll!RegOpenKeyExW     # Microsoft's WebView2 loader: opens the key under which the installed WebView2 Runtime is registered, to read it
 advapi32.dll!RegQueryValueExW  # Microsoft's WebView2 loader: reads the version and the place of the installed WebView2 Runtime from that key. With the three above this is every function of the registry in this program, and each of them reads: no function that sets or deletes a value or creates a key is imported

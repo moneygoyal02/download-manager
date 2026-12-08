@@ -4,12 +4,14 @@
 # [libraries]     every library the program is linked against
 # [network]       operating-system networking functions
 # [certificates]  functions of the system's certificate stores and of its own verifier
+# [secrets]       functions with which the system seals data for the user of the machine,
+#                 or keeps a secret for that user
 # [process]       functions that start another program
 # [dynamic]       functions that load code or system components at run time
 # [registry]      functions of the registry of Windows, which holds the settings of the
 #                 system and of the user
 # 
-# Every entry in the last five sections carries the reason it is present. A difference
+# Every entry in the last six sections carries the reason it is present. A difference
 # between this file and a built program fails `cargo xtask audit-binary engine`.
 
 [libraries]
@@ -32,6 +34,8 @@ libc.so.6!socket       # socket2, for hyper-util's connector: creates the socket
 libc.so.6!socketpair   # mio, for tokio's `signal`, which only the harness enables (xtask/baselines/library-dependencies.txt, [dlm-engine]): two sockets that are connected to each other inside this program and to nothing else. The handler of the interrupt signal, Ctrl+C, which ends the downloads of a run in order (docs/phase-4c-plan.md, section 4.8), writes a byte into one, and the runtime reads it from the other. Neither has an address, and nothing outside the program can reach them
 
 [certificates]
+
+[secrets]
 
 [process]
 

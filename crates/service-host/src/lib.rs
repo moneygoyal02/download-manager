@@ -8,24 +8,19 @@
 //!
 //! This crate has no knowledge of any user interface and must not depend on one.
 //!
-//! The feature `engine` brings the download engine in, and with it [`records`], the piece that
-//! joins the engine's records to the database, and the download service, which answers the
-//! requests about downloads and runs them (`src/downloads`); and [`keeping`], which says who
-//! keeps the key under which the user and the password of a download are stored. A host
-//! without it answers those
-//! requests as methods it does not serve. While Phase 5A is being built the feature orders the
-//! work: the harness asks for it, and the desktop program does not before the step in which its
-//! dependency lists and its import baseline are reviewed with the engine inside
-//! (docs/phase-5a-plan.md, section 5, step 11). After that step the feature is gone.
+//! The download engine is inside: [`records`] joins the engine's records to the database, the
+//! download service answers the requests about downloads and runs them (`src/downloads`), and
+//! [`keeping`] says who keeps the key under which the user and the password of a download are
+//! stored. Until step 11 of Phase 5A all three stood behind a feature of this crate, `engine`,
+//! which the desktop program did not ask for before its dependency lists and its import
+//! baseline had been reviewed with the engine inside (docs/phase-5a-plan.md, section 5,
+//! step 11). Since that step every host has the engine.
 
 mod client;
-#[cfg(feature = "engine")]
 mod downloads;
 mod host;
-#[cfg(feature = "engine")]
 pub mod keeping;
 pub mod logging;
-#[cfg(feature = "engine")]
 pub mod records;
 mod router;
 

@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use ipc_protocol::{
     Capability, ChangedSource, EngineInfo, EngineSettings, ErrorCode, EventEnvelope, GeneralSettings,
-    HelloResult, HistoryRetention, MAX_SAFE_INTEGER, METHODS, ProxyChoice, RequestEnvelope, ResourceMode,
-    ResponseEnvelope, Settings, Theme, method,
+    HelloResult, HistoryRetention, ListResult, MAX_SAFE_INTEGER, METHODS, ProxyChoice, RequestEnvelope,
+    ResourceMode, ResponseEnvelope, Settings, Theme, Topic, TopicsResult, method,
 };
 use platform_services::{AppIdentity, AppPaths, paths};
 use serde_json::{Value, json};
@@ -109,11 +109,10 @@ fn the_handshake_negotiates_a_version_and_lists_what_the_engine_can_do() {
     host.shutdown();
 }
 
-/// The settings of an engine that has been told nothing: those of the window, and where the
-/// download engine is inside those of an engine that is told nothing too (docs/phase-5a-plan.md,
-/// section 4.8). An engine that runs no downloads has no settings of one.
+/// The settings of an engine that has been told nothing: those of the window, and those of a
+/// download engine that is told nothing too (docs/phase-5a-plan.md, section 4.8).
 fn settings_at_first() -> Settings {
-    let of_the_engine = cfg!(feature = "engine").then(|| EngineSettings {
+    let of_the_engine = EngineSettings {
         mode: ResourceMode::Balanced,
         download_folder: None,
         // The setting of the system where the engine reads it, and no proxy where it does not.
@@ -130,21 +129,16 @@ fn settings_at_first() -> Settings {
             entries: 10_000,
         },
         snapshots: true,
-    });
+    };
     Settings {
         general: GeneralSettings::default(),
-        engine: of_the_engine,
+        engine: Some(of_the_engine),
     }
 }
 
-/// What a build lists among its capabilities: the settings, and the downloads where the
-/// download engine is inside.
+/// What the engine lists among its capabilities: the settings and the downloads.
 fn capabilities() -> Vec<Capability> {
-    if cfg!(feature = "engine") {
-        vec![Capability::Settings, Capability::Downloads]
-    } else {
-        vec![Capability::Settings]
-    }
+    vec![Capability::Settings, Capability::Downloads]
 }
 
 #[test]
@@ -222,11 +216,11 @@ fn malformed_requests_get_specific_errors() {
     host.shutdown();
 }
 
-/// The methods a build without the download engine answers. The others are words of the
-/// protocol since step 4 of Phase 5A; the service that answers them is in the build with the
-/// engine inside since step 5 (`tests/downloads.rs`).
-#[cfg(not(feature = "engine"))]
-const SERVED: &[&str] = &[
+/// The methods the protocol had before the downloads came into it: the handshake, the question
+/// about the engine, the settings and the subscriptions. Each has tests of its own in this
+/// file. The others came with step 4 of Phase 5A, and the service that answers them is tested
+/// in `tests/downloads.rs`.
+const BEFORE_THE_DOWNLOADS: &[&str] = &[
     method::ENGINE_HELLO,
     method::ENGINE_INFO,
     method::SETTINGS_GET,
@@ -235,8 +229,7 @@ const SERVED: &[&str] = &[
     method::EVENTS_UNSUBSCRIBE,
 ];
 
-/// Parameters that each method of the protocol takes.
-#[cfg(not(feature = "engine"))]
+/// Parameters that each of the other methods of the protocol takes.
 fn parameters_of(method_name: &str) -> Value {
     match method_name {
         method::ENGINE_SET_MODE => json!({ "mode": "economy" }),
@@ -257,25 +250,30 @@ fn parameters_of(method_name: &str) -> Value {
     }
 }
 
-#[cfg(not(feature = "engine"))]
+/// The methods that came with the downloads are held to the handshake, to their parameters and
+/// to the role as every method is, and before anything is done.
+///
+/// Until step 11 of Phase 5A a host could be built without the download engine, and this was
+/// asked of that one, which went on to refuse each of them as a method it did not serve. That
+/// build is gone. What it was held to beside that refusal is asked of the host there is.
 #[test]
-fn a_method_this_build_does_not_serve_is_refused_as_unsupported_and_changes_nothing() {
+fn a_method_of_the_downloads_is_held_to_the_handshake_its_parameters_and_the_role() {
     let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
     let browser = host.connect();
 
-    let unserved: Vec<&str> = METHODS
+    let of_the_downloads: Vec<&str> = METHODS
         .iter()
         .map(|spec| spec.name)
-        .filter(|name| !SERVED.contains(name))
+        .filter(|name| !BEFORE_THE_DOWNLOADS.contains(name))
         .collect();
     // Sixteen methods: fourteen of the downloads and two of the engine.
-    assert_eq!(unserved.len(), 16, "{unserved:?}");
+    assert_eq!(of_the_downloads.len(), 16, "{of_the_downloads:?}");
 
     run(async {
         // Before the handshake the answer is the one every request gets.
-        for method_name in &unserved {
+        for method_name in &of_the_downloads {
             let response = call(&client, 1, method_name, parameters_of(method_name)).await;
             assert_eq!(
                 error_code(&response),
@@ -284,30 +282,17 @@ fn a_method_this_build_does_not_serve_is_refused_as_unsupported_and_changes_noth
             );
         }
 
-        let hello: HelloResult = result_of(hello_as(&client, "ui").await);
-        assert_eq!(
-            hello.capabilities,
-            vec![Capability::Settings],
-            "what is not served is not among the capabilities"
-        );
-        for (id, method_name) in (10_u64..).zip(&unserved) {
-            let response = call(&client, id, method_name, parameters_of(method_name)).await;
-            assert_eq!(error_code(&response), ErrorCode::Unsupported, "{method_name}");
-            assert_eq!(response.id, id);
-            let error = response.error.unwrap();
-            assert!(!error.retryable, "{method_name}: asking again would not help");
-            assert_eq!(
-                error.message,
-                format!("this engine build does not serve {method_name}")
-            );
-            // Parameters are judged first, so that a client learns of its own mistake too.
+        assert!(hello_as(&client, "ui").await.ok);
+        for (id, method_name) in (10_u64..).zip(&of_the_downloads) {
+            // Parameters are judged first, so that a client learns of its own mistake.
             let response = call(&client, id, method_name, json!({ "nonsense": true })).await;
             assert_eq!(error_code(&response), ErrorCode::BadRequest, "{method_name}");
+            assert_eq!(response.id, id);
         }
 
-        // A role that may not call a method is told that, and not what the build serves.
+        // A role that may not call a method is told that, and nothing is done for it.
         assert!(hello_as(&browser, "browser").await.ok);
-        for method_name in &unserved {
+        for method_name in &of_the_downloads {
             let response = call(&browser, 2, method_name, parameters_of(method_name)).await;
             assert_eq!(
                 error_code(&response),
@@ -316,85 +301,16 @@ fn a_method_this_build_does_not_serve_is_refused_as_unsupported_and_changes_noth
             );
         }
 
-        // The engine still answers what it serves: asking for the end of the engine did not
-        // end it.
-        let settings: Settings = result_of(call(&client, 90, method::SETTINGS_GET, Value::Null).await);
-        assert_eq!(settings, Settings::default());
+        // Nothing of all that was done. No download is on record; the engine is in the mode it
+        // began in, with the settings it began with; and asking for the end of the engine did
+        // not end it.
+        let list: ListResult =
+            result_of(call(&client, 90, method::DOWNLOADS_LIST, json!({ "length": 50 })).await);
+        assert_eq!((list.rows.len(), list.matching), (0, 0));
+        let settings: Settings = result_of(call(&client, 91, method::SETTINGS_GET, Value::Null).await);
+        assert_eq!(settings, settings_at_first());
     });
     host.shutdown();
-}
-
-/// The settings of the download engine are those of an engine that runs downloads. A build
-/// without one says none in `settings.get`, and refuses a patch that names some: as a whole,
-/// so that nothing of a request is written whose other part was not taken.
-#[cfg(not(feature = "engine"))]
-#[test]
-fn an_engine_that_runs_no_downloads_has_no_settings_of_one_and_takes_none() {
-    let folder = test_support::scratch_dir();
-    let host = start_in(folder.path());
-    let client = host.connect();
-    let mut events = client.take_events().unwrap();
-
-    run(async {
-        assert!(hello_as(&client, "ui").await.ok);
-        let subscribed = json!({ "topics": ["settings"] });
-        assert!(call(&client, 2, method::EVENTS_SUBSCRIBE, subscribed).await.ok);
-
-        // The answer has no field for them at all: it is left out, and not null.
-        let said = call(&client, 3, method::SETTINGS_GET, Value::Null)
-            .await
-            .result
-            .unwrap();
-        assert_eq!(
-            said,
-            json!({ "general": { "theme": "system", "close_button": "tray" } })
-        );
-
-        for (id, patch) in [
-            json!({ "engine": { "mode": "economy" } }),
-            json!({ "engine": {} }),
-            json!({ "general": { "theme": "dark" }, "engine": { "max_active_downloads": 1 } }),
-            json!({ "engine": { "proxy": { "kind": "none" } } }),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let response = call(&client, 10 + id as u64, method::SETTINGS_SET, patch.clone()).await;
-            assert_eq!(error_code(&response), ErrorCode::Unsupported, "{patch}");
-            let error = response.error.unwrap();
-            assert!(!error.retryable, "{patch}: asking again would not help");
-            assert_eq!(
-                error.message,
-                "this engine build runs no downloads and has no settings of a download engine: \
-                 `engine` is not taken"
-            );
-        }
-        // Parameters are judged first, so that a client learns of its own mistake too.
-        let response = call(
-            &client,
-            20,
-            method::SETTINGS_SET,
-            json!({ "engine": { "mode": "turbo" } }),
-        )
-        .await;
-        assert_eq!(error_code(&response), ErrorCode::BadRequest);
-
-        // Nothing of any of them was written, and nobody was told of a change.
-        assert!(next_event(&mut events).await.is_none());
-        let settings: Settings = result_of(call(&client, 21, method::SETTINGS_GET, Value::Null).await);
-        assert_eq!(settings, Settings::default());
-    });
-    host.shutdown();
-
-    // And nothing is in the database for the next run to find.
-    let reopened = start_in(folder.path());
-    let client = reopened.connect();
-    let settings: Settings = run(async {
-        hello_as(&client, "ui").await;
-        result_of(call(&client, 2, method::SETTINGS_GET, Value::Null).await)
-    });
-    assert_eq!(settings, Settings::default());
-    reopened.shutdown();
 }
 
 /// With the download engine inside, every method of the protocol is served: none is refused
@@ -402,7 +318,6 @@ fn an_engine_that_runs_no_downloads_has_no_settings_of_one_and_takes_none() {
 /// brought it was the digest of a completed file on request, until step 9 of Phase 5A; until
 /// step 6 the answers to a download that waits and a new address for one were refused beside
 /// it. Its parameters and the role are judged as those of every method are.
-#[cfg(feature = "engine")]
 #[test]
 fn with_the_engine_inside_every_method_of_the_protocol_is_served() {
     let folder = test_support::scratch_dir();
@@ -446,9 +361,15 @@ fn with_the_engine_inside_every_method_of_the_protocol_is_served() {
     host.shutdown();
 }
 
-#[cfg(not(feature = "engine"))]
+/// Every topic of the protocol is one the engine sends events of, and a word that is no topic
+/// is a malformed request.
+///
+/// Until step 11 of Phase 5A a host could be built without the download engine, and that one
+/// refused the topics of the downloads as ones it did not serve. That build is gone. What its
+/// test asked beside that refusal is asked here: of a word that is no topic, of a request that
+/// is refused, and of leaving a topic that was never joined.
 #[test]
-fn a_topic_this_build_sends_nothing_of_cannot_be_subscribed_to() {
+fn every_topic_of_the_protocol_can_be_followed_and_a_word_that_is_none_cannot() {
     let folder = test_support::scratch_dir();
     let host = start_in(folder.path());
     let client = host.connect();
@@ -457,18 +378,29 @@ fn a_topic_this_build_sends_nothing_of_cannot_be_subscribed_to() {
     run(async {
         assert!(hello_as(&client, "ui").await.ok);
 
-        for topic in ["downloads", "progress"] {
-            let response = call(&client, 2, method::EVENTS_SUBSCRIBE, json!({ "topics": [topic] })).await;
-            assert_eq!(error_code(&response), ErrorCode::Unsupported, "{topic}");
-            assert_eq!(
-                response.error.unwrap().message,
-                format!("this engine build sends no events of the topic {topic}")
-            );
+        // Leaving a topic that was never joined is no mistake, whatever the topic.
+        let left = call(
+            &client,
+            2,
+            method::EVENTS_UNSUBSCRIBE,
+            json!({ "topics": ["downloads", "progress", "settings"] }),
+        )
+        .await;
+        assert_eq!(left.result.unwrap(), json!({ "topics": [] }));
+
+        // A word that is no topic is a malformed request, alone and beside a topic there is.
+        for topics in [json!(["queues"]), json!(["settings", "queues"])] {
+            let response = call(
+                &client,
+                3,
+                method::EVENTS_SUBSCRIBE,
+                json!({ "topics": topics.clone() }),
+            )
+            .await;
+            assert_eq!(error_code(&response), ErrorCode::BadRequest, "{topics}");
         }
-        // A request that names such a topic beside one that is served changes nothing.
-        let mixed = json!({ "topics": ["settings", "downloads"] });
-        let response = call(&client, 3, method::EVENTS_SUBSCRIBE, mixed).await;
-        assert_eq!(error_code(&response), ErrorCode::Unsupported);
+        // The refused requests subscribed to nothing: not to the topic that was named beside
+        // the word either.
         let subscribed = call(&client, 4, method::EVENTS_UNSUBSCRIBE, json!({ "topics": [] })).await;
         assert_eq!(subscribed.result.unwrap(), json!({ "topics": [] }));
         assert!(
@@ -486,24 +418,27 @@ fn a_topic_this_build_sends_nothing_of_cannot_be_subscribed_to() {
             "the refused request subscribed to nothing"
         );
 
-        // Leaving a topic that was never joined is no mistake, whatever the topic.
-        let left = call(
-            &client,
-            6,
-            method::EVENTS_UNSUBSCRIBE,
-            json!({ "topics": ["downloads", "progress", "settings"] }),
-        )
-        .await;
-        assert_eq!(left.result.unwrap(), json!({ "topics": [] }));
-        // A word that is no topic is a malformed request, as before.
-        let response = call(
-            &client,
-            7,
-            method::EVENTS_SUBSCRIBE,
-            json!({ "topics": ["queues"] }),
-        )
-        .await;
-        assert_eq!(error_code(&response), ErrorCode::BadRequest);
+        // Each topic of the protocol can be followed, one by one and all at once.
+        for topic in Topic::ALL {
+            let follows: TopicsResult = result_of(
+                call(
+                    &client,
+                    6,
+                    method::EVENTS_SUBSCRIBE,
+                    json!({ "topics": [topic.as_str()] }),
+                )
+                .await,
+            );
+            assert!(follows.topics.contains(topic), "{topic:?}: {follows:?}");
+        }
+        let all: Vec<&str> = Topic::ALL.iter().map(|topic| topic.as_str()).collect();
+        let follows: TopicsResult =
+            result_of(call(&client, 7, method::EVENTS_SUBSCRIBE, json!({ "topics": all })).await);
+        let mut followed = follows.topics;
+        followed.sort_by_key(|topic| topic.as_str());
+        let mut every = Topic::ALL.to_vec();
+        every.sort_by_key(|topic| topic.as_str());
+        assert_eq!(followed, every);
     });
     host.shutdown();
 }
@@ -634,12 +569,7 @@ fn an_empty_patch_changes_nothing_and_announces_nothing() {
         // A patch whose parts name nothing is as empty as one without parts.
         let patch = json!({ "general": {}, "engine": { "clear": [] } });
         let response = call(&client, 4, method::SETTINGS_SET, patch).await;
-        if cfg!(feature = "engine") {
-            assert_eq!(result_of::<Settings>(response), settings_at_first());
-        } else {
-            // An engine that runs no downloads takes no part for one, however little it says.
-            assert_eq!(error_code(&response), ErrorCode::Unsupported);
-        }
+        assert_eq!(result_of::<Settings>(response), settings_at_first());
         assert!(next_event(&mut events).await.is_none());
     });
     host.shutdown();
@@ -687,20 +617,15 @@ fn engine_info_reports_the_schema_and_folders_in_use() {
     assert_eq!(info.schema_version, storage::LATEST_SCHEMA_VERSION);
     assert_eq!(info.protocol, 1);
     assert_eq!(info.capabilities, capabilities());
-    // An engine that runs downloads says the mode it is in; one that runs none has none.
-    let mode = cfg!(feature = "engine").then_some(ipc_protocol::ResourceMode::Balanced);
-    assert_eq!(info.mode, mode);
-    // An engine that runs downloads says whether it keeps their users and passwords for its
-    // next run: a host as it starts by itself has the system keep the key, and keeps them
-    // where the system has a way to. An engine that runs no downloads takes none, and says
-    // nothing.
-    #[cfg(feature = "engine")]
+    // The engine says the mode it is in: that of an engine that was told nothing.
+    assert_eq!(info.mode, Some(ResourceMode::Balanced));
+    // It says whether it keeps the users and passwords of downloads for its next run: a host
+    // as it starts by itself has the system keep the key, and keeps them where the system has
+    // a way to.
     assert_eq!(
         info.credentials_kept,
         Some(platform_services::keys::KeyFile::HAS_A_STORE)
     );
-    #[cfg(not(feature = "engine"))]
-    assert_eq!(info.credentials_kept, None);
     // A question about the engine stores nothing: no key was made for it.
     assert!(!expected.key_file().exists());
     // Its database was in order: it has nothing to say of one that was moved aside.
@@ -715,18 +640,27 @@ fn engine_info_reports_the_schema_and_folders_in_use() {
 
 #[test]
 fn an_engine_that_moved_its_database_aside_says_so_for_as_long_as_it_runs() {
+    // A file that SQLite does not read as a database, where the database is to be: with a log
+    // beside it, as a run leaves one that ended without warning, and without one. Either way
+    // the engine starts (docs/roadmap.md, D72).
+    for with_a_log in [true, false] {
+        a_file_that_is_no_database_is_moved_aside_and_said(with_a_log);
+    }
+}
+
+fn a_file_that_is_no_database_is_moved_aside_and_said(with_a_log: bool) {
     let folder = test_support::scratch_dir();
     let paths = paths_in(folder.path());
-    // What a run that ended without warning left behind, and SQLite does not read as a
-    // database: a file of something else, with a log beside it.
     paths.create_all().unwrap();
     let nonsense = vec![0x5A_u8; 3 * 4096];
     std::fs::write(paths.database_file(), &nonsense).unwrap();
-    std::fs::write(
-        format!("{}-wal", paths.database_file().display()),
-        b"what a run left behind",
-    )
-    .unwrap();
+    if with_a_log {
+        std::fs::write(
+            format!("{}-wal", paths.database_file().display()),
+            b"what a run left behind",
+        )
+        .unwrap();
+    }
 
     let host = start_in(folder.path());
     let client = host.connect();

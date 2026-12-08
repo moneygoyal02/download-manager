@@ -6,33 +6,30 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-[features]
-# The keeping of the key of the stored credentials (src/keys.rs; docs/roadmap.md, D50 and D65;
-# docs/security.md, section 8): on Windows the key is sealed by the system's data protection
-# for the user and kept as a file in the application's data folder. With it come `zeroize`,
-# which wipes the key in memory, and the declarations of the three calls that seal, open and
-# give back. The service host asks for the feature together with the download engine; the
-# desktop program is built without it until step 11 of docs/phase-5a-plan.md, so that what it
-# is built from stays what was reviewed for it. After that step the feature goes.
-secrets = ["dep:zeroize", "windows-sys/Win32_Security_Cryptography"]
-
 [dependencies]
 directories = { workspace = true }
 # Reads the one file in which Dropbox names the folders it synchronises (src/cloud.rs).
 serde_json = { workspace = true }
 thiserror = { workspace = true }
-zeroize = { workspace = true, optional = true }
+# Wipes the key of the stored credentials in memory (src/keys.rs; docs/roadmap.md, D50 and D65;
+# docs/security.md, section 8): on Windows the key is sealed by the system's data protection
+# for the user and kept as a file in the application's data folder. Until step 11 of
+# docs/phase-5a-plan.md the keeping of the key stood behind a feature of this crate, `secrets`,
+# which the desktop program was built without for as long as it was built without the download
+# engine. Since that step every program has the engine, and the feature is gone.
+zeroize = { workspace = true }
 
 # Nine calls to Windows that have no safe form in Rust's standard library (docs/roadmap.md, D26,
 # D41 and D50): what a volume can do, marking a file sparse, free space, the processor time of
 # this process, the memory of the system, one value of the user's settings in the registry,
-# where the system's proxy setting is kept, and, with the feature `secrets`, the three with
-# which Windows seals a key for the user, opens it again, and takes back the memory it handed
-# out. They are made in src/windows.rs and nowhere else. A tenth call, or a feature beyond
-# these, needs a new decision of the owner.
+# where the system's proxy setting is kept, and the three with which Windows seals a key for
+# the user, opens it again, and takes back the memory it handed out. They are made in
+# src/windows.rs and nowhere else. A tenth call, or a feature beyond these, needs a new
+# decision of the owner.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_Registry",

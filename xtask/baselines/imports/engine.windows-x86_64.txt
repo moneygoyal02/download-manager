@@ -4,12 +4,14 @@
 # [libraries]     every library the program is linked against
 # [network]       operating-system networking functions
 # [certificates]  functions of the system's certificate stores and of its own verifier
+# [secrets]       functions with which the system seals data for the user of the machine,
+#                 or keeps a secret for that user
 # [process]       functions that start another program
 # [dynamic]       functions that load code or system components at run time
 # [registry]      functions of the registry of Windows, which holds the settings of the
 #                 system and of the user
 # 
-# Every entry in the last five sections carries the reason it is present. A difference
+# Every entry in the last six sections carries the reason it is present. A difference
 # between this file and a built program fails `cargo xtask audit-binary engine`.
 
 [libraries]
@@ -60,6 +62,8 @@ crypt32.dll!CertFreeCertificateContext       # schannel: releases a certificate 
 crypt32.dll!CertGetEnhancedKeyUsage          # schannel, for rustls-native-certs: keeps only authorities that Windows trusts for identifying servers
 crypt32.dll!CertOpenStore                    # schannel, for rustls-native-certs: opens the current user's store of trusted root authorities, to read it (docs/roadmap.md, D19). The store is never written. Windows' own certificate verifier, which the program was linked with until Phase 4B and never called, is no longer in it: no function that builds or checks a certificate chain is imported
 crypt32.dll!CertVerifyTimeValidity           # schannel, for rustls-native-certs: leaves out authorities whose certificate has expired. Compares dates; contacts nobody
+
+[secrets]
 
 [process]
 

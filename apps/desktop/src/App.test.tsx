@@ -27,11 +27,13 @@ afterEach(() => {
 });
 
 describe("App", () => {
-  it("says plainly that there is no download engine yet, and shows no sample data", async () => {
+  it("says plainly that the window cannot show downloads yet, and shows no sample data", async () => {
     renderApp();
 
     expect(screen.getByRole("heading", { name: "No downloads yet" })).toBeInTheDocument();
-    expect(screen.getByText(/download engine is not part of this build yet/)).toBeInTheDocument();
+    expect(screen.getByText(/this window cannot add or show downloads yet/)).toBeInTheDocument();
+    // Until step 11 of Phase 5A the program had no download engine, and the page said so.
+    expect(screen.queryByText(/not part of this build/)).not.toBeInTheDocument();
     expect(screen.queryByRole("table")).not.toBeInTheDocument();
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
     await screen.findByText(/Engine: connected/);
@@ -71,11 +73,78 @@ describe("App", () => {
 
     const panel = screen.getByRole("region", { name: "Diagnostics" });
     expect(within(panel).getByText("/data/dlm.sqlite3")).toBeInTheDocument();
-    expect(within(panel).getByText("settings")).toBeInTheDocument();
+    expect(within(panel).getByText("settings, downloads")).toBeInTheDocument();
     expect(within(panel).getByText("9.9.9")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Diagnostics" })).toHaveAttribute(
       "aria-current",
       "page",
+    );
+  });
+
+  /** The value the diagnostics panel shows beside a label. */
+  function valueOf(panel: HTMLElement, label: string): string | null {
+    const term = within(panel).queryByText(label, { selector: "dt" });
+    return term?.nextElementSibling?.textContent ?? null;
+  }
+
+  async function openDiagnostics(engine: FakeEngine): Promise<HTMLElement> {
+    renderApp(engine);
+    await screen.findByText(/Engine: connected/);
+    await userEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
+    return screen.getByRole("region", { name: "Diagnostics" });
+  }
+
+  it("reports the download engine: that it is there, its mode, and whether sign-ins are kept", async () => {
+    const panel = await openDiagnostics(new FakeEngine());
+
+    expect(valueOf(panel, "Download engine")).toBe("Part of this program");
+    expect(valueOf(panel, "Resource mode")).toBe("Balanced");
+    expect(valueOf(panel, "Sign-ins of downloads")).toBe(
+      "Stored on this computer, sealed for your user account",
+    );
+    // Its database was in order: nothing is said of one that was moved aside.
+    expect(valueOf(panel, "Earlier database, moved aside")).toBeNull();
+    expect(within(panel).queryByRole("note")).not.toBeInTheDocument();
+  });
+
+  it("shows the mode the engine says it is in, and not one of its own", async () => {
+    const engine = new FakeEngine();
+    engine.info = { ...engine.info, mode: "economy", credentials_kept: false };
+    const panel = await openDiagnostics(engine);
+
+    expect(valueOf(panel, "Resource mode")).toBe("Economy");
+    expect(valueOf(panel, "Sign-ins of downloads")).toBe(
+      "Not stored on this system: held in memory until the engine stops",
+    );
+  });
+
+  it("does not invent a download engine for an engine that reports none", async () => {
+    const engine = new FakeEngine();
+    engine.info = {
+      engine_version: "9.9.9",
+      protocol: 1,
+      capabilities: ["settings"],
+      schema_version: 1,
+      paths: engine.info.paths,
+    };
+    const panel = await openDiagnostics(engine);
+
+    expect(valueOf(panel, "Capabilities")).toBe("settings");
+    expect(valueOf(panel, "Download engine")).toBe("Not part of this program");
+    // What such an engine leaves out is left out here: no mode and no word on sign-ins.
+    expect(valueOf(panel, "Resource mode")).toBeNull();
+    expect(valueOf(panel, "Sign-ins of downloads")).toBeNull();
+  });
+
+  it("says where a database was moved to, when the engine moved one aside at its start", async () => {
+    const engine = new FakeEngine();
+    const aside = `${engine.info.paths.database_file}.damaged-1`;
+    engine.info = { ...engine.info, database_moved_aside: aside };
+    const panel = await openDiagnostics(engine);
+
+    expect(valueOf(panel, "Earlier database, moved aside")).toBe(aside);
+    expect(within(panel).getByRole("note")).toHaveTextContent(
+      /could not read its database when it started.*Downloaded files are where they were/,
     );
   });
 

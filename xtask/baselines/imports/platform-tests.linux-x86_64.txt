@@ -1,0 +1,41 @@
+# What `platform-tests` imports from the operating system on linux-x86_64.
+# Written by hand, from baselines that were recorded and reviewed, for a system the file could
+# not be recorded on. Not confirmed yet: the first audit that passes on that system confirms it.
+# 
+# [libraries]     every library the program is linked against
+# [network]       operating-system networking functions
+# [certificates]  functions of the system's certificate stores and of its own verifier
+# [secrets]       functions with which the system seals data for the user of the machine,
+#                 or keeps a secret for that user
+# [process]       functions that start another program
+# [dynamic]       functions that load code or system components at run time
+# [registry]      functions of the registry of Windows, which holds the settings of the
+#                 system and of the user
+# 
+# Every entry in the last six sections carries the reason it is present. A difference
+# between this file and a built program fails `cargo xtask audit-binary platform-tests`.
+
+[libraries]
+ld-linux-x86-64.so.2
+libc.so.6
+libgcc_s.so.1
+
+[network]
+libc.so.6!recv        # Rust standard library: reads from a socket. The only socket this program can have is an end of the pair below (see socketpair)
+libc.so.6!recvmsg     # Rust standard library: the parent takes the descriptor its child sends over the pair below (see socketpair)
+libc.so.6!sendmsg     # Rust standard library: the child sends that descriptor (see socketpair)
+libc.so.6!socketpair  # Rust standard library, for Rust's test harness, which can run a test in a child process: where it starts a program on Linux, the child hands a descriptor to its parent over a pair of sockets that exists inside the two processes and nowhere else. An empty test program imports the four functions of this section. With them alone nothing can be opened to another machine, no port can be listened on and no name can be looked up: `socket`, `connect`, `bind`, `listen` and `getaddrinfo` are not imported
+
+[certificates]
+
+[secrets]
+
+[process]
+libc.so.6!execvp        # Rust standard library: with fork, the child becomes the program that was to be started (see posix_spawnp)
+libc.so.6!fork          # Rust standard library's other way of starting a program, for what posix_spawnp cannot do (see posix_spawnp)
+libc.so.6!posix_spawnp  # Rust's test harness, which can run a test in a child process, through the standard library's way of starting a program. An empty test program imports it; a program that starts nothing, such as the engine program, does not. No project crate starts programs
+
+[dynamic]
+libc.so.6!dlsym  # Rust standard library: looks up by name functions of the C library that an older version of it lacks, and uses them only where they are there. A plain Rust program imports it
+
+[registry]

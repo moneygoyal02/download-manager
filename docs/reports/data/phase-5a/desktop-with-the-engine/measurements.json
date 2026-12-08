@@ -1,0 +1,161 @@
+{
+    "environment":  {
+                        "measured_at_local":  "2026-12-08 10:13:29 +05:30",
+                        "program":  "C:\\download-manager\\target\\release\\dlm-desktop.exe",
+                        "program_bytes":  16876544,
+                        "program_sha256":  "6cd6c29ebc936a52da484e886eb616cc10d14d359953cd39f741d96669a8695f",
+                        "program_built_local":  "2026-12-08 10:07:13",
+                        "source_commit":  "1ec1205",
+                        "source_files_not_committed":  40,
+                        "operating_system":  "Microsoft Windows 11 Pro build 26300",
+                        "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                        "logical_processors":  16,
+                        "memory_gb":  31.7,
+                        "power":  "mains",
+                        "webview_runtime":  "WebView2 158.0.4370.61",
+                        "starts":  10,
+                        "settle_seconds_before_idle":  60,
+                        "idle_minutes_per_state":  10,
+                        "network_log_minutes":  5,
+                        "note":  "Other programs were running on this machine while it was measured."
+                    },
+    "startup":  {
+                    "launch_to_process_start_ms":  {
+                                                       "count":  10,
+                                                       "min":  28,
+                                                       "median":  50,
+                                                       "mean":  54.7,
+                                                       "max":  93
+                                                   },
+                    "engine_ready_ms":  {
+                                            "count":  10,
+                                            "min":  42.8,
+                                            "median":  68.8,
+                                            "mean":  75.2,
+                                            "max":  114
+                                        },
+                    "window_created_ms":  {
+                                              "count":  10,
+                                              "min":  1000.4,
+                                              "median":  1354.4,
+                                              "mean":  1377.6,
+                                              "max":  1798
+                                          },
+                    "page_loaded_ms":  {
+                                           "count":  10,
+                                           "min":  1073.8,
+                                           "median":  1512.1,
+                                           "mean":  1514.6,
+                                           "max":  1950
+                                       },
+                    "interface_ready_ms":  {
+                                               "count":  10,
+                                               "min":  1151.5,
+                                               "median":  1662.6,
+                                               "mean":  1634.7,
+                                               "max":  2093
+                                           },
+                    "window_seen_by_script_ms":  {
+                                                     "count":  10,
+                                                     "min":  428,
+                                                     "median":  811.5,
+                                                     "mean":  1038.4,
+                                                     "max":  2822
+                                                 }
+                },
+    "idle":  [
+                 {
+                     "state":  "window open",
+                     "seconds":  600.5,
+                     "readings":  21,
+                     "shell_cpu_seconds":  0.016,
+                     "webview_cpu_seconds":  0.453,
+                     "shell_cpu_percent_of_one_core":  0.003,
+                     "webview_cpu_percent_of_one_core":  0.075,
+                     "shell_private_working_set_mb":  9,
+                     "webview_private_working_set_mb":  99.3,
+                     "shell_private_bytes_mb":  10.8,
+                     "webview_private_bytes_mb":  162.8,
+                     "processes":  7,
+                     "processes_most":  7,
+                     "threads":  160,
+                     "handles":  3295,
+                     "netstat_readings":  1265,
+                     "sockets_seen":  [
+                                          "webview browser: TCP to 40.104.66.66:443 ESTABLISHED (in 103 of 1265 readings; at most 2 at once)"
+                                      ],
+                     "system_processor_load_percent":  26.2
+                 },
+                 {
+                     "state":  "window minimised",
+                     "seconds":  600.5,
+                     "readings":  21,
+                     "shell_cpu_seconds":  0,
+                     "webview_cpu_seconds":  0.062,
+                     "shell_cpu_percent_of_one_core":  0,
+                     "webview_cpu_percent_of_one_core":  0.01,
+                     "shell_private_working_set_mb":  9,
+                     "webview_private_working_set_mb":  97.9,
+                     "shell_private_bytes_mb":  10.7,
+                     "webview_private_bytes_mb":  161.2,
+                     "processes":  7,
+                     "processes_most":  7,
+                     "threads":  154,
+                     "handles":  3278,
+                     "netstat_readings":  1268,
+                     "sockets_seen":  [
+
+                                      ],
+                     "system_processor_load_percent":  17
+                 },
+                 {
+                     "state":  "closed to tray",
+                     "seconds":  600.6,
+                     "readings":  21,
+                     "shell_cpu_seconds":  0,
+                     "webview_cpu_seconds":  0,
+                     "shell_cpu_percent_of_one_core":  0,
+                     "webview_cpu_percent_of_one_core":  0,
+                     "shell_private_working_set_mb":  9,
+                     "webview_private_working_set_mb":  0,
+                     "shell_private_bytes_mb":  10.9,
+                     "webview_private_bytes_mb":  0,
+                     "processes":  1,
+                     "processes_most":  1,
+                     "threads":  29,
+                     "handles":  337,
+                     "netstat_readings":  1313,
+                     "sockets_seen":  [
+
+                                      ],
+                     "system_processor_load_percent":  18.2
+                 }
+             ],
+    "network_log":  {
+                        "minutes":  5,
+                        "events":  301,
+                        "unreadable_events":  0,
+                        "names_looked_up":  [
+
+                                            ],
+                        "connections_attempted":  [
+
+                                                  ],
+                        "sends":  [
+
+                                  ],
+                        "requests":  [
+                                         {
+                                             "times":  2,
+                                             "address":  "https://config.edge.skype.com/config/v1/Edge/158.0.4370.61",
+                                             "outcome":  "ERR_PROXY_CONNECTION_FAILED"
+                                         },
+                                         {
+                                             "times":  1,
+                                             "address":  "https://edge.microsoft.com/componentupdater/api/v1/update",
+                                             "outcome":  "ERR_PROXY_CONNECTION_FAILED"
+                                         }
+                                     ],
+                        "requests_not_failed":  0
+                    }
+}

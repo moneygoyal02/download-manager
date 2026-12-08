@@ -681,7 +681,6 @@ async fn the_downloads_that_wait_for_one_answer_are_found_together() {
 }
 
 /// What needs the cipher: the user and the password of the proxy.
-#[cfg(feature = "secrets")]
 mod with_a_key {
     use super::*;
     use crate::secret_tests::{folder_holds, key, open_with, sealed_rows};

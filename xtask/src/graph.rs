@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::listfile;
 use crate::process;
 use crate::report::Check;
-use crate::workspace::{Member, Workspace};
+use crate::workspace::{Dependency, Member, Workspace};
 
 const REVIEWED_LIST: &str = "xtask/baselines/library-dependencies.txt";
 const SHELL_LIST: &str = "xtask/baselines/shell-network-libraries.txt";
@@ -22,6 +22,10 @@ const SHELL_TARGETS: &[&str] = &[
 
 /// Runtimes whose networking is an optional feature. In the shell their features are pinned, so
 /// that a feature switched on by a dependency is noticed.
+///
+/// The libraries the download engine opens its connections with are held to something narrower
+/// there, since step 11 of Phase 5A, when the engine came into the shell: the features that were
+/// reviewed for `network-manager` and no others ([`beyond_the_engine`]).
 const PINNED_IN_SHELL: &[&str] = &["tokio"];
 
 /// Which crates of this repository each crate may depend on (section 4, rules 1 to 4 and 11).
@@ -594,6 +598,30 @@ fn library_problems(
     problems
 }
 
+/// What a manifest asks of one dependency: the features in the line of the dependency, its default
+/// features where the line leaves them on, and what the features of the crate itself switch on in
+/// it. `tokio/net` in the table of features asks tokio for `net` as the line of the dependency
+/// would, and so does `tokio?/net`, which asks for it wherever the dependency is there.
+///
+/// Until step 11 of Phase 5A only the line was read. `service-host` asked tokio for `net` through
+/// its feature `engine` then, and the rule that only `network-manager` may ask for it did not see
+/// that.
+fn asked_of(dependency: &Dependency, table: &BTreeMap<String, Vec<String>>) -> BTreeSet<String> {
+    let mut asked: BTreeSet<String> = dependency.features.iter().cloned().collect();
+    if dependency.uses_default_features {
+        asked.insert("default".to_owned());
+    }
+    let named = dependency.rename.as_deref().unwrap_or(&dependency.name);
+    for switched_on in table.values().flatten() {
+        if let Some((of, feature)) = switched_on.split_once('/')
+            && of.strip_suffix('?').unwrap_or(of) == named
+        {
+            asked.insert(feature.to_owned());
+        }
+    }
+    asked
+}
+
 /// The features a crate asks for in its own manifest, for the crates whose features the list pins.
 ///
 /// When a crate is built on `network-manager`, the features of shared crates are the union of both,
@@ -614,10 +642,7 @@ fn declared_feature_problems(member: &Member<'_>, reviewed: &Reviewed<'_>, seen:
             continue;
         }
         let allowed: BTreeSet<String> = entry.values().into_iter().collect();
-        let mut asked: BTreeSet<String> = dependency.features.iter().cloned().collect();
-        if dependency.uses_default_features {
-            asked.insert("default".to_owned());
-        }
+        let asked = asked_of(dependency, &member.package.features);
         let extra: Vec<&str> = asked.difference(&allowed).map(String::as_str).collect();
         if !extra.is_empty() {
             problems.push(format!(
@@ -729,6 +754,10 @@ pub fn shell_network_libraries(workspace: &Workspace) -> Result<Check, String> {
         }
     }
 
+    // What was reviewed for the one crate that opens connections, by itself.
+    let reviewed = listfile::read(&workspace.root.join(REVIEWED_LIST))?;
+    let of_the_engine = listfile::section(&reviewed, NETWORK_CRATE);
+
     for target in SHELL_TARGETS {
         let graph = resolved_graph(workspace, SHELL, target, true)?;
         let recorded = listfile::section(&entries, target);
@@ -738,6 +767,9 @@ pub fn shell_network_libraries(workspace: &Workspace) -> Result<Check, String> {
             .cloned()
             .collect();
         for problem in shell_differences(&graph, &recorded) {
+            check.problem(format!("{target}: {problem}"));
+        }
+        for problem in beyond_the_engine(&graph, &of_the_engine) {
             check.problem(format!("{target}: {problem}"));
         }
         check.note(format!(
@@ -792,6 +824,46 @@ fn shell_differences(
         } else if !is_watched_in_shell(name) {
             problems.push(format!(
                 "{name} is recorded in {SHELL_LIST} but is not a network-capable library"
+            ));
+        }
+    }
+    problems
+}
+
+/// The network-capable libraries of the shell that are the download engine's, and are built
+/// there with a feature that was not reviewed for `network-manager`.
+///
+/// The engine inside the desktop program is to be the engine that was reviewed and tested by
+/// itself. In a build of the shell the features of a crate are those of every crate that asks
+/// for it, so a library of the desktop framework could switch on, in a library of the engine,
+/// what `network-manager` does not ask for: a server in the HTTP library, or another provider
+/// of cryptography in the TLS library. The record of the shell cannot take that: what the
+/// engine's libraries may be built with is written in one place, the section of
+/// `network-manager` in the reviewed list. Tokio is the exception, because the desktop
+/// framework has a use of its own for it: its features in the shell are pinned in the record
+/// of the shell.
+fn beyond_the_engine(
+    graph: &BTreeMap<String, BTreeSet<String>>,
+    of_the_engine: &BTreeMap<&str, &listfile::Entry>,
+) -> Vec<String> {
+    let mut problems = Vec::new();
+    for (name, features) in graph {
+        if !is_watched_in_shell(name) || PINNED_IN_SHELL.contains(&name.as_str()) {
+            continue;
+        }
+        let Some(entry) = of_the_engine.get(name.as_str()) else {
+            continue;
+        };
+        if entry.value.is_none() {
+            continue;
+        }
+        let reviewed: BTreeSet<String> = entry.values().into_iter().collect();
+        let extra: Vec<&str> = features.difference(&reviewed).map(String::as_str).collect();
+        if !extra.is_empty() {
+            problems.push(format!(
+                "{name} is built with features that were not reviewed for {NETWORK_CRATE}: {}. In the shell the \
+                 libraries of the engine are what they are in the engine: {REVIEWED_LIST}, [{NETWORK_CRATE}]",
+                extra.join(", ")
             ));
         }
     }
@@ -1077,6 +1149,78 @@ mod tests {
         assert!(differences(&graph, unexplained).contains("mio is recorded in"));
         let padded = "[system]\nmio  # the event loop\ntokio = net, rt, sync  # the runtime\nserde  # why\n";
         assert!(differences(&graph, padded).contains("serde is recorded in"));
+    }
+
+    #[test]
+    fn in_the_shell_the_libraries_of_the_engine_are_what_they_are_in_the_engine() {
+        let reviewed = lists(
+            "[network-manager]\n\
+             hyper = client, default, http1  # the HTTP/1.1 protocol, client side only\n\
+             rustls = ring, std, tls12  # TLS\n\
+             tokio = net, rt, sync  # the runtime\n\
+             socket2 = all  # socket options\n\
+             schannel  # the certificate store\n\
+             http  # the types of requests\n",
+        );
+        let of_the_engine = listfile::section(&reviewed, NETWORK_CRATE);
+        let beyond = |graph: &Graph| beyond_the_engine(graph, &of_the_engine).join("\n");
+
+        // The shell as it is: the engine's libraries with the features of the engine, and the
+        // runtime with more, which the record of the shell pins.
+        let shell = graph_of(&[
+            ("hyper", &["client", "default", "http1"]),
+            ("rustls", &["ring", "std", "tls12"]),
+            (
+                "tokio",
+                &["fs", "io-util", "net", "rt", "rt-multi-thread", "sync"],
+            ),
+            ("socket2", &["all"]),
+            ("schannel", &[]),
+            ("http", &["std"]),
+            ("serde", &["derive"]),
+        ]);
+        assert_eq!(beyond(&shell), "");
+        // With fewer features than were reviewed nothing is wrong either.
+        let mut narrower = shell.clone();
+        narrower.insert("hyper".to_owned(), ["client".to_owned()].into());
+        assert_eq!(beyond(&narrower), "");
+
+        // The deliberate violations: a library of the desktop framework switches on a server in
+        // the HTTP library, and another provider of cryptography in the TLS library.
+        let mut serving = shell.clone();
+        serving
+            .entry("hyper".to_owned())
+            .or_default()
+            .extend(["server".to_owned(), "http2".to_owned()]);
+        let problems = beyond(&serving);
+        assert!(
+            problems.contains(
+                "hyper is built with features that were not reviewed for network-manager: http2, server"
+            ),
+            "{problems}"
+        );
+        let mut another_provider = shell.clone();
+        another_provider
+            .entry("rustls".to_owned())
+            .or_default()
+            .insert("aws_lc_rs".to_owned());
+        assert!(
+            beyond(&another_provider).contains(
+                "rustls is built with features that were not reviewed for network-manager: aws_lc_rs"
+            ),
+        );
+
+        // What is not held to this: the runtime, whose features in the shell are pinned in the
+        // record of the shell; a library whose features the list does not pin; and a crate that
+        // cannot open a connection, which is not watched in the shell.
+        let mut others = shell;
+        for name in ["tokio", "schannel", "http"] {
+            others
+                .entry(name.to_owned())
+                .or_default()
+                .insert("more".to_owned());
+        }
+        assert_eq!(beyond(&others), "");
     }
 
     #[test]
@@ -1433,6 +1577,80 @@ signal-hook-registry
             problems.contains("signal-hook-registry is not on the reviewed list (pulled in by storage)"),
             "{problems}"
         );
+    }
+
+    fn a_dependency(name: &str, rename: Option<&str>, features: &[&str], with_defaults: bool) -> Dependency {
+        Dependency {
+            name: name.to_owned(),
+            rename: rename.map(str::to_owned),
+            kind: None,
+            path: None,
+            features: features.iter().map(|feature| (*feature).to_owned()).collect(),
+            uses_default_features: with_defaults,
+        }
+    }
+
+    fn a_table(features: &[(&str, &[&str])]) -> BTreeMap<String, Vec<String>> {
+        features
+            .iter()
+            .map(|(feature, switches_on)| {
+                (
+                    (*feature).to_owned(),
+                    switches_on.iter().map(|entry| (*entry).to_owned()).collect(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn what_a_feature_of_a_crate_switches_on_in_a_dependency_is_asked_for_as_its_line_asks() {
+        let asked = |dependency: &Dependency, table: &BTreeMap<String, Vec<String>>| -> Vec<String> {
+            asked_of(dependency, table).into_iter().collect()
+        };
+        let tokio = a_dependency("tokio", None, &["rt", "sync"], false);
+
+        // The line alone, and the default features where the line leaves them on.
+        assert_eq!(asked(&tokio, &a_table(&[])), ["rt", "sync"]);
+        let with_defaults = a_dependency("tokio", None, &["rt"], true);
+        assert_eq!(asked(&with_defaults, &a_table(&[])), ["default", "rt"]);
+
+        // The deliberate violation, as `service-host` had it until step 11 of Phase 5A: the line
+        // asks for nothing of the network, and a feature of the crate does.
+        let table = a_table(&[
+            (
+                "engine",
+                &[
+                    "dep:download-engine",
+                    "storage/secrets",
+                    "tokio/macros",
+                    "tokio/net",
+                ],
+            ),
+            ("quiet", &[]),
+        ]);
+        assert_eq!(asked(&tokio, &table), ["macros", "net", "rt", "sync"]);
+        // What is switched on only where the dependency is there is asked for too.
+        let table = a_table(&[("spawns", &["tokio?/process"])]);
+        assert_eq!(asked(&tokio, &table), ["process", "rt", "sync"]);
+
+        // What a feature switches on in another dependency, or in the crate itself, is not asked
+        // of this one: not of a crate whose name only begins or ends alike either.
+        let table = a_table(&[(
+            "other",
+            &[
+                "tokio-util/net",
+                "my-tokio/net",
+                "storage/secrets",
+                "net",
+                "dep:tokio",
+            ],
+        )]);
+        assert_eq!(asked(&tokio, &table), ["rt", "sync"]);
+
+        // A dependency that the manifest gives another name is named by that one in the table.
+        let renamed = a_dependency("tokio", Some("runtime"), &["rt"], false);
+        let table = a_table(&[("a", &["runtime/net"]), ("b", &["tokio/process"])]);
+        assert_eq!(asked(&renamed, &table), ["net", "rt"]);
     }
 
     #[test]

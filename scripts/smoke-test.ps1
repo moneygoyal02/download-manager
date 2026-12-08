@@ -4,8 +4,12 @@
 
 .DESCRIPTION
     Covers the life cycle (start, close to the tray, second launch, quit), the two settings and their
-    persistence, and what the diagnostics view reports. The window is read and operated through
+    persistence, and what the diagnostics view reports: since step 11 of Phase 5A that the download
+    engine is part of the program, with the mode it is in. The window is read and operated through
     UI Automation, so the test sees and presses what a screen reader user would.
+
+    No download is added: the window cannot add one yet. So the engine has nothing to do while this
+    runs, and the test opens no connection and needs no network.
 
     The program's window opens and closes several times while this runs. Nothing is installed and
     no elevation is needed. The test changes the two settings and puts them back.
@@ -41,11 +45,33 @@ $startedAt = [DateTime]::UtcNow
 $checks = New-CheckList
 $configuration = Get-ShellConfiguration
 $databaseFile = Join-Path (Get-ApplicationFolder) "data\dlm.sqlite3"
+# The file that carries the lock of the data folder: one engine at a time works on it.
+$lockFile = Join-Path (Get-ApplicationFolder) "data\engine.lock"
 
 function Wait-EngineStatus {
     param($Window)
     return Wait-Until -TimeoutMilliseconds 15000 -IntervalMilliseconds 100 -Condition {
         Get-PageTexts -Window $Window | Where-Object { $_ -like "Engine: connected*" } | Select-Object -First 1
+    }
+}
+
+# Whether a program holds the lock of the data folder: the lock is the system's, on the file that
+# carries it, and a second attempt to take it fails at once while it is held. If nobody holds it the
+# attempt takes it, and lets go of it in the same breath.
+function Test-DataFolderLocked {
+    if (-not (Test-Path -LiteralPath $lockFile)) {
+        return $false
+    }
+    $sharing = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+    $stream = [IO.File]::Open($lockFile, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, $sharing)
+    try {
+        $stream.Lock(0, 1)
+        $stream.Unlock(0, 1)
+        return $false
+    } catch [IO.IOException] {
+        return $true
+    } finally {
+        $stream.Dispose()
     }
 }
 
@@ -94,7 +120,13 @@ try {
         Write-PageDiagnostics -Program $program -Window $window
     }
     $texts = Get-PageTexts -Window $window
-    Add-Check $checks "the page says there is no download engine yet" ($texts -contains "No downloads yet")
+    # Until step 11 of Phase 5A this check was named for a page that said the program had no
+    # download engine. It has one now, and the page says what the window cannot do yet.
+    $cannotYet = @($texts | Where-Object { $_ -like "*this window cannot add or show downloads yet*" }).Count -gt 0
+    Add-Check $checks "the page shows no downloads, and says that the window cannot show any yet" (
+        ($texts -contains "No downloads yet") -and $cannotYet)
+    Add-Check $checks "the page no longer says that the program has no download engine" (
+        @($texts | Where-Object { $_ -like "*not part of this build*" }).Count -eq 0)
 
     # --- Diagnostics -------------------------------------------------------------------------
     Invoke-PageButton -Window $window -Name "Diagnostics"
@@ -104,6 +136,18 @@ try {
     Add-Check $checks "diagnostics report the database in the application's own folder" ($reported -eq $databaseFile) "$reported"
     Add-Check $checks "that folder is not a roaming or synchronised one" ("$reported" -notmatch "Roaming|OneDrive")
     Add-Check $checks "the database file exists where the engine says it is" (Test-Path -LiteralPath $databaseFile)
+    # What the engine with downloads says about itself, as the panel shows it.
+    $said = Get-PageTexts -Window $window
+    Add-Check $checks "diagnostics list the downloads among what the engine can do" ($said -contains "settings, downloads")
+    Add-Check $checks "diagnostics report the download engine as part of the program" (
+        ($said -contains "Download engine") -and ($said -contains "Part of this program"))
+    Add-Check $checks "diagnostics report the mode the engine is in" (
+        ($said -contains "Resource mode") -and ($said -contains "Balanced"))
+    Add-Check $checks "diagnostics say that sign-ins of downloads are kept sealed on this system" (
+        $said -contains "Stored on this computer, sealed for your user account")
+    Add-Check $checks "the engine found its database in order: it says nothing of one that was moved aside" (
+        -not ($said -contains "Earlier database, moved aside"))
+    Add-Check $checks "the engine holds the lock of its data folder while the program runs" (Test-DataFolderLocked)
     Invoke-PageButton -Window $window -Name "Downloads"
 
     # --- The settings must be at their defaults for the rest of the test ----------------------
@@ -192,6 +236,7 @@ try {
     }
     Add-Check $checks "no child process is left" ([bool]$nothingLeft)
     Add-Check $checks "the database was closed cleanly: no write-ahead log remains" (-not (Test-Path -LiteralPath "$databaseFile-wal"))
+    Add-Check $checks "the lock of the data folder is free again when the program has quit" (-not (Test-DataFolderLocked))
 
     # --- Quit with nothing running -----------------------------------------------------------
     $lonely = Start-Program -Arguments @("--quit")

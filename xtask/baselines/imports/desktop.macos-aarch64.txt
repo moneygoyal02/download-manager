@@ -1,15 +1,18 @@
 # What `desktop` imports from the operating system on macos-aarch64.
-# Recorded with `cargo xtask audit-binary desktop --record` and reviewed by a person.
+# Written by hand, from baselines that were recorded and reviewed, for a system the file could
+# not be recorded on. Not confirmed yet: the first audit that passes on that system confirms it.
 # 
 # [libraries]     every library the program is linked against
 # [network]       operating-system networking functions
 # [certificates]  functions of the system's certificate stores and of its own verifier
+# [secrets]       functions with which the system seals data for the user of the machine,
+#                 or keeps a secret for that user
 # [process]       functions that start another program
 # [dynamic]       functions that load code or system components at run time
 # [registry]      functions of the registry of Windows, which holds the settings of the
 #                 system and of the user
 # 
-# Every entry in the last five sections carries the reason it is present. A difference
+# Every entry in the last six sections carries the reason it is present. A difference
 # between this file and a built program fails `cargo xtask audit-binary desktop`.
 
 [libraries]
@@ -23,22 +26,33 @@
 /System/Library/Frameworks/CoreVideo.framework/Versions/A/CoreVideo
 /System/Library/Frameworks/Foundation.framework/Versions/C/Foundation
 /System/Library/Frameworks/QuartzCore.framework/Versions/A/QuartzCore
+/System/Library/Frameworks/Security.framework/Versions/A/Security
 /System/Library/Frameworks/WebKit.framework/Versions/A/WebKit
 /usr/lib/libSystem.B.dylib
 /usr/lib/libiconv.2.dylib
 /usr/lib/libobjc.A.dylib
 
 [network]
-/usr/lib/libSystem.B.dylib!accept      # mio, for tokio's `UnixListener`, used by tauri-plugin-single-instance: the program that runs takes the connection of a later launch on its socket file (see bind)
-/usr/lib/libSystem.B.dylib!bind        # mio, for tokio's `UnixListener`, used by tauri-plugin-single-instance: the first launch of the program makes a socket that is a file, `/tmp/<identifier>_si.sock`, so that a later launch finds the program and hands over to it. Such a socket has no port and no address of a network, and nothing outside this machine can reach it. What arrives on it can ask for two things, to show the window or to quit (apps/desktop/src-tauri/src/shell.rs, `second_launch`). It is the only socket of the program: tokio's `net` feature is compiled in for this alone (xtask/baselines/shell-network-libraries.txt), and `getaddrinfo` is not imported, so the program can look up no name
-/usr/lib/libSystem.B.dylib!connect     # Rust standard library's `UnixStream`, used by tauri-plugin-single-instance: a later launch looks for that socket file, and ends itself when it has found the program running (see bind)
-/usr/lib/libSystem.B.dylib!listen      # mio, for tokio's `UnixListener`: the first launch waits on its socket file for later ones (see bind)
-/usr/lib/libSystem.B.dylib!recv        # mio and the Rust standard library: the program that runs reads what a later launch wrote to the socket file, which is its folder and its arguments (see bind)
-/usr/lib/libSystem.B.dylib!send        # mio and the Rust standard library: write to a connected socket. The only one this program can have is the socket file's: a later launch writes its folder and its arguments to it (see bind)
-/usr/lib/libSystem.B.dylib!setsockopt  # mio and the Rust standard library: on macOS a new socket is told to fail a write to a connection that is gone instead of ending the program with a signal (SO_NOSIGPIPE)
-/usr/lib/libSystem.B.dylib!socket      # mio and the Rust standard library: create the socket of the socket file, on either side (see bind)
+/usr/lib/libSystem.B.dylib!accept       # mio, for tokio's `UnixListener`, used by tauri-plugin-single-instance: the program that runs takes the connection of a later launch on its socket file (see bind)
+/usr/lib/libSystem.B.dylib!bind         # mio, for tokio's `UnixListener`, used by tauri-plugin-single-instance: the first launch of the program makes a socket that is a file, `/tmp/<identifier>_si.sock`, so that a later launch finds the program and hands over to it. Such a socket has no port and no address of a network, and nothing outside this machine can reach it. What arrives on it can ask for two things, to show the window or to quit (apps/desktop/src-tauri/src/shell.rs, `second_launch`). It is the only socket of the program that can take a connection (see listen and accept). Since step 11 of Phase 5A the download engine is inside this program, and socket2 has this call for hyper-util's connector as well: it gives an outgoing socket a local address before it connects, when the connector was told to use one. The engine tells it none (network-manager, wire.rs), so nothing of the engine reaches the call
+/usr/lib/libSystem.B.dylib!connect      # Rust standard library's `UnixStream`, used by tauri-plugin-single-instance: a later launch looks for that socket file, and ends itself when it has found the program running (see bind). Since step 11 of Phase 5A the download engine is inside this program, and its connections are opened here too: socket2 and mio, for hyper-util's connector, open the connection to the source of a download, or to the proxy it is sent through. The address of a source has passed the engine's address rules first (network-manager: session.rs for an address written into the URL, gate.rs for a resolved name), and the address the socket really reached is judged once more before anything is sent on it (connection.rs). A proxy is the one the setting names; where its socket ended up is written into the record of connections
+/usr/lib/libSystem.B.dylib!getaddrinfo  # The download engine, which is inside this program since step 11 of Phase 5A: the Rust standard library, reached from the one permitted place (network-manager, resolver.rs), asks macOS for the addresses of the host of a download. macOS asks the DNS server the user's connection is set up with (docs/architecture.md, section 18.2). Nothing else in the program looks up a name
+/usr/lib/libSystem.B.dylib!getpeername  # The download engine, through socket2 and the Rust standard library: the remote address of a connection. The engine reads it the moment a connection exists (network-manager, wire.rs), checks it against its address rules a second time and writes it into its record of connections
+/usr/lib/libSystem.B.dylib!getsockopt   # The download engine, through socket2, mio and the Rust standard library: read whether a connection attempt failed, and socket options
+/usr/lib/libSystem.B.dylib!listen       # mio, for tokio's `UnixListener`: the first launch waits on its socket file for later ones (see bind). The download engine listens on nothing: no code of this project names a socket that could (network-manager, wire.rs, is the one file that names a socket, and it opens outgoing connections only)
+/usr/lib/libSystem.B.dylib!recv         # mio and the Rust standard library: the program that runs reads what a later launch wrote to the socket file, which is its folder and its arguments (see bind); and the download engine reads from its connections
+/usr/lib/libSystem.B.dylib!send         # mio and the Rust standard library: write to a connected socket: a later launch writes its folder and its arguments to the socket file (see bind), and the download engine writes to its connections. What the engine sends is the head of a GET or HEAD request, and what a proxy and TLS need before it: a request with a body cannot be sent on a connection of the engine (network-manager, wire.rs)
+/usr/lib/libSystem.B.dylib!setsockopt   # mio and the Rust standard library: on macOS a new socket is told to fail a write to a connection that is gone instead of ending the program with a signal (SO_NOSIGPIPE). The download engine, through socket2 and mio: that option on its own sockets, and TCP_NODELAY, which the connector switches on (network-manager, wire.rs)
+/usr/lib/libSystem.B.dylib!shutdown     # The download engine, through mio and the Rust standard library: end a connection in an orderly way
+/usr/lib/libSystem.B.dylib!socket       # mio and the Rust standard library: create the socket of the socket file, on either side (see bind). The download engine, through socket2, for hyper-util's connector: creates the socket of an outgoing connection
 
 [certificates]
+/System/Library/Frameworks/Security.framework/Versions/A/Security!SecCertificateCopyData             # The download engine, which is inside this program since step 11 of Phase 5A: security-framework, for rustls-native-certs: the bytes of one certificate of the list below, which is what rustls is given as an authority
+/System/Library/Frameworks/Security.framework/Versions/A/Security!SecCopyErrorMessageString          # security-framework: the words of macOS for the status of a call that failed, for the message of the error. It is given a number and returns text
+/System/Library/Frameworks/Security.framework/Versions/A/Security!SecTrustSettingsCopyCertificates   # security-framework, for rustls-native-certs: lists the certificates that carry trust settings of the user, of the administrator and of the system, to read them (docs/roadmap.md, D19). Nothing is written, and nothing else of a keychain, such as a password or a key, is asked for: no function of the keychain is imported, and the section below is empty
+/System/Library/Frameworks/Security.framework/Versions/A/Security!SecTrustSettingsCopyTrustSettings  # security-framework, for rustls-native-certs: reads what those settings say about one certificate, so that only authorities trusted as roots are kept. The verifier of macOS (`SecTrustEvaluateWithError` and its like) is not imported: rustls builds and checks every certificate chain itself
+
+[secrets]
 
 [process]
 /usr/lib/libSystem.B.dylib!execvp        # Rust standard library: with fork, the child becomes the program that was to be started (see posix_spawnp)

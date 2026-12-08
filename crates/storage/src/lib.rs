@@ -19,7 +19,6 @@
 //! ([`Database::watch_downloads`]): the thread that writes says so after each write, in the order
 //! of the writes, which is the only order in which two changes to one download can be told apart.
 
-#[cfg(feature = "secrets")]
 mod cipher;
 mod connection;
 mod downloads;
@@ -40,7 +39,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use ipc_protocol::{AttentionKind, ErrorCode, Priority, Settings, SettingsPatch};
 use tokio::sync::mpsc;
 
-#[cfg(feature = "secrets")]
 pub use cipher::SecretKey;
 pub use downloads::{
     DownloadPatch, DownloadRecord, DownloadRow, Durability, NewDownload, Recovered, ReferenceDigest,
@@ -124,7 +122,6 @@ impl Database {
     /// # Errors
     ///
     /// If the cipher does not take the key.
-    #[cfg(feature = "secrets")]
     pub fn use_key(&self, key: &SecretKey) -> Result<(), StorageError> {
         let sealer: Arc<dyn Seal> = Arc::new(cipher::Sealer::new(key)?);
         *self.sealer.lock().unwrap_or_else(PoisonError::into_inner) = Some(sealer);
@@ -571,7 +568,6 @@ mod event_tests;
 #[cfg(test)]
 mod list_tests;
 #[cfg(test)]
-#[cfg(feature = "secrets")]
 mod secret_tests;
 #[cfg(test)]
 mod service_tests;

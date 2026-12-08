@@ -6,9 +6,7 @@
 //! bytes, a row of `download_secrets` or of `engine_secrets`. No other table, no event and no
 //! log line of this crate holds one, and nothing here prints one.
 //!
-//! What seals and opens is the cipher of `cipher.rs`, which is part of this crate only where it
-//! is built with its feature `secrets`: the desktop program is built without it until it has
-//! the engine inside (docs/architecture.md, section 4). This file is the rest: the two fields,
+//! What seals and opens is the cipher of `cipher.rs`. This file is the rest: the two fields,
 //! the row a sealed value belongs to, and the statements that write and read the two tables. A
 //! database that has not been given a key seals nothing and opens nothing, and says so
 //! ([`StorageError::NoKey`]): nothing is ever stored as it was given.
@@ -26,8 +24,7 @@ pub const SECRET_FIELD_LIMIT: usize = 16 * 1024;
 
 /// A user and a password. One of the two may be empty.
 ///
-/// It does not print what it holds. Where this crate is built with the cipher, both texts are
-/// wiped when the value is let go of.
+/// It does not print what it holds, and both texts are wiped when the value is let go of.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Credentials {
     pub user: String,
@@ -49,7 +46,6 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
-#[cfg(feature = "secrets")]
 impl Drop for Credentials {
     fn drop(&mut self) {
         use zeroize::Zeroize;

@@ -68,6 +68,23 @@ describe("app store", () => {
     expect(store.getState().settingsError).toBeNull();
   });
 
+  it("keeps what the engine says of its own settings when a setting of the window changes", async () => {
+    const { store } = setup();
+    await store.getState().start();
+    expect(store.getState().settings?.engine?.mode).toBe("balanced");
+
+    await store.getState().updateSettings({ general: { close_button: "quit" } });
+
+    expect(store.getState().settings?.general.close_button).toBe("quit");
+    expect(store.getState().settings?.engine).toEqual({
+      mode: "balanced",
+      proxy: { kind: "system" },
+      changed_source: "start_over",
+      history: { days: 30, entries: 10000 },
+      snapshots: true,
+    });
+  });
+
   it("keeps the previous settings and records the reason when a change is refused", async () => {
     const { engine, store } = setup();
     await store.getState().start();

@@ -1,0 +1,51 @@
+# What `platform-tests` imports from the operating system on windows-x86_64.
+# Recorded with `cargo xtask audit-binary platform-tests --record` and reviewed by a person.
+# 
+# [libraries]     every library the program is linked against
+# [network]       operating-system networking functions
+# [certificates]  functions of the system's certificate stores and of its own verifier
+# [secrets]       functions with which the system seals data for the user of the machine,
+#                 or keeps a secret for that user
+# [process]       functions that start another program
+# [dynamic]       functions that load code or system components at run time
+# [registry]      functions of the registry of Windows, which holds the settings of the
+#                 system and of the user
+# 
+# Every entry in the last six sections carries the reason it is present. A difference
+# between this file and a built program fails `cargo xtask audit-binary platform-tests`.
+
+[libraries]
+advapi32.dll
+api-ms-win-core-synch-l1-2-0.dll
+api-ms-win-crt-heap-l1-1-0.dll
+api-ms-win-crt-locale-l1-1-0.dll
+api-ms-win-crt-math-l1-1-0.dll
+api-ms-win-crt-runtime-l1-1-0.dll
+api-ms-win-crt-stdio-l1-1-0.dll
+api-ms-win-crt-string-l1-1-0.dll
+bcryptprimitives.dll
+combase.dll
+crypt32.dll
+kernel32.dll
+ntdll.dll
+shell32.dll
+userenv.dll
+vcruntime140.dll
+
+[network]
+
+[certificates]
+
+[secrets]
+crypt32.dll!CryptProtectData    # platform-services (windows.rs, the seventh of its nine calls to Windows; docs/roadmap.md, D50): has Windows seal the key of the stored credentials for the user who runs the program, on this machine. Windows is told to show nothing for it and to fail where it would have to (CRYPTPROTECT_UI_FORBIDDEN). The call stores nothing: what it hands back is kept as a file in the application's data folder (keys.rs)
+crypt32.dll!CryptUnprotectData  # platform-services (windows.rs, the eighth): opens that key again, for the same user on the same machine and for nobody else. With the one above this is everything the program imports from the library of Windows' certificate stores: no function of a certificate or of a store is imported, and none of the credential manager
+
+[process]
+kernel32.dll!CreateProcessW  # Rust's test harness, which can run a test in a child process. An empty test program imports it; a plain Rust program does not. No project crate starts programs
+
+[dynamic]
+kernel32.dll!GetProcAddress  # Rust standard library: looks up optional Windows functions by name. A plain Rust program imports it
+kernel32.dll!LoadLibraryA    # Rust standard library: loads dbghelp.dll to print a backtrace after a panic. A plain Rust program imports it
+
+[registry]
+advapi32.dll!RegGetValueW  # platform-services (windows.rs, the sixth of its calls to Windows; docs/roadmap.md, D41): reads one value of the current user's Internet settings at a time, where the system's proxy setting is kept. It reads and cannot write, and it is the only function of the registry in this program: no function that opens a key for writing, sets or deletes a value, or reaches the registry of another machine is imported

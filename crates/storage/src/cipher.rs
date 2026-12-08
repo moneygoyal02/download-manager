@@ -12,8 +12,6 @@
 //! - **What is sealed** is a byte that says which form this is, and the user and the password,
 //!   each with its length in front of it. It is held in memory that is wiped.
 //!
-//! This file is compiled with the feature `secrets` of this crate, and with it `ring`.
-//!
 //! A limit that is ring's: the key as the cipher has prepared it for use lies in ring's own
 //! value for as long as the database has the key, and ring does not wipe it.
 

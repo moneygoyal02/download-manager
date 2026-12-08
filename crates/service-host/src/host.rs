@@ -18,13 +18,9 @@ use crate::router::{self, RouterContext, RouterMessage};
 /// what four such requests cause, so that a client which reads its events loses none of them to
 /// a burst. Nothing is set aside for it: an event takes memory while it waits, and no longer.
 const EVENT_QUEUE_CAPACITY: usize = 4096;
-/// How long the end of the host waits for its tasks to end in order.
-#[cfg(not(feature = "engine"))]
-const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
-/// How long the end of the host waits for its tasks to end in order. With the download engine
-/// inside, every download at work hands its bytes to the disk and takes its last checkpoint
-/// first, and the download service waits up to twenty seconds for them.
-#[cfg(feature = "engine")]
+/// How long the end of the host waits for its tasks to end in order. Every download at work
+/// hands its bytes to the disk and takes its last checkpoint first, and the download service
+/// waits up to twenty seconds for them.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(30);
 /// The engine's worker threads are few and fixed. Resource modes change permits, not threads
 /// (docs/download-engine.md, section 16).
@@ -42,14 +38,12 @@ pub struct HostConfig {
     /// start: another mode, a ceiling of the user's own, another way to the sources
     /// (docs/phase-5a-plan.md, section 4.8). A mode that is put in force replaces what a mode
     /// sets, and leaves the rest as it is here.
-    #[cfg(feature = "engine")]
     pub engine: download_engine::EngineConfig,
     /// Who keeps the key under which the user and the password of a download are stored, for
     /// the user of this machine (docs/roadmap.md, D50): the system, with a file in the data
     /// folder ([`crate::keeping::SystemKeeper`]), unless the host is told otherwise. Where
     /// nobody keeps it ([`crate::keeping::NoStore`], and every system but Windows in this
     /// phase), they are held in memory until the engine ends and are stored nowhere.
-    #[cfg(feature = "engine")]
     pub keeper: Arc<dyn crate::keeping::KeyKeeper>,
 }
 
@@ -58,16 +52,13 @@ impl HostConfig {
         let available = std::thread::available_parallelism().map_or(1, std::num::NonZero::get);
         // The system keeps the key, in a file of the data folder, where it has a way to seal
         // one for the user (docs/roadmap.md, D50). Where it has none, nothing is stored.
-        #[cfg(feature = "engine")]
         let keeper = Arc::new(crate::keeping::SystemKeeper::new(paths.key_file()));
         Self {
             paths,
             engine_version: env!("CARGO_PKG_VERSION").to_owned(),
             worker_threads: available.min(MAX_WORKER_THREADS),
             cloud_sync_roots: cloud::cloud_sync_roots(),
-            #[cfg(feature = "engine")]
             engine: download_engine::EngineConfig::default(),
-            #[cfg(feature = "engine")]
             keeper,
         }
     }
@@ -83,9 +74,9 @@ pub enum HostError {
     #[error("could not create the application folders: {0}")]
     Folders(#[source] std::io::Error),
 
-    /// Another engine holds the data folder, or its lock could not be taken. Only a host with
-    /// the download engine inside takes the lock: two engines on the same records would both
-    /// write the same partial files (docs/architecture.md, section 3.5).
+    /// Another engine holds the data folder, or its lock could not be taken: two engines on
+    /// the same records would both write the same partial files (docs/architecture.md,
+    /// section 3.5).
     #[error(transparent)]
     Lock(#[from] LockError),
 
@@ -96,18 +87,16 @@ pub enum HostError {
     Runtime(#[source] std::io::Error),
 }
 
-/// The running engine: its runtime, its database and its command router. With the download
-/// engine inside, also the download service and the lock of the data folder.
+/// The running engine: its runtime, its database, its command router, the download service
+/// and the lock of the data folder.
 pub struct ServiceHost {
     runtime: Option<Runtime>,
     router: mpsc::UnboundedSender<RouterMessage>,
     next_session: AtomicU64,
-    #[cfg(feature = "engine")]
     downloads: Downloads,
 }
 
 /// What the host holds of the download engine.
-#[cfg(feature = "engine")]
 struct Downloads {
     /// Turns true when the download service has ended and the database is closed.
     ended: tokio::sync::watch::Receiver<bool>,
@@ -125,7 +114,6 @@ impl ServiceHost {
         config.paths.create_all().map_err(HostError::Folders)?;
         // Before the database is opened: a second engine on this folder ends here, and has
         // touched nothing of the first one's.
-        #[cfg(feature = "engine")]
         let lock = platform_services::FolderLock::acquire(&config.paths.data_dir)?;
         let database = Arc::new(Database::open(&config.paths.database_file())?);
 
@@ -135,16 +123,15 @@ impl ServiceHost {
         builder
             .worker_threads(config.worker_threads.max(1))
             .thread_name("dlm-engine")
-            .enable_time();
-        // The connections of the download engine are driven by the runtime it runs on. A host
-        // without the engine has no connection, and its runtime drives none.
-        #[cfg(feature = "engine")]
-        builder.enable_io();
+            // Timers, and the part of a runtime that drives connections: those of the download
+            // engine are driven by the runtime it runs on. The runtime switches on what tokio
+            // was built with. This crate asks tokio for no networking (`Cargo.toml`);
+            // `network-manager` does, which opens every connection and is part of every host.
+            .enable_all();
         let runtime = builder.build().map_err(HostError::Runtime)?;
 
         let (router, inbox) = mpsc::unbounded_channel();
 
-        #[cfg(feature = "engine")]
         let (service, ended) = {
             let (requests, asked) = mpsc::unbounded_channel();
             let (say_ended, ended) = tokio::sync::watch::channel(false);
@@ -181,7 +168,6 @@ impl ServiceHost {
             database,
             engine_version: config.engine_version,
             paths: config.paths,
-            #[cfg(feature = "engine")]
             service,
         };
         runtime.spawn(router::run(inbox, context));
@@ -191,7 +177,6 @@ impl ServiceHost {
             runtime: Some(runtime),
             router,
             next_session: AtomicU64::new(1),
-            #[cfg(feature = "engine")]
             downloads: Downloads { ended, _lock: lock },
         })
     }
@@ -210,14 +195,13 @@ impl ServiceHost {
     /// [`ServiceHost::shutdown`], and before it when a client has asked for the engine to shut
     /// down (`engine.shutdown`): whoever hosts the engine waits for it here, and ends when it
     /// turns true. From then on every request is answered as by an engine that is not running.
-    #[cfg(feature = "engine")]
     pub fn ended(&self) -> tokio::sync::watch::Receiver<bool> {
         self.downloads.ended.clone()
     }
 
     /// Stops the engine in order: no new work, the database closed cleanly, then the runtime.
-    /// With the download engine inside, every download at work is ended in order and queued
-    /// again first, as `engine.shutdown` with `pause_all` does it.
+    /// Every download at work is ended in order and queued again first, as `engine.shutdown`
+    /// with `pause_all` does it.
     ///
     /// This waits, so it must be called from an ordinary thread, not from inside a running task.
     pub fn shutdown(mut self) {

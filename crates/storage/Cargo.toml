@@ -6,25 +6,21 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
-[features]
-# The cipher that seals the secrets of the database (src/cipher.rs), and with it `ring` and
-# `zeroize` (docs/phase-5a-plan.md, section 4.6). The service host asks for it together with
-# the download engine. The desktop program is built without the engine until step 11 of that
-# plan, and so without this: what it is built from stays what was reviewed for it. Without the
-# feature the two tables of secrets are there and nothing can be sealed into them. After that
-# step the feature goes.
-secrets = ["dep:ring", "dep:zeroize"]
-
+# `ring` and `zeroize` are the cipher that seals the secrets of the database (src/cipher.rs;
+# docs/phase-5a-plan.md, section 4.6). Until step 11 of that plan the two stood behind a
+# feature of this crate, `secrets`, which the desktop program was built without for as long as
+# it was built without the download engine: what it was built from stayed what had been
+# reviewed for it. Since that step every program has the engine, and the feature is gone.
 [dependencies]
 ipc-protocol = { workspace = true }
-ring = { workspace = true, optional = true }
+ring = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
 tracing = { workspace = true }
-zeroize = { workspace = true, optional = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }

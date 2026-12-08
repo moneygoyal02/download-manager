@@ -5,7 +5,12 @@
 .DESCRIPTION
     Everything the program writes is in one folder below the local application data folder, named
     after the identifier in tauri.conf.json: its database, its logs and its cache, which includes
-    the system WebView's own folder. Downloaded files are never kept there.
+    the system WebView's own folder. Since step 11 of Phase 5A the program holds the download
+    engine, and the folder also holds what the engine keeps: the snapshots of the database, the
+    file that carries the lock of the data folder, the key of stored sign-ins once one is stored,
+    sealed by Windows for the user, and the partial file of a download whose own folder is
+    synchronised by a cloud client, until that download is complete. A completed file is never
+    kept there.
 
     Without arguments the script only lists that folder and the size of each part. With -Remove it
     deletes the folder. It refuses while the program is running, and it never touches anything

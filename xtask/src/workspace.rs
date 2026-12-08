@@ -1,5 +1,6 @@
 //! What the checks need to know about this repository: the cargo workspace and the files in it.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -26,6 +27,9 @@ pub struct Package {
     pub manifest_path: PathBuf,
     pub dependencies: Vec<Dependency>,
     pub targets: Vec<Target>,
+    /// The table of features of the package: each feature, and what it switches on.
+    #[serde(default)]
+    pub features: BTreeMap<String, Vec<String>>,
 }
 
 impl Package {
@@ -53,6 +57,9 @@ impl Package {
 #[derive(Debug, Deserialize)]
 pub struct Dependency {
     pub name: String,
+    /// The name the manifest gives the dependency, where that is not the name of the package.
+    #[serde(default)]
+    pub rename: Option<String>,
     /// `None` for an ordinary dependency, otherwise `"build"` or `"dev"`.
     pub kind: Option<String>,
     /// Set when the dependency is another crate in this repository.

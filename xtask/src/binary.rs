@@ -11,6 +11,17 @@
 //! engine began to read the user's proxy setting there: a program that could change a setting of
 //! the system is not to be taken for one that only reads.
 //!
+//! The functions with which a system seals data for the user of the machine, or keeps a secret
+//! for that user, have one since step 11 of Phase 5A, when the desktop program got the engine and
+//! with it the keeping of the key of the stored credentials (docs/roadmap.md, D50): a program
+//! that could ask the system for a secret it keeps is to show that in its list.
+//!
+//! Two of the audited programs are made of crates that open no connection, and are held to that
+//! here whatever their baselines say: the database layer and the layer of the operating-system
+//! differences, each linked into a program of its own by its unit tests. Until step 11 of Phase
+//! 5A one program stood for both, the tests of the service host, which had no download engine
+//! inside then.
+//!
 //! What this cannot see: functions reached at run time through `LoadLibrary`/`dlopen`, COM or
 //! WinRT activation. Imports that make that possible are recorded under `[dynamic]`, and the
 //! runtime network tests (layer 4) cover what happens through them.
@@ -30,15 +41,18 @@ const USAGE: &str = "\
 usage: cargo xtask audit-binary <program> [--record | --list] [--at <file>]
 
 programs:
-  engine-tests   the engine-side crates linked into one program: the integration tests of
-                 service-host (ipc-protocol, platform-services, storage, service-host)
-  desktop        the desktop program as last built with `pnpm build`. It is not rebuilt here
-  engine         dlm-engine, the harness of the download engine, built here in release mode
-                 without its optional features
+  storage-tests   the database layer by itself: the unit tests of storage, linked into one
+                  program with SQLite, the cipher of the stored credentials and ipc-protocol.
+                  It may import nothing of the network, whatever its baseline says
+  platform-tests  the layer of the operating-system differences by itself: the unit tests of
+                  platform-services, linked into one program. The same holds for it
+  desktop         the desktop program as last built with `pnpm build`. It is not rebuilt here
+  engine          dlm-engine, the harness of the download engine, built here in release mode
+                  without its optional features
 
 --record writes the baseline from what the program imports now. Review the result, give every
-entry under [network], [certificates], [process], [dynamic] and [registry] its reason, and commit
-it.
+entry under [network], [certificates], [secrets], [process], [dynamic] and [registry] its reason,
+and commit it.
 --list prints every function the program imports, library by library, for that review.
 --at <file> audits the desktop program at that place instead of the one in target/release: a
 build that was made into another folder, as it has to be while the program in target/release is
@@ -53,6 +67,9 @@ struct Imports {
     network: BTreeSet<String>,
     /// Functions of the system's certificate libraries: its stores and its own verifier.
     certificates: BTreeSet<String>,
+    /// Functions with which the system seals data for the user of the machine, or keeps a secret
+    /// for that user.
+    secrets: BTreeSet<String>,
     /// Functions that start another program.
     process: BTreeSet<String>,
     /// Functions that load code or system components at run time.
@@ -62,11 +79,12 @@ struct Imports {
 }
 
 impl Imports {
-    fn sections(&self) -> [(&'static str, &BTreeSet<String>); 6] {
+    fn sections(&self) -> [(&'static str, &BTreeSet<String>); 7] {
         [
             ("libraries", &self.libraries),
             ("network", &self.network),
             ("certificates", &self.certificates),
+            ("secrets", &self.secrets),
             ("process", &self.process),
             ("dynamic", &self.dynamic),
             ("registry", &self.registry),
@@ -103,10 +121,10 @@ fn parse(arguments: &[String]) -> Result<Request<'_>, String> {
         }
     }
     let program = match program {
-        Some(name @ ("engine-tests" | "desktop" | "engine")) => name,
+        Some(name @ ("storage-tests" | "platform-tests" | "desktop" | "engine")) => name,
         _ => return Err(USAGE.to_owned()),
     };
-    // The two other programs are built by the audit itself, where cargo puts them.
+    // The other programs are built by the audit itself, where cargo puts them.
     if at.is_some() && program != "desktop" {
         return Err(USAGE.to_owned());
     }
@@ -123,7 +141,8 @@ pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
     let (record, list) = (request.record, request.list);
     let name = request.program;
     let path = match name {
-        "engine-tests" => build_engine_tests(repository)?,
+        "storage-tests" => build_unit_tests(repository, "storage")?,
+        "platform-tests" => build_unit_tests(repository, "platform-services")?,
         "desktop" => built_desktop_program(repository, request.at.as_deref())?,
         _ => build_engine_program(repository)?,
     };
@@ -140,11 +159,14 @@ pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
 
     let imports = read_imports(&path)?;
     // What no program of this project may be linked against is checked first, and also when a
-    // baseline is being recorded: it cannot be reviewed away.
-    let refused = refused_libraries(name, std::env::consts::OS, &imports);
-    if record && !refused.passed() {
+    // baseline is being recorded: it cannot be reviewed away. Neither can what a program of
+    // crates that open no connection imports of the network.
+    let refused = refusals(name, std::env::consts::OS, &imports);
+    if record && refused.iter().any(|check| !check.passed()) {
         let mut report = Report::new();
-        report.add(refused);
+        for check in refused {
+            report.add(check);
+        }
         return report.finish(&format!("audit of {name}"));
     }
     let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
@@ -153,7 +175,7 @@ pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
 
     if record {
         let previous = listfile::read(&baseline_path).unwrap_or_default();
-        let text = render_baseline(name, &platform, &imports, &previous);
+        let text = render_baseline(name, &platform, &imports, &previous, Origin::Recorded);
         if let Some(folder) = baseline_path.parent() {
             std::fs::create_dir_all(folder)
                 .map_err(|error| format!("could not create {}: {error}", folder.display()))?;
@@ -170,7 +192,9 @@ pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
         // record, says whether a library is linked that no baseline may hold, and fails.
         println!("{}", unrecorded(name, &platform, &baseline_relative, &imports));
         let mut report = Report::new();
-        report.add(refused);
+        for check in refused {
+            report.add(check);
+        }
         let what_can_be_said = report.finish(&format!(
             "what can be checked of {name} ({platform}) without a baseline"
         ));
@@ -184,41 +208,100 @@ pub fn audit(repository: &Path, arguments: &[String]) -> Result<(), String> {
         });
     }
     let baseline = listfile::read(&baseline_path)?;
+    let mut comparison = compare(&imports, &baseline, &baseline_relative);
+    if !comparison.passed() {
+        // As for a missing baseline: where the log is all a reviewer has, it shows the whole
+        // file as it would be recorded now, with the reasons that are recorded kept.
+        println!(
+            "{}",
+            differing(name, &platform, &baseline_relative, &imports, &baseline)
+        );
+    } else if origin_of(name, &platform) == Origin::WrittenByHand {
+        comparison.note(format!(
+            "this baseline was written by hand for a system it could not be recorded on, and this run              confirms it: what the program imports here is what the file holds. Take `{name}` on              {platform} from the list of such baselines (xtask/src/binary.rs, WRITTEN_BY_HAND)"
+        ));
+    }
     let mut report = Report::new();
-    report.add(refused);
-    report.add(compare(&imports, &baseline, &baseline_relative));
+    for check in refused {
+        report.add(check);
+    }
+    report.add(comparison);
     report.finish(&format!("audit of {name} ({platform})"))
 }
 
-/// Builds the integration tests of `service-host` and returns the program cargo produced.
-fn build_engine_tests(repository: &Path) -> Result<PathBuf, String> {
+/// Baselines that were not recorded by this tool on their system, because the machine they
+/// were written on cannot build for it: each was written by hand, from baselines that were
+/// recorded and reviewed and from what was reviewed of a change. Such a file says so in its
+/// second line, and stands unconfirmed until an audit has passed on its system. That audit
+/// says that it confirms the file; the file is then taken from this list and given the line
+/// of a recorded one.
+///
+/// Since step 11 of Phase 5A, when the desktop program got the engine and the two programs of
+/// crates that open no connection took the place of one.
+const WRITTEN_BY_HAND: &[(&str, &str)] = &[
+    ("desktop", "linux-x86_64"),
+    ("desktop", "macos-aarch64"),
+    ("storage-tests", "linux-x86_64"),
+    ("storage-tests", "macos-aarch64"),
+    ("platform-tests", "linux-x86_64"),
+    ("platform-tests", "macos-aarch64"),
+];
+
+/// How a baseline came to be, which its second line says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// Written by this tool from a program it read on the system the baseline is for.
+    Recorded,
+    /// Written by a person for a system the tool could not be run on ([`WRITTEN_BY_HAND`]).
+    WrittenByHand,
+}
+
+/// How the baseline of `program` on `platform` came to be.
+fn origin_of(program: &str, platform: &str) -> Origin {
+    if WRITTEN_BY_HAND.contains(&(program, platform)) {
+        Origin::WrittenByHand
+    } else {
+        Origin::Recorded
+    }
+}
+
+/// Builds the unit tests of a library crate, by itself, and returns the program cargo produced.
+///
+/// By itself: the crate is built with the features it asks for and no others, so that the
+/// program holds nothing a crate beside it in the workspace switched on. Its unit tests use
+/// the whole of the crate, so the whole of it is linked.
+fn build_unit_tests(repository: &Path, package: &str) -> Result<PathBuf, String> {
     let output = process::run_checked(
         "cargo",
         &[
             "test",
             "--locked",
             "--package",
-            "service-host",
-            "--test",
-            "host",
+            package,
+            "--lib",
             "--no-run",
             "--message-format",
             "json",
         ],
         repository,
     )?;
-    for line in output.lines() {
-        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
-            continue;
-        };
-        if record["reason"] == "compiler-artifact"
-            && record["target"]["name"] == "host"
-            && let Some(executable) = record["executable"].as_str()
-        {
-            return Ok(PathBuf::from(executable));
-        }
-    }
-    Err("cargo did not report the test program of service-host".to_owned())
+    unit_test_program(&output, package)
+        .ok_or_else(|| format!("cargo did not report the program of the unit tests of {package}"))
+}
+
+/// The program of the unit tests of `package` among what cargo reports of a build: the one
+/// artifact that is the library of that package built as a test.
+fn unit_test_program(reported: &str, package: &str) -> Option<PathBuf> {
+    let library = package.replace('-', "_");
+    reported.lines().find_map(|line| {
+        let record = serde_json::from_str::<serde_json::Value>(line).ok()?;
+        let is_the_library = record["reason"] == "compiler-artifact"
+            && record["target"]["name"] == library.as_str()
+            && record["profile"]["test"] == true;
+        is_the_library
+            .then(|| record["executable"].as_str().map(PathBuf::from))
+            .flatten()
+    })
 }
 
 /// Builds the harness as a product build would be made: release mode, no optional features.
@@ -341,6 +424,10 @@ fn read_imports(path: &Path) -> Result<Imports, String> {
             // recorded as a whole.
             imports.network.insert(format!("{name}!*"));
         }
+        if format == BinaryFormat::Elf && is_secrets_library(&name) {
+            // And so is a library that keeps secrets for the user.
+            imports.secrets.insert(format!("{name}!*"));
+        }
         imports.libraries.insert(name);
     }
     for import in file.imports().map_err(describe)? {
@@ -355,16 +442,8 @@ fn read_imports(path: &Path) -> Result<Imports, String> {
         } else {
             format!("{library}!{symbol}")
         };
-        if is_network_library(&library) || NETWORK_FUNCTIONS.contains(&symbol.as_str()) {
-            imports.network.insert(entry);
-        } else if is_certificate_library(&library) || is_certificate_function(&symbol) {
-            imports.certificates.insert(entry);
-        } else if PROCESS_FUNCTIONS.contains(&symbol.as_str()) {
-            imports.process.insert(entry);
-        } else if DYNAMIC_FUNCTIONS.contains(&symbol.as_str()) {
-            imports.dynamic.insert(entry);
-        } else if is_registry_function(&library, &symbol) {
-            imports.registry.insert(entry);
+        if let Some(section) = section_of(&library, &symbol) {
+            imports.section_mut(section).insert(entry);
         }
     }
     if imports.libraries.is_empty() {
@@ -374,6 +453,54 @@ fn read_imports(path: &Path) -> Result<Imports, String> {
         ));
     }
     Ok(imports)
+}
+
+/// One of the sections in which the functions a program imports are recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Network,
+    Certificates,
+    Secrets,
+    Process,
+    Dynamic,
+    Registry,
+}
+
+impl Imports {
+    fn section_mut(&mut self, section: Section) -> &mut BTreeSet<String> {
+        match section {
+            Section::Network => &mut self.network,
+            Section::Certificates => &mut self.certificates,
+            Section::Secrets => &mut self.secrets,
+            Section::Process => &mut self.process,
+            Section::Dynamic => &mut self.dynamic,
+            Section::Registry => &mut self.registry,
+        }
+    }
+}
+
+/// The section a function that a program imports is recorded in, if it is recorded in one.
+///
+/// The order of the questions decides where a function goes that two of them would take. The
+/// network comes first. The secrets come before the certificates: on Windows the functions that
+/// seal for the user are in the library of the certificate stores, and on macOS the keychain is
+/// in the framework of the certificates.
+fn section_of(library: &str, symbol: &str) -> Option<Section> {
+    if is_network_library(library) || NETWORK_FUNCTIONS.contains(&symbol) {
+        Some(Section::Network)
+    } else if is_secrets_library(library) || is_secret_function(library, symbol) {
+        Some(Section::Secrets)
+    } else if is_certificate_library(library) || is_certificate_function(symbol) {
+        Some(Section::Certificates)
+    } else if PROCESS_FUNCTIONS.contains(&symbol) {
+        Some(Section::Process)
+    } else if DYNAMIC_FUNCTIONS.contains(&symbol) {
+        Some(Section::Dynamic)
+    } else if is_registry_function(library, symbol) {
+        Some(Section::Registry)
+    } else {
+        None
+    }
 }
 
 /// Library names are compared without regard to letter case on Windows, where the loader ignores it.
@@ -490,6 +617,60 @@ fn refused_libraries(program: &str, system: &str, imports: &Imports) -> Check {
     check
 }
 
+/// What cannot be reviewed away for `program`: the libraries no program may be linked against,
+/// and, for a program of crates that open no connection, everything of the network.
+fn refusals(program: &str, system: &str, imports: &Imports) -> Vec<Check> {
+    let mut checks = vec![refused_libraries(program, system, imports)];
+    if WITHOUT_A_NETWORK.contains(&program) {
+        checks.push(nothing_of_the_network(imports));
+    }
+    checks
+}
+
+/// The programs that are made of crates which open no connection: the database layer, and the
+/// layer of the operating-system differences. What they import of the network is not a matter
+/// for a baseline.
+const WITHOUT_A_NETWORK: &[&str] = &["storage-tests", "platform-tests"];
+
+/// The socket functions the standard library needs on Linux to start a program: the child
+/// hands a descriptor to its parent over a pair of sockets that exists inside the two
+/// processes and nowhere else. With these alone nothing can be opened to another machine,
+/// no port can be listened on and no name can be looked up. A test program has them, because
+/// Rust's test harness can run a test in a child process.
+const BETWEEN_A_PARENT_AND_ITS_CHILD: [&str; 4] = ["recv", "recvmsg", "sendmsg", "socketpair"];
+
+/// A program of crates that open no connection imports no networking function and nothing of
+/// the system's certificate libraries, and no baseline can record one for it. The four
+/// functions between a parent and its child are the one thing it may have, from the C library
+/// and from no networking library.
+fn nothing_of_the_network(imports: &Imports) -> Check {
+    let mut check = Check::new("a program of crates that open no connection imports nothing of the network");
+    let mut between = 0;
+    for entry in &imports.network {
+        let (library, function) = entry.rsplit_once('!').unwrap_or(("", entry.as_str()));
+        if !is_network_library(library) && BETWEEN_A_PARENT_AND_ITS_CHILD.contains(&function) {
+            between += 1;
+        } else {
+            check.problem(format!(
+                "{entry} is imported: no crate of this program may open a connection, listen or look up a name"
+            ));
+        }
+    }
+    for entry in &imports.certificates {
+        check.problem(format!(
+            "{entry} is imported: no crate of this program has to do with a certificate"
+        ));
+    }
+    check.note(if between == 0 {
+        "no networking function at all".to_owned()
+    } else {
+        format!(
+            "{between} of the four socket functions with which the standard library starts a program, and no other"
+        )
+    });
+    check
+}
+
 /// System libraries that hold certificate stores and the system's own certificate verifier.
 const CERTIFICATE_LIBRARIES: &[&str] = &["crypt32.dll", "wintrust.dll", "cryptui.dll"];
 
@@ -499,9 +680,51 @@ fn is_certificate_library(name: &str) -> bool {
 
 /// The certificate functions of macOS, which come from a framework that holds much else.
 fn is_certificate_function(symbol: &str) -> bool {
-    ["SecTrust", "SecCertificate", "SecPolicy", "SecKeychain"]
+    ["SecTrust", "SecCertificate", "SecPolicy"]
         .iter()
         .any(|prefix| symbol.starts_with(prefix))
+}
+
+/// System libraries whose purpose is to keep secrets for the user: the credential dialogs and
+/// the vault of Windows, and the library through which its data protection is also reached.
+const SECRETS_LIBRARIES: &[&str] = &["credui.dll", "vaultcli.dll", "dpapi.dll"];
+
+/// Parts of library names that mark the same kind of library on Linux: the client of the
+/// desktop's secret service, the keyring before it, and the keys the kernel holds.
+const SECRETS_LIBRARY_PARTS: &[&str] = &["libsecret", "libgnome-keyring", "libkeyutils"];
+
+fn is_secrets_library(name: &str) -> bool {
+    SECRETS_LIBRARIES.contains(&name) || SECRETS_LIBRARY_PARTS.iter().any(|part| name.contains(part))
+}
+
+/// The libraries of Windows in which a function that begins with `Cred` is one of the
+/// credential manager. Elsewhere the letters begin other words.
+const CREDENTIAL_LIBRARIES: &[&str] = &["advapi32.dll", "sechost.dll"];
+
+/// Whether a function is one with which the system seals data for the user of the machine, or
+/// keeps a secret for that user (docs/roadmap.md, D50).
+///
+/// On Windows: the data protection, whose functions sit in the library of the certificate
+/// stores (`CryptProtectData`, `CryptUnprotectData`, and their like for memory), its newer
+/// form, and the credential manager. On macOS: the keychain, in its two forms. Every one of
+/// them is recorded, so that the list of a program shows whether it can ask the system for a
+/// secret it keeps, and for which.
+fn is_secret_function(library: &str, symbol: &str) -> bool {
+    let data_protection = [
+        "CryptProtect",
+        "CryptUnprotect",
+        "NCryptProtectSecret",
+        "NCryptUnprotectSecret",
+    ]
+    .iter()
+    .any(|prefix| symbol.starts_with(prefix));
+    let credential_manager = symbol.starts_with("Cred")
+        && (CREDENTIAL_LIBRARIES.contains(&library)
+            || library.starts_with("api-ms-win-security-credentials"));
+    let keychain = ["SecItem", "SecKeychain"]
+        .iter()
+        .any(|prefix| symbol.starts_with(prefix));
+    data_protection || credential_manager || keychain
 }
 
 /// Parts of library names that mark a networking library on Linux and macOS.
@@ -678,7 +901,24 @@ fn unrecorded(program: &str, platform: &str, baseline_file: &str, imports: &Impo
     format!(
         "no baseline is recorded for {program} on {platform}. `--record` would write this to {baseline_file}:\n\
          {UNRECORDED_BEGINS}\n{}\n{UNRECORDED_ENDS}",
-        render_baseline(program, platform, imports, &[]).trim_end()
+        render_baseline(program, platform, imports, &[], Origin::Recorded).trim_end()
+    )
+}
+
+/// What an audit prints when the program does not import what its baseline holds: the file
+/// `--record` would write now, between the same two lines, with the reasons of the entries
+/// that are recorded already. A new entry stands in it without a reason, to be given one.
+fn differing(
+    program: &str,
+    platform: &str,
+    baseline_file: &str,
+    imports: &Imports,
+    baseline: &[Entry],
+) -> String {
+    format!(
+        "the baseline of {program} on {platform} is not what the program imports. `--record` would write this to {baseline_file}:\n\
+         {UNRECORDED_BEGINS}\n{}\n{UNRECORDED_ENDS}",
+        render_baseline(program, platform, imports, baseline, Origin::Recorded).trim_end()
     )
 }
 
@@ -694,7 +934,13 @@ fn summarise(items: &BTreeSet<String>) -> String {
 }
 
 /// Renders a baseline for `imports`, keeping the notes of entries that were already recorded.
-fn render_baseline(program: &str, platform: &str, imports: &Imports, previous: &[Entry]) -> String {
+fn render_baseline(
+    program: &str,
+    platform: &str,
+    imports: &Imports,
+    previous: &[Entry],
+    origin: Origin,
+) -> String {
     let notes: BTreeMap<(&str, &str), &str> = previous
         .iter()
         .filter_map(|entry| {
@@ -720,19 +966,31 @@ fn render_baseline(program: &str, platform: &str, imports: &Imports, previous: &
             (name, entries)
         })
         .collect();
+    let how_it_came_to_be = match origin {
+        Origin::Recorded => {
+            format!("Recorded with `cargo xtask audit-binary {program} --record` and reviewed by a person.")
+        }
+        Origin::WrittenByHand => {
+            "Written by hand, from baselines that were recorded and reviewed, for a system the file could\n\
+             not be recorded on. Not confirmed yet: the first audit that passes on that system confirms it."
+                .to_owned()
+        }
+    };
     let header = format!(
         "What `{program}` imports from the operating system on {platform}.\n\
-         Recorded with `cargo xtask audit-binary {program} --record` and reviewed by a person.\n\
+         {how_it_came_to_be}\n\
          \n\
          [libraries]     every library the program is linked against\n\
          [network]       operating-system networking functions\n\
          [certificates]  functions of the system's certificate stores and of its own verifier\n\
+         [secrets]       functions with which the system seals data for the user of the machine,\n\
+         \x20               or keeps a secret for that user\n\
          [process]       functions that start another program\n\
          [dynamic]       functions that load code or system components at run time\n\
          [registry]      functions of the registry of Windows, which holds the settings of the\n\
          \x20               system and of the user\n\
          \n\
-         Every entry in the last five sections carries the reason it is present. A difference\n\
+         Every entry in the last six sections carries the reason it is present. A difference\n\
          between this file and a built program fails `cargo xtask audit-binary {program}`."
     );
     listfile::render(&header, &sections)
@@ -745,12 +1003,6 @@ mod tests {
     fn set(items: &[&str]) -> BTreeSet<String> {
         items.iter().map(|item| (*item).to_owned()).collect()
     }
-
-    /// The socket functions the standard library needs on Linux to start a program: the child
-    /// hands a descriptor to its parent over a pair of sockets that exists inside the two
-    /// processes and nowhere else. With these alone nothing can be opened to another machine,
-    /// no port can be listened on and no name can be looked up.
-    const BETWEEN_A_PARENT_AND_ITS_CHILD: [&str; 4] = ["recv", "recvmsg", "sendmsg", "socketpair"];
 
     #[test]
     fn this_test_program_can_be_read_and_has_no_way_to_reach_out() {
@@ -772,6 +1024,9 @@ mod tests {
             })
             .collect();
         assert!(beyond.is_empty(), "{beyond:?} in {imports:?}");
+        // It is itself a program of crates that open no connection, and passes what such a
+        // program is held to.
+        assert!(nothing_of_the_network(&imports).passed(), "{imports:?}");
     }
 
     #[test]
@@ -804,6 +1059,7 @@ mod tests {
             libraries: set(&["libc.so.6", "libgcc_s.so.1"]),
             network: set(&["libc.so.6!connect", "libc.so.6!socket"]),
             certificates: BTreeSet::new(),
+            secrets: BTreeSet::new(),
             process: BTreeSet::new(),
             dynamic: set(&["libc.so.6!dlsym"]),
             registry: BTreeSet::new(),
@@ -831,6 +1087,113 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_baseline_says_in_its_second_line_how_it_came_to_be() {
+        let imports = Imports {
+            libraries: set(&["libc.so.6"]),
+            network: set(&["libc.so.6!connect"]),
+            ..Imports::default()
+        };
+        let recorded = render_baseline("desktop", "linux-x86_64", &imports, &[], Origin::Recorded);
+        let by_hand = render_baseline("desktop", "linux-x86_64", &imports, &[], Origin::WrittenByHand);
+        assert_eq!(
+            recorded.lines().nth(1),
+            Some("# Recorded with `cargo xtask audit-binary desktop --record` and reviewed by a person.")
+        );
+        assert_eq!(
+            by_hand.lines().nth(1),
+            Some(
+                "# Written by hand, from baselines that were recorded and reviewed, for a system the file could"
+            )
+        );
+        assert!(
+            by_hand.lines().nth(2).unwrap().contains("Not confirmed yet"),
+            "{by_hand}"
+        );
+        assert!(!by_hand.contains("Recorded with"), "{by_hand}");
+        // What the two hold is the same.
+        assert_eq!(
+            listfile::parse(&recorded).unwrap(),
+            listfile::parse(&by_hand).unwrap()
+        );
+
+        // Which files are written by hand is a list, and what this tool records and shows is
+        // never one of them: `--record` and the log of an audit write the line of a recording.
+        assert_eq!(origin_of("desktop", "linux-x86_64"), Origin::WrittenByHand);
+        assert_eq!(origin_of("desktop", "windows-x86_64"), Origin::Recorded);
+        assert_eq!(origin_of("engine", "linux-x86_64"), Origin::Recorded);
+        for (program, platform) in WRITTEN_BY_HAND {
+            assert!(parse(&[(*program).to_owned()]).is_ok(), "{program}");
+            // The machine this project is developed on records its own.
+            assert!(!platform.starts_with("windows"), "{program} on {platform}");
+        }
+    }
+
+    #[test]
+    fn an_audit_that_finds_a_difference_shows_the_file_as_it_would_be_recorded_now() {
+        let recorded = Imports {
+            libraries: set(&["libc.so.6"]),
+            network: set(&["libc.so.6!connect"]),
+            ..Imports::default()
+        };
+        let file = "xtask/baselines/imports/desktop.linux-x86_64.txt";
+        let written = render_baseline("desktop", "linux-x86_64", &recorded, &[], Origin::WrittenByHand);
+        let baseline: Vec<Entry> = listfile::parse(&written)
+            .unwrap()
+            .into_iter()
+            .map(|mut entry| {
+                if entry.section == "network" {
+                    entry.note = Some("the session bus".to_owned());
+                }
+                entry
+            })
+            .collect();
+        let found = Imports {
+            libraries: set(&["libc.so.6", "libm.so.6"]),
+            network: set(&["libc.so.6!bind", "libc.so.6!connect"]),
+            ..Imports::default()
+        };
+        assert!(!compare(&found, &baseline, file).passed());
+
+        let shown = differing("desktop", "linux-x86_64", file, &found, &baseline);
+        let first = shown.lines().next().unwrap();
+        assert!(
+            first.starts_with("the baseline of desktop on linux-x86_64 is not what the program imports."),
+            "{first}"
+        );
+        // The words by which the workflow finds this line, as where no baseline is recorded.
+        assert!(first.contains("would write this to"), "{first}");
+        assert!(first.ends_with(&format!("{file}:")), "{first}");
+        let begins = shown.find(UNRECORDED_BEGINS).unwrap() + UNRECORDED_BEGINS.len();
+        let ends = shown.find(UNRECORDED_ENDS).unwrap();
+        assert!(shown.ends_with(UNRECORDED_ENDS));
+        let block = &shown[begins..ends];
+        // What is shown was read from the program on this system: it is a recording, whatever
+        // the file was that it differs from.
+        assert!(block.contains("Recorded with `cargo xtask audit-binary desktop --record`"));
+        assert!(!block.contains("Written by hand"), "{block}");
+        // It holds what was found, with the reason that was recorded and none for what is new.
+        let again = listfile::parse(block).unwrap();
+        let network = listfile::section(&again, "network");
+        assert_eq!(
+            network["libc.so.6!connect"].note.as_deref(),
+            Some("the session bus")
+        );
+        assert_eq!(network["libc.so.6!bind"].note, None);
+        assert!(listfile::section(&again, "libraries").contains_key("libm.so.6"));
+        // Recorded as it is shown, and given its one missing reason, it is what the audit wants.
+        let explained: Vec<Entry> = again
+            .into_iter()
+            .map(|mut entry| {
+                if entry.key == "libc.so.6!bind" {
+                    entry.note = Some("the connector of the engine".to_owned());
+                }
+                entry
+            })
+            .collect();
+        assert!(compare(&found, &explained, file).passed());
+    }
+
     fn words(line: &str) -> Vec<String> {
         line.split_whitespace().map(str::to_owned).collect()
     }
@@ -853,14 +1216,22 @@ mod tests {
         // The programs the audit builds itself are audited where cargo puts them.
         for refused in [
             "engine --at somewhere/dlm-engine.exe",
-            "engine-tests --at somewhere/host.exe",
+            "storage-tests --at somewhere/storage.exe",
+            "platform-tests --at somewhere/platform_services.exe",
             "desktop --at",
             "desktop --at one --at two",
             "desktop engine",
             "browser",
+            // The name of a program that was audited until step 11 of Phase 5A.
+            "engine-tests",
             "",
         ] {
             assert!(parse(&words(refused)).is_err(), "{refused}");
+        }
+        // The two programs of crates that open no connection are built by the audit itself.
+        for program in WITHOUT_A_NETWORK {
+            let asked = words(program);
+            assert_eq!(parse(&asked).unwrap().program, *program);
         }
     }
 
@@ -894,15 +1265,16 @@ mod tests {
             libraries: set(&["kernel32.dll", "ws2_32.dll"]),
             network: set(&["ws2_32.dll!#115", "ws2_32.dll!connect"]),
             certificates: set(&["crypt32.dll!CertOpenStore"]),
+            secrets: set(&["crypt32.dll!CryptProtectData"]),
             process: BTreeSet::new(),
             dynamic: set(&["kernel32.dll!GetProcAddress"]),
             registry: set(&["advapi32.dll!RegGetValueW"]),
         };
-        let first = render_baseline("example", "windows-x86_64", &imports, &[]);
+        let first = render_baseline("example", "windows-x86_64", &imports, &[], Origin::Recorded);
         let unexplained = listfile::parse(&first).unwrap();
         // Freshly recorded entries have no reason yet, and the comparison says so.
         let check = compare(&imports, &unexplained, "baseline.txt");
-        assert_eq!(check.problems().len(), 5, "{:?}", check.problems());
+        assert_eq!(check.problems().len(), 6, "{:?}", check.problems());
 
         let explained: Vec<Entry> = unexplained
             .into_iter()
@@ -916,7 +1288,13 @@ mod tests {
         assert!(compare(&imports, &explained, "baseline.txt").passed());
 
         // Recording again keeps the reasons.
-        let second = render_baseline("example", "windows-x86_64", &imports, &explained);
+        let second = render_baseline(
+            "example",
+            "windows-x86_64",
+            &imports,
+            &explained,
+            Origin::Recorded,
+        );
         assert!(compare(&imports, &listfile::parse(&second).unwrap(), "baseline.txt").passed());
     }
 
@@ -934,7 +1312,7 @@ mod tests {
                 ..Imports::default()
             };
             // Whichever program it is, and on whichever system.
-            for program in ["engine", "engine-tests", "desktop"] {
+            for program in ["engine", "storage-tests", "platform-tests", "desktop"] {
                 for system in ["windows", "linux", "macos"] {
                     let check = refused_libraries(program, system, &imports);
                     assert_eq!(check.problems().len(), 1, "{library} in {program} on {system}");
@@ -962,8 +1340,8 @@ mod tests {
         // is linked against there (docs/roadmap.md, D58).
         assert!(refused_libraries("desktop", "linux", &with_libsoup).passed());
 
-        // The engine programs are refused it, on Linux as everywhere.
-        for program in ["engine", "engine-tests"] {
+        // The other programs are refused it, on Linux as everywhere.
+        for program in ["engine", "storage-tests", "platform-tests"] {
             let check = refused_libraries(program, "linux", &with_libsoup);
             assert_eq!(check.problems().len(), 1, "{program}");
             assert!(
@@ -1008,6 +1386,357 @@ mod tests {
         assert!(!is_certificate_function("SecRandomCopyBytes"));
         // The library that fetches over the network is a networking library, and a refused one.
         assert!(is_network_library("cryptnet.dll"));
+    }
+
+    const SECURITY: &str = "/System/Library/Frameworks/Security.framework/Versions/A/Security";
+
+    #[test]
+    fn the_functions_that_seal_for_the_user_have_a_section_of_their_own() {
+        for (library, function) in [
+            // Windows: the data protection, in the library of the certificate stores and where
+            // else it is reached, its newer form, and the credential manager.
+            ("crypt32.dll", "CryptProtectData"),
+            ("crypt32.dll", "CryptUnprotectData"),
+            ("crypt32.dll", "CryptProtectMemory"),
+            ("crypt32.dll", "CryptUnprotectMemory"),
+            ("dpapi.dll", "CryptProtectData"),
+            ("ncrypt.dll", "NCryptProtectSecret"),
+            ("ncrypt.dll", "NCryptUnprotectSecret"),
+            ("advapi32.dll", "CredReadW"),
+            ("advapi32.dll", "CredWriteW"),
+            ("advapi32.dll", "CredDeleteW"),
+            ("advapi32.dll", "CredEnumerateW"),
+            ("sechost.dll", "CredReadW"),
+            ("api-ms-win-security-credentials-l1-1-0.dll", "CredFree"),
+            ("credui.dll", "CredUIPromptForCredentialsW"),
+            ("vaultcli.dll", "VaultOpenVault"),
+            // macOS: the keychain, in its two forms.
+            (SECURITY, "SecItemCopyMatching"),
+            (SECURITY, "SecItemAdd"),
+            (SECURITY, "SecKeychainFindGenericPassword"),
+            (SECURITY, "SecKeychainAddGenericPassword"),
+        ] {
+            assert_eq!(
+                section_of(library, function),
+                Some(Section::Secrets),
+                "{library}!{function}"
+            );
+        }
+        // Linux: a library that keeps secrets is recorded as a whole, as a networking library is.
+        for library in ["libsecret-1.so.0", "libgnome-keyring.so.0", "libkeyutils.so.1"] {
+            assert!(is_secrets_library(library), "{library}");
+        }
+        assert!(!is_secrets_library("libc.so.6"));
+        assert!(!is_secrets_library("crypt32.dll"));
+
+        // What sits beside them in the same libraries is what it was, and a function of another
+        // library that begins with the same letters is none of them.
+        for (library, function, section) in [
+            ("crypt32.dll", "CertOpenStore", Some(Section::Certificates)),
+            (
+                "crypt32.dll",
+                "CertGetCertificateChain",
+                Some(Section::Certificates),
+            ),
+            ("crypt32.dll", "CryptDecodeObjectEx", Some(Section::Certificates)),
+            (SECURITY, "SecTrustEvaluateWithError", Some(Section::Certificates)),
+            (SECURITY, "SecCertificateCopyData", Some(Section::Certificates)),
+            (SECURITY, "SecRandomCopyBytes", Some(Section::Certificates)),
+            ("advapi32.dll", "RegGetValueW", Some(Section::Registry)),
+            ("advapi32.dll", "CreateProcessAsUserW", Some(Section::Process)),
+            ("advapi32.dll", "SystemFunction036", None),
+            ("bcrypt.dll", "BCryptGenRandom", None),
+            ("kernel32.dll", "LocalFree", None),
+            ("kernel32.dll", "CreateFileW", None),
+            ("example.dll", "CredibleFunction", None),
+            // The system's TLS provider is a networking library, whatever it holds.
+            ("secur32.dll", "CredUnmarshalTargetInfo", Some(Section::Network)),
+        ] {
+            assert_eq!(section_of(library, function), section, "{library}!{function}");
+        }
+
+        // A function of this kind that a baseline does not have is a difference, and one that is
+        // recorded without a reason is one too.
+        let recorded = Imports {
+            libraries: set(&["crypt32.dll"]),
+            secrets: set(&["crypt32.dll!CryptProtectData", "crypt32.dll!CryptUnprotectData"]),
+            ..Imports::default()
+        };
+        let unexplained = listfile::parse(&render_baseline(
+            "example",
+            "windows-x86_64",
+            &recorded,
+            &[],
+            Origin::Recorded,
+        ))
+        .unwrap();
+        let problems = compare(&recorded, &unexplained, "baseline.txt")
+            .problems()
+            .join("\n");
+        assert!(
+            problems.contains(
+                "crypt32.dll!CryptProtectData is recorded in [secrets] without the reason it is there"
+            ),
+            "{problems}"
+        );
+        let explained: Vec<Entry> = unexplained
+            .into_iter()
+            .map(|mut entry| {
+                if entry.section == "secrets" {
+                    entry.note = Some("seals the key of the stored credentials".to_owned());
+                }
+                entry
+            })
+            .collect();
+        assert!(compare(&recorded, &explained, "baseline.txt").passed());
+        let reads_the_credential_manager = Imports {
+            libraries: set(&["advapi32.dll", "crypt32.dll"]),
+            secrets: set(&[
+                "advapi32.dll!CredReadW",
+                "crypt32.dll!CryptProtectData",
+                "crypt32.dll!CryptUnprotectData",
+            ]),
+            ..Imports::default()
+        };
+        let problems = compare(&reads_the_credential_manager, &explained, "baseline.txt")
+            .problems()
+            .join("\n");
+        assert!(
+            problems.contains("new in [secrets]: advapi32.dll!CredReadW"),
+            "{problems}"
+        );
+    }
+
+    #[test]
+    fn a_program_of_crates_that_open_no_connection_is_refused_everything_of_the_network() {
+        let importing = |network: &[&str], certificates: &[&str]| Imports {
+            libraries: set(&["kernel32.dll"]),
+            network: set(network),
+            certificates: set(certificates),
+            ..Imports::default()
+        };
+        // Nothing of the network at all, as on Windows and on macOS.
+        assert!(nothing_of_the_network(&importing(&[], &[])).passed());
+        // The four functions between a parent and its child, as on Linux.
+        let between = [
+            "libc.so.6!recv",
+            "libc.so.6!recvmsg",
+            "libc.so.6!sendmsg",
+            "libc.so.6!socketpair",
+        ];
+        assert!(nothing_of_the_network(&importing(&between, &[])).passed());
+
+        // The deliberate violations: each one a way to reach out, to take a connection or to look
+        // up a name, beside the four. One of them carries the name of one of the four and comes
+        // from a networking library.
+        for reaches_out in [
+            "libc.so.6!socket",
+            "libc.so.6!connect",
+            "libc.so.6!bind",
+            "libc.so.6!listen",
+            "libc.so.6!accept",
+            "libc.so.6!getaddrinfo",
+            "libc.so.6!send",
+            "/usr/lib/libSystem.B.dylib!connect",
+            "ws2_32.dll!connect",
+            "ws2_32.dll!WSAStartup",
+            "ws2_32.dll!recv",
+            "libsoup-3.0.so.0!*",
+        ] {
+            let mut network = between.to_vec();
+            network.push(reaches_out);
+            let check = nothing_of_the_network(&importing(&network, &[]));
+            assert_eq!(check.problems().len(), 1, "{reaches_out}: {:?}", check.problems());
+            assert!(
+                check.problems()[0].starts_with(reaches_out),
+                "{:?}",
+                check.problems()
+            );
+        }
+        // Nor has such a program to do with a certificate.
+        let check = nothing_of_the_network(&importing(&[], &["crypt32.dll!CertOpenStore"]));
+        assert_eq!(check.problems().len(), 1, "{:?}", check.problems());
+
+        // The two programs that are held to this, whatever their baselines say.
+        let reaching = importing(&["ws2_32.dll!connect"], &["crypt32.dll!CertOpenStore"]);
+        assert_eq!(WITHOUT_A_NETWORK, ["storage-tests", "platform-tests"]);
+        for program in WITHOUT_A_NETWORK {
+            let checks = refusals(program, "windows", &reaching);
+            assert_eq!(checks.len(), 2, "{program}");
+            assert!(checks[0].passed(), "{program}: sockets are no HTTP stack");
+            assert_eq!(checks[1].problems().len(), 2, "{program}");
+        }
+        // The engine and the desktop program open connections: theirs are a matter for the
+        // baseline, where every one has its reason.
+        for program in ["engine", "desktop"] {
+            let checks = refusals(program, "windows", &reaching);
+            assert_eq!(checks.len(), 1, "{program}");
+            assert!(checks[0].passed(), "{program}");
+        }
+    }
+
+    #[test]
+    fn the_program_of_the_unit_tests_is_found_in_what_cargo_reports() {
+        let reported = [
+            // The library as other crates use it is no program.
+            r#"{"reason":"compiler-artifact","target":{"kind":["lib"],"name":"storage"},"profile":{"test":false},"executable":null}"#,
+            // The unit tests of another crate.
+            r#"{"reason":"compiler-artifact","target":{"kind":["lib"],"name":"ipc_protocol"},"profile":{"test":true},"executable":"/t/ipc_protocol-1.exe"}"#,
+            r#"{"reason":"compiler-artifact","target":{"kind":["lib"],"name":"storage"},"profile":{"test":true},"executable":"/t/storage-2.exe"}"#,
+            r#"{"reason":"compiler-artifact","target":{"kind":["lib"],"name":"platform_services"},"profile":{"test":true},"executable":"/t/platform_services-3.exe"}"#,
+            "a line that is no record",
+            r#"{"reason":"build-finished","success":true}"#,
+        ]
+        .join("\n");
+        assert_eq!(
+            unit_test_program(&reported, "storage"),
+            Some(PathBuf::from("/t/storage-2.exe"))
+        );
+        // The library of a package is named with underscores where the package has hyphens.
+        assert_eq!(
+            unit_test_program(&reported, "platform-services"),
+            Some(PathBuf::from("/t/platform_services-3.exe"))
+        );
+        assert_eq!(unit_test_program(&reported, "service-host"), None);
+        assert_eq!(unit_test_program("", "storage"), None);
+    }
+
+    /// What a recorded baseline holds, read back as what a program imports.
+    fn recorded_imports(program: &str, platform: &str) -> Imports {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("baselines")
+            .join("imports")
+            .join(format!("{program}.{platform}.txt"));
+        let entries = listfile::read(&path).unwrap();
+        let mut imports = Imports::default();
+        for entry in entries {
+            let section = match entry.section.as_str() {
+                "libraries" => &mut imports.libraries,
+                "network" => &mut imports.network,
+                "certificates" => &mut imports.certificates,
+                "secrets" => &mut imports.secrets,
+                "process" => &mut imports.process,
+                "dynamic" => &mut imports.dynamic,
+                "registry" => &mut imports.registry,
+                other => panic!("{program} on {platform}: unknown section [{other}]"),
+            };
+            section.insert(entry.key);
+        }
+        imports
+    }
+
+    /// On Windows the desktop framework takes no function of the network and none of a
+    /// certificate: until step 11 of Phase 5A the desktop program imported neither. With the
+    /// engine inside, what it imports of them is what the engine's own program imports, and
+    /// nothing beside it. No socket of either program can take a connection.
+    #[test]
+    fn on_windows_the_desktop_program_reaches_the_network_as_the_engine_does_and_in_no_other_way() {
+        let desktop = recorded_imports("desktop", "windows-x86_64");
+        let engine = recorded_imports("engine", "windows-x86_64");
+        assert!(!engine.network.is_empty());
+        let beyond: Vec<&String> = desktop.network.difference(&engine.network).collect();
+        assert!(
+            beyond.is_empty(),
+            "networking functions of the desktop program that the engine does not have: {beyond:?}"
+        );
+        let beyond: Vec<&String> = desktop.certificates.difference(&engine.certificates).collect();
+        assert!(
+            beyond.is_empty(),
+            "certificate functions of the desktop program that the engine does not have: {beyond:?}"
+        );
+        for program in [&desktop, &engine] {
+            for function in ["listen", "accept", "WSAAccept", "AcceptEx"] {
+                assert!(
+                    !program
+                        .network
+                        .iter()
+                        .any(|entry| entry.rsplit('!').next() == Some(function)),
+                    "{function} is recorded"
+                );
+            }
+        }
+        // Each of the two has the functions that seal for the user or it has none of them, and
+        // nothing of the credential manager.
+        for program in [&desktop, &engine] {
+            assert!(
+                program.secrets.iter().all(|entry| {
+                    entry == "crypt32.dll!CryptProtectData" || entry == "crypt32.dll!CryptUnprotectData"
+                }),
+                "{:?}",
+                program.secrets
+            );
+        }
+    }
+
+    /// A baseline for Linux or macOS is written by hand, from what the audit printed on a system
+    /// of that kind: this machine cannot record one. So every recorded file is held to the form
+    /// of a recorded one here, and to what its program may hold, on every system the tests run.
+    #[test]
+    fn every_recorded_baseline_is_as_the_tool_writes_it_and_holds_what_its_program_may_hold() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("baselines")
+            .join("imports");
+        let mut recorded = BTreeSet::new();
+        for file in std::fs::read_dir(&folder).unwrap() {
+            let path = file.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            let (program, platform) = name
+                .strip_suffix(".txt")
+                .and_then(|stem| stem.split_once('.'))
+                .unwrap_or_else(|| panic!("{name} is not named <program>.<platform>.txt"));
+            assert!(
+                parse(&[program.to_owned()]).is_ok(),
+                "{name}: `{program}` is no program the audit knows"
+            );
+            let text = std::fs::read_to_string(&path).unwrap();
+            let entries = listfile::parse(&text).unwrap();
+
+            // What the file records, read back as what a program imports.
+            let mut imports = Imports::default();
+            for entry in &entries {
+                let section = match entry.section.as_str() {
+                    "libraries" => &mut imports.libraries,
+                    "network" => &mut imports.network,
+                    "certificates" => &mut imports.certificates,
+                    "secrets" => &mut imports.secrets,
+                    "process" => &mut imports.process,
+                    "dynamic" => &mut imports.dynamic,
+                    "registry" => &mut imports.registry,
+                    other => panic!("{name}: unknown section [{other}]"),
+                };
+                assert!(
+                    section.insert(entry.key.clone()),
+                    "{name}: {} is recorded twice",
+                    entry.key
+                );
+            }
+            // The form: written again from what it holds, the file is the same, letter for
+            // letter. Its second line says how it came to be: a file that was written by hand
+            // says so, and no other does.
+            let origin = origin_of(program, platform);
+            assert_eq!(
+                render_baseline(program, platform, &imports, &entries, origin),
+                text,
+                "{name} is not in the form in which the tool writes a baseline ({origin:?})"
+            );
+            // The reasons: every entry outside [libraries] has one.
+            let reasons = compare(&imports, &entries, &name);
+            assert!(reasons.passed(), "{name}: {:?}", reasons.problems());
+            // And what no baseline can record is in none.
+            let system = platform.split('-').next().unwrap();
+            for check in refusals(program, system, &imports) {
+                assert!(check.passed(), "{name}: {:?}", check.problems());
+            }
+            recorded.insert(name);
+        }
+        // Four programs, on three systems each.
+        let mut expected = BTreeSet::new();
+        for program in ["storage-tests", "platform-tests", "desktop", "engine"] {
+            for platform in ["windows-x86_64", "linux-x86_64", "macos-aarch64"] {
+                expected.insert(format!("{program}.{platform}.txt"));
+            }
+        }
+        assert_eq!(recorded, expected);
     }
 
     #[test]
@@ -1055,8 +1784,14 @@ mod tests {
             registry: set(&["advapi32.dll!RegGetValueW"]),
             ..Imports::default()
         };
-        let unexplained =
-            listfile::parse(&render_baseline("example", "windows-x86_64", &recorded, &[])).unwrap();
+        let unexplained = listfile::parse(&render_baseline(
+            "example",
+            "windows-x86_64",
+            &recorded,
+            &[],
+            Origin::Recorded,
+        ))
+        .unwrap();
         let check = compare(&recorded, &unexplained, "baseline.txt");
         assert!(
             check
@@ -1094,8 +1829,14 @@ mod tests {
             libraries: set(&["kernel32.dll", "userenv.dll"]),
             ..Imports::default()
         };
-        let baseline =
-            listfile::parse(&render_baseline("example", "windows-x86_64", &recorded, &[])).unwrap();
+        let baseline = listfile::parse(&render_baseline(
+            "example",
+            "windows-x86_64",
+            &recorded,
+            &[],
+            Origin::Recorded,
+        ))
+        .unwrap();
         let now = Imports {
             libraries: set(&["kernel32.dll", "ws2_32.dll"]),
             network: set(&["ws2_32.dll!connect"]),
