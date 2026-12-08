@@ -279,14 +279,25 @@ async fn the_reader_cannot_write() {
     assert!(attempt.is_err());
 }
 
-#[test]
-fn opening_a_file_that_is_not_a_database_reports_an_error() {
-    let (_folder, path) = scratch_database();
-    std::fs::write(
-        &path,
-        b"this is not a database, and it is long enough to be read as a header",
-    )
-    .unwrap();
+/// Until step 10 of Phase 5A this test was `opening_a_file_that_is_not_a_database_reports_an_error`
+/// and held that such a file is refused, so that no start could go on until somebody removed
+/// it. On the owner's word of 2026-12-08 the file is renamed where it lies and a new database
+/// is made in its place (docs/roadmap.md, D72): nothing of it is lost, and the program starts.
+#[tokio::test]
+async fn a_file_that_is_not_a_database_is_moved_aside_and_a_new_database_takes_its_place() {
+    let (folder, path) = scratch_database();
+    let not_a_database: &[u8] = b"this is not a database, and it is long enough to be read as a header";
+    std::fs::write(&path, not_a_database).unwrap();
 
-    assert!(Database::open(&path).is_err());
+    let database = Database::open(&path).unwrap();
+
+    // The file is where it was moved to, as it was, in the folder it was in.
+    let opened = database.opened().clone();
+    assert!(!opened.after_unclean_end);
+    let aside = opened.moved_aside.expect("what is no database was moved aside");
+    assert_eq!(aside.parent(), Some(folder.path()));
+    assert_eq!(std::fs::read(&aside).unwrap(), not_a_database);
+    // And what is at its place is a database of the application.
+    assert_eq!(database.schema_version().await.unwrap(), LATEST_SCHEMA_VERSION);
+    assert_eq!(database.load_settings().await.unwrap(), Settings::default());
 }

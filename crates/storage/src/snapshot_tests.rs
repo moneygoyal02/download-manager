@@ -744,46 +744,64 @@ async fn the_snapshots_of_a_database_that_is_moved_aside_go_with_it() {
 }
 
 #[tokio::test]
-async fn a_file_that_is_no_database_is_moved_aside_where_a_run_left_a_log_and_refused_where_none_did() {
+async fn a_file_that_is_no_database_is_moved_aside_with_a_log_beside_it_and_without_one() {
     // Not written by any run of SQLite.
     let nonsense = vec![0x5A_u8; 3 * 4096];
 
-    // With a log beside it, it is looked at before it is used, and SQLite says that it is no
-    // database: it is moved aside.
-    let (_folder, path) = home();
-    std::fs::write(&path, &nonsense).unwrap();
-    std::fs::write(format!("{}-wal", path.display()), b"what a run left behind").unwrap();
-    let database = Database::open(&path).unwrap();
-    let opened = database.opened().clone();
-    assert!(opened.after_unclean_end);
-    let aside = opened.moved_aside.expect("what is no database was moved aside");
-    // It had no snapshots, so none are said to have been moved.
-    assert_eq!(opened.snapshots_moved_aside, None);
-    // Nothing of it is lost: it is where it was moved to, byte for byte.
-    assert_eq!(std::fs::read(&aside).unwrap(), nonsense);
-    assert_eq!(aside.parent(), path.parent());
-    // And a new database stands in its place, and works.
-    assert_eq!(database.schema_version().await.unwrap(), LATEST_SCHEMA_VERSION);
-    assert!(database.downloads().await.unwrap().is_empty());
-    assert_eq!(database.load_settings().await.unwrap(), Settings::default());
-    database
-        .add_download(plain("https://files.example/new.iso"))
-        .await
-        .unwrap();
-    database.close();
-    // The start after that one finds a database that was closed in order, and says nothing.
-    assert_eq!(*Database::open(&path).unwrap().opened(), Opened::default());
+    // With a log beside it, the file is checked before it is used, as every database is that
+    // was not closed. Without one it is asked the one thing a file without a log is asked:
+    // whether it is a database at all (docs/roadmap.md, D72). Either way SQLite says that it
+    // is none, and it is moved aside, with its snapshots.
+    for with_a_log in [true, false] {
+        let (_folder, path) = home();
+        let folder = path.parent().unwrap();
+        std::fs::write(&path, &nonsense).unwrap();
+        if with_a_log {
+            std::fs::write(format!("{}-wal", path.display()), b"what a run left behind").unwrap();
+        }
+        std::fs::create_dir(folder.join("snapshots")).unwrap();
+        std::fs::write(folder.join("snapshots").join(name_at(NOON)), b"of the day before").unwrap();
 
-    // Without a log, the file is not looked at before it is used: it is refused where it is
-    // opened, and it stays where it is, as it is (docs/roadmap.md, section 2.1).
-    let (_folder, path) = home();
-    std::fs::write(&path, &nonsense).unwrap();
-    let refused = Database::open(&path)
-        .err()
-        .expect("what is no database cannot be opened");
-    assert!(matches!(refused, StorageError::Sqlite(_)), "{refused}");
-    assert_eq!(names_in(path.parent().unwrap()), ["records.sqlite3"]);
-    assert_eq!(std::fs::read(&path).unwrap(), nonsense);
+        let database = Database::open(&path).unwrap();
+
+        let opened = database.opened().clone();
+        assert_eq!(opened.after_unclean_end, with_a_log);
+        let aside = opened.moved_aside.expect("what is no database was moved aside");
+        // Nothing of it is lost: it is where it was moved to, byte for byte, in its folder.
+        assert_eq!(
+            std::fs::read(&aside).unwrap(),
+            nonsense,
+            "with a log: {with_a_log}"
+        );
+        assert_eq!(aside.parent(), Some(folder));
+        let mark = aside
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .strip_prefix("records.sqlite3")
+            .unwrap()
+            .to_owned();
+        assert!(mark.starts_with(".damaged-"), "{mark}");
+        // Its snapshots went with it, under the same mark.
+        let snapshots_aside = opened
+            .snapshots_moved_aside
+            .expect("its snapshots were moved aside with it");
+        assert_eq!(snapshots_aside, folder.join(format!("snapshots{mark}")));
+        assert_eq!(names_in(&snapshots_aside), [name_at(NOON)]);
+        assert!(!database.snapshots_folder().exists());
+        // And a new database stands in its place, and works.
+        assert_eq!(database.schema_version().await.unwrap(), LATEST_SCHEMA_VERSION);
+        assert!(database.downloads().await.unwrap().is_empty());
+        assert_eq!(database.load_settings().await.unwrap(), Settings::default());
+        database
+            .add_download(plain("https://files.example/new.iso"))
+            .await
+            .unwrap();
+        database.close();
+        // The start after that one finds a database that was closed in order, and says nothing.
+        assert_eq!(*Database::open(&path).unwrap().opened(), Opened::default());
+        assert!(aside.is_file());
+    }
 
     // A file that holds nothing is a database that holds nothing: it is used as it is.
     let (_folder, path) = home();
@@ -796,6 +814,34 @@ async fn a_file_that_is_no_database_is_moved_aside_where_a_run_left_a_log_and_re
             .iter()
             .all(|name| !name.contains("damaged"))
     );
+}
+
+#[tokio::test]
+async fn a_database_that_was_closed_in_order_and_is_damaged_behind_its_beginning_is_not_moved_aside() {
+    // What is not looked for (docs/roadmap.md, section 2.1): a file that begins as a database
+    // does, was closed in order, and is damaged further in. It is asked whether it is a
+    // database at all, and by its beginning it is one.
+    let (_folder, path) = home();
+    let database = Database::open(&path).unwrap();
+    fill(&database).await;
+    database.close();
+    let mut bytes = std::fs::read(&path).unwrap();
+    assert!(bytes.len() > 3 * 4096);
+    // The first hundred bytes say what the file is; everything behind them is overwritten.
+    for byte in &mut bytes[100..] {
+        *byte = 0x5A;
+    }
+    std::fs::write(&path, &bytes).unwrap();
+
+    let opened = Database::open(&path);
+
+    // Nothing was renamed, and the file is as it was left.
+    assert_eq!(names_in(path.parent().unwrap()), ["records.sqlite3"]);
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    let refused = opened
+        .err()
+        .expect("a database whose first page cannot be read is refused");
+    assert!(matches!(refused, StorageError::Sqlite(_)), "{refused}");
 }
 
 #[test]

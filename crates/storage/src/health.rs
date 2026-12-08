@@ -15,7 +15,10 @@
 //!
 //! A database that was closed in order is not checked: the check reads every page, and that is
 //! not paid at every start. Damage in such a file is met where the file is opened or read, as
-//! an error (docs/roadmap.md, section 2.1).
+//! an error (docs/roadmap.md, section 2.1). One thing is asked of a file that has no log beside
+//! it all the same: whether it is a database at all. A file that SQLite says is none could be
+//! opened by no start, so it is moved aside like a database that failed its check, and the
+//! program starts (the owner's decision of 2026-12-08; docs/roadmap.md, D72).
 //!
 //! The snapshots of a database that is moved aside go with it, under a name with the same time
 //! (`snapshots.rs`): they are what is left of its records. The database that takes its place
@@ -102,6 +105,30 @@ fn quick_check(path: &Path) -> Result<Verdict, StorageError> {
     }
 }
 
+/// Whether the file at `path` is there and is no database at all: SQLite reads its beginning
+/// and says so. The file is opened as it is, and nothing is made where none is.
+///
+/// This is the one question a file without a log is asked. Whatever else SQLite says of it,
+/// that it is malformed further in, in use, or cannot be opened or read, is left to whoever
+/// opens the file for use, as before: such a file is not moved.
+fn is_no_database(path: &Path) -> bool {
+    if !path.is_file() {
+        return false;
+    }
+    let as_it_is = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let read = Connection::open_with_flags(path, as_it_is).and_then(|connection| {
+        connection.busy_timeout(connection::BUSY_TIMEOUT)?;
+        connection.pragma_update(None, "temp_store", "MEMORY")?;
+        connection.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
+            row.get::<_, i64>(0)
+        })
+    });
+    matches!(
+        &read,
+        Err(error) if error.sqlite_error_code() == Some(rusqlite::ErrorCode::NotADatabase)
+    )
+}
+
 /// Renames the database and what lies beside it, so that nothing of it is lost and nothing of it
 /// is used. Returns where the database is now, and where its snapshots are if it had any.
 fn move_aside(path: &Path, now: SystemTime) -> Result<(PathBuf, Option<PathBuf>), StorageError> {
@@ -146,15 +173,20 @@ fn move_aside(path: &Path, now: SystemTime) -> Result<(PathBuf, Option<PathBuf>)
 
 /// Looks at the database at `path` before it is opened for use.
 pub(crate) fn examine(path: &Path, now: SystemTime) -> Result<Opened, StorageError> {
-    if !has_a_log(path) {
+    let after_unclean_end = has_a_log(path);
+    let verdict = if after_unclean_end {
+        quick_check(path)?
+    } else if is_no_database(path) {
+        Verdict::Damaged("the file is no database".to_owned())
+    } else {
         // Closed in order, or not there yet.
         return Ok(Opened::default());
-    }
-    match quick_check(path)? {
+    };
+    match verdict {
         Verdict::Sound => {
             tracing::info!("the database was not closed by the run before; it passed its check");
             Ok(Opened {
-                after_unclean_end: true,
+                after_unclean_end,
                 ..Opened::default()
             })
         }
@@ -166,7 +198,7 @@ pub(crate) fn examine(path: &Path, now: SystemTime) -> Result<Opened, StorageErr
                 "the database failed its check and was moved aside; a new one takes its place"
             );
             Ok(Opened {
-                after_unclean_end: true,
+                after_unclean_end,
                 moved_aside: Some(aside),
                 snapshots_moved_aside,
             })
