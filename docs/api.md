@@ -526,10 +526,10 @@ Built in step 1 of Phase 5B (`phase-5b-plan.md` §4.9; `roadmap.md`, D85) as typ
 | `server_digest_of_other_bytes` | the server stated a digest of other bytes than the file holds: of the file in another coding than it is stored in, or of the parts of an upload. It was not used |
 | `not_marked_as_downloaded` | the finished file could not be marked as one that was downloaded. It is complete all the same |
 | `volume_cannot_sync` | the volume cannot put a file on the disk on request: what is on record of the download may not be there after a power cut |
-| `proxy_search_not_followed` | the system is set to search for a proxy by itself, which the engine does not do: it went the way the rest of the system's setting says |
+| `proxy_search_not_followed` | the system is set to search for a proxy by itself, which the engine does not do: it went the way the rest of the system's setting says. Said when the download first starts |
 
 - **A note changes nothing of the download** and asks nothing of the user: no state, no error and no question goes with it, and no event of its own. It is read with the history, through `downloads.get`.
-- **Once in a run of the download,** and in the write the download makes next for another reason: the notes of a first answer stand in front of the state `downloading`, and a file that could not be marked in front of `completed`.
+- **Once in a run of the download,** and in the write the download makes next for another reason: the notes of a first answer stand in front of the state `downloading`, and a file that could not be marked in front of `completed`. One word is said **once for a download:** `proxy_search_not_followed`, by the run that begins it, in front of its first `connecting`, and by no run that takes the download up again (`roadmap.md`, D86).
 - **A word, like everything in the history:** no header, no value and no address is in it. An interface says it in its own words.
 - An entry whose note is a word this build does not know, as a later build may have written one, says its kind and no `note`.
 

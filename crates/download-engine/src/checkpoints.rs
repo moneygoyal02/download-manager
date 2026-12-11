@@ -127,6 +127,16 @@ impl Checkpoints {
         }
     }
 
+    /// Whether a download has been at work before, as what is kept of its history says it
+    /// ([`Records::has_been_at_work`]).
+    pub(crate) async fn has_been_at_work(&self, id: DownloadId) -> Result<bool, RecordError> {
+        let records = Arc::clone(&self.records);
+        match blocking(move || records.has_been_at_work(id)).await {
+            Ok(answered) => answered,
+            Err(failure) => Err(RecordError(failure.detail)),
+        }
+    }
+
     /// Sorts what the run before left on record.
     pub(crate) async fn recover(&self) -> Result<Recovered, RecordError> {
         let records = Arc::clone(&self.records);

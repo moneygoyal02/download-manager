@@ -332,6 +332,10 @@ impl Records for SqliteRecords {
             .transpose()
     }
 
+    fn has_been_at_work(&self, id: DownloadId) -> Result<bool, RecordError> {
+        self.wait(self.database.download_has_been_at_work(id.get()))
+    }
+
     fn recover(&self) -> Result<Recovered, RecordError> {
         let found = self.wait(self.database.recover_downloads())?;
         // The history is cut at a start (docs/database.md, section 8): to what the settings of
@@ -490,6 +494,43 @@ mod tests {
                 "`expected_digest` on record is not a digest the engine reads".to_owned()
             ))
         );
+    }
+
+    #[tokio::test]
+    async fn whether_a_download_has_been_at_work_is_read_from_its_history() {
+        async fn at_work_before(records: &Arc<SqliteRecords>, id: DownloadId) -> bool {
+            blocking(records, move |records| records.has_been_at_work(id))
+                .await
+                .unwrap()
+        }
+        async fn enter(records: &Arc<SqliteRecords>, id: DownloadId, state: DownloadState) {
+            let change = Change::new().with(Field::State(state));
+            assert!(
+                blocking(records, move |records| records.update(
+                    id,
+                    &change,
+                    Durability::Full
+                ))
+                .await
+                .unwrap()
+            );
+        }
+
+        let (_folder, records) = records();
+        let id = blocking(&records, |records| records.add(&asked())).await.unwrap();
+        // Added, paused before its turn came and put back in the line: it has not run.
+        assert!(!at_work_before(&records, id).await);
+        enter(&records, id, DownloadState::Paused).await;
+        enter(&records, id, DownloadState::Queued).await;
+        assert!(!at_work_before(&records, id).await);
+        // The first write of a run says that the download is at work, and that stays on record
+        // when the run is over.
+        enter(&records, id, DownloadState::Connecting).await;
+        assert!(at_work_before(&records, id).await);
+        enter(&records, id, DownloadState::Paused).await;
+        assert!(at_work_before(&records, id).await);
+        // A download that is not on record has not been at work.
+        assert!(!at_work_before(&records, DownloadId::new(id.get() + 7)).await);
     }
 
     #[tokio::test]

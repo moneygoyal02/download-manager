@@ -243,7 +243,8 @@ pub(crate) struct WayNotes {
     /// not looked for, or that an entry of the system's list was left out.
     pub(crate) said: Vec<String>,
     /// The system is set to detect a proxy automatically, and the engine did not look for
-    /// one. The history of the download says so ([`NoteKind::ProxySearchNotFollowed`]).
+    /// one. The history of the download says so ([`NoteKind::ProxySearchNotFollowed`]), when
+    /// the download first starts.
     pub(crate) did_not_look: bool,
 }
 
@@ -300,6 +301,21 @@ fn with_notes(change: Change, notes: &[NoteKind]) -> Change {
     notes.iter().fold(change, |change, note| {
         change.with(Field::Happened(Happened::Noted(*note)))
     })
+}
+
+/// Whether a record holds something that only a run of its download puts there: what a
+/// server showed of the file, something of the file itself, a failure that was counted, a file
+/// that was begun again, or a run that did not end in order. A record without any of it is as
+/// it was when the download was added, or as a run left it that ended before its first answer.
+fn shows_an_earlier_run(record: &Record) -> bool {
+    record.bytes > 0
+        || record.partial_path.is_some()
+        || record.final_url.is_some()
+        || record.total.is_some()
+        || record.range_support != RangeSupport::Unknown
+        || record.generation > 0
+        || record.failures > 0
+        || !record.clean_stop
 }
 
 /// The word of the history for why a digest that a server stated was not taken.
@@ -1217,6 +1233,38 @@ impl Coordinator {
         });
     }
 
+    /// Whether this run is the first of its download: nothing says that the download was at
+    /// work before.
+    ///
+    /// A download the engine was handed as a request begins here. One it was handed as a
+    /// record may begin here as well: whoever keeps the records puts a download on record
+    /// itself, and has it run from its record the first time as every other time
+    /// ([`crate::Engine::check`]). Such a download has been at work before if its record holds
+    /// something that only a run puts there, or its history a state that only a run enters.
+    /// The record is looked at first: it is there for as long as the download is, and a
+    /// history is cut.
+    ///
+    /// A history that cannot be read counts as one that says "before": what is said once is
+    /// better left unsaid than said again.
+    async fn starts_for_the_first_time(&self) -> bool {
+        let Some(resumption) = &self.resumption else {
+            return true;
+        };
+        if shows_an_earlier_run(&resumption.record) {
+            return false;
+        }
+        let Some(checkpoints) = &self.checkpoints else {
+            return true;
+        };
+        match checkpoints.has_been_at_work(resumption.record.id).await {
+            Ok(before) => !before,
+            Err(error) => {
+                tracing::debug!(%error, "the history of the download could not be read");
+                false
+            }
+        }
+    }
+
     /// Checks what the download was given, before anything is sent anywhere.
     async fn prepare(&mut self) -> Result<Net, Halt> {
         let request = self.request.clone();
@@ -1264,9 +1312,11 @@ impl Coordinator {
         for note in &way_notes.said {
             self.board.note(note.clone());
         }
-        // And in the history of the download, with its first write of this run: that the
-        // system asks for a search for a proxy, which the engine does not make.
-        if way_notes.did_not_look {
+        // And in the history of the download: that the system asks for a search for a proxy,
+        // which the engine does not make. Said when a download first starts, with the first
+        // write it ever makes, and not when it is taken up again: it is the same every time
+        // (docs/roadmap.md, D86).
+        if way_notes.did_not_look && self.starts_for_the_first_time().await {
             self.notes.note(NoteKind::ProxySearchNotFollowed);
         }
         let proxy_notes = way_notes.said;

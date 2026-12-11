@@ -449,6 +449,19 @@ pub trait Records: Send + Sync + 'static {
     /// If the record cannot be read.
     fn load(&self, id: DownloadId) -> Result<Option<Record>, RecordError>;
 
+    /// Whether a download has been at work before: whether what is kept of its history holds a
+    /// state that a download is in only while it is at work. A run asks it that has something
+    /// to say which is said once, when a download first starts
+    /// (docs/download-engine.md, section 21). `false` for a download that is not on record.
+    ///
+    /// A history is cut after a while, so `false` says what the history says that is left, and
+    /// whoever asks looks at the record first, which is not cut.
+    ///
+    /// # Errors
+    ///
+    /// If the history cannot be read.
+    fn has_been_at_work(&self, id: DownloadId) -> Result<bool, RecordError>;
+
     /// What the start of an engine does with the records of the run before it. Every download
     /// that is on record as at work (`connecting`, `downloading`, `waiting_retry`) becomes
     /// `queued` and is marked as not stopped in order, so that the length and the time of its
@@ -471,7 +484,7 @@ pub mod memory {
 
     use ipc_protocol::DownloadState;
 
-    use super::{Change, DownloadId, Durability, NewRecord, Record, RecordError, Records, Recovered};
+    use super::{Change, DownloadId, Durability, Field, NewRecord, Record, RecordError, Records, Recovered};
 
     /// One write to the records, as [`MemoryRecords::writes`] tells it.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -758,6 +771,37 @@ pub mod memory {
 
         fn load(&self, id: DownloadId) -> Result<Option<Record>, RecordError> {
             Ok(self.inner().records.get(&id.get()).cloned())
+        }
+
+        fn has_been_at_work(&self, id: DownloadId) -> Result<bool, RecordError> {
+            // These records keep every write: the history of a download is what was written
+            // of its states.
+            let at_work = |change: &Change| {
+                change.fields().iter().any(|field| {
+                    matches!(
+                        field,
+                        Field::State(
+                            DownloadState::Connecting
+                                | DownloadState::Downloading
+                                | DownloadState::WaitingRetry
+                                | DownloadState::Verifying
+                                | DownloadState::Processing
+                        )
+                    )
+                })
+            };
+            Ok(self.inner().writes.iter().any(|write| match write {
+                Write::Updated {
+                    id: written,
+                    change,
+                    applied,
+                    ..
+                } => *applied && *written == id && at_work(change),
+                Write::Checkpoint(changes) => changes
+                    .iter()
+                    .any(|(written, change, applied)| *applied && *written == id && at_work(change)),
+                Write::Added(_) | Write::Recovered(_) => false,
+            }))
         }
 
         fn recover(&self) -> Result<Recovered, RecordError> {

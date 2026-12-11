@@ -271,6 +271,14 @@ impl Records for TimedRecords {
         result
     }
 
+    fn has_been_at_work(&self, id: DownloadId) -> Result<bool, RecordError> {
+        let began = Instant::now();
+        let result = self.inner.has_been_at_work(id);
+        self.timings
+            .record_call(began, "has_been_at_work", Some(id.get()), None);
+        result
+    }
+
     fn recover(&self) -> Result<Recovered, RecordError> {
         let began = Instant::now();
         let result = self.inner.recover();

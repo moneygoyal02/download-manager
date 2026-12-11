@@ -296,6 +296,41 @@ pub(crate) fn of_download(
     Ok(events)
 }
 
+/// Whether the history of a download holds a state that a download is in only while it is
+/// at work: whether a run of it has begun before. The entries are read in their order, and the
+/// first of them that says so ends the reading; a download that has run has one among its
+/// first. An entry this build cannot read says nothing either way.
+///
+/// The history is cut (docs/database.md, section 8): "no" is what the entries say that are
+/// left, and a download whose entries have all gone has none that says so.
+pub(crate) fn has_been_at_work(connection: &Connection, id: i64) -> Result<bool, StorageError> {
+    let mut statement = connection.prepare_cached(
+        "SELECT details FROM events WHERE download_id = ?1 AND event_type = ?2 ORDER BY id",
+    )?;
+    let mut rows = statement.query(params![id, EventKind::State.as_str()])?;
+    while let Some(row) = rows.next()? {
+        let details: Option<String> = row.get(0)?;
+        let entered = details
+            .as_deref()
+            .and_then(|details| serde_json::from_str::<StateChange>(details).ok())
+            .map(|change| change.state);
+        if entered.is_some_and(|state| ENTERED_AT_WORK.contains(&state)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The states a download is in only while a run of it is at work. Every run begins by putting
+/// one of them on record.
+const ENTERED_AT_WORK: [DownloadState; 5] = [
+    DownloadState::Connecting,
+    DownloadState::Downloading,
+    DownloadState::WaitingRetry,
+    DownloadState::Verifying,
+    DownloadState::Processing,
+];
+
 /// Cuts `events` to what `keep` allows and returns how many rows went. One transaction, with
 /// SQLite's ordinary durability: a cut that a power failure undoes is made again at the next
 /// start.

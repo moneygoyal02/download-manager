@@ -6,7 +6,9 @@
  * expected was not done, or that something about the surroundings of the download is not
  * as usual. It changes nothing of the state of the download, and nothing waits for it.
  *
- * A run of a download says each of them once, however often it comes across it. What the
- * engine only narrates, as what its controller decided, is in its log and not here.
+ * A run of a download says each of them once, however often it comes across it; and
+ * what is the same for every run of a download, the way its requests go, is said by its
+ * first run alone. What the engine only narrates, as what its controller decided, is in
+ * its log and not here.
  */
 export type NoteKind = "server_digest_invalid" | "server_digest_algorithm" | "server_digest_of_a_part" | "server_digest_of_other_bytes" | "not_marked_as_downloaded" | "volume_cannot_sync" | "proxy_search_not_followed";

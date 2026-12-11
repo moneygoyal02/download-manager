@@ -457,6 +457,16 @@ impl Database {
             .await
     }
 
+    /// Whether what is kept of the history of a download holds a state that a download is in
+    /// only while it is at work: whether a run of it has begun before. `false` for a download
+    /// that is not on record, and for one whose history was cut to nothing
+    /// (docs/database.md, section 8).
+    pub async fn download_has_been_at_work(&self, id: i64) -> Result<bool, StorageError> {
+        self.reader
+            .call(move |connection| events::has_been_at_work(connection, id))
+            .await
+    }
+
     /// Cuts `events` to what `keep` allows: rows beyond the age go, and of the rest the newest
     /// stay (docs/database.md, section 8). Returns how many rows went. No record of a download is
     /// touched.

@@ -4,29 +4,42 @@
 //! search for a proxy was not followed.
 //!
 //! A note is no write of its own. It goes on record with the next thing the download writes,
-//! in that write, and each kind is said once in a run. Here is what is written, and with what.
+//! in that write, and each kind is said once in a run; the way of the requests, which is the
+//! same for every run, is said by the run that begins a download and by no other
+//! (docs/roadmap.md, D86). Here is what is written, and with what.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use download_engine::DigestAlgorithm::{Md5, Sha256};
 use download_engine::records::{Field, Happened};
 use download_engine::testing::{MemoryRecords, SinkWrapper, Witness, Write};
 use download_engine::{
-    DownloadId, DownloadState, IntegrityLevel, NoteKind, OriginMark, ProxySetting, Reference, Resume,
-    SystemProxy, WindowsSetting,
+    DownloadId, DownloadState, IntegrityLevel, NoteKind, OriginMark, Outcome, ProxySetting, RangeSupport,
+    Records, Reference, Resume, SystemProxy, WindowsSetting,
 };
 use segment_manager::testing::Faulty;
 use test_support::encoding::gzip;
 use test_support::{Content, FileResource, Limits, Options, Ranges, Reply, TestServer, Then};
 
 use crate::common::{
-    KIB, Lab, assert_file_is, digest_of, digest_of_bytes, in_base64, lab_following, paused_at, resumed,
+    KIB, Lab, assert_file_is, digest_of, digest_of_bytes, eventually, in_base64, lab_following, paused_at,
+    resumed,
 };
 
 /// The flags of a Windows connection that say "connect directly" and "detect settings
 /// automatically": how Windows is set when it is installed.
 const DIRECT_AND_DETECT: u8 = 0x09;
+
+/// The setting of Windows as it is installed: no proxy, and "detect settings automatically".
+fn windows_as_installed() -> SystemProxy {
+    SystemProxy::from_windows(&WindowsSetting {
+        enabled: Some(0),
+        connection_flags: Some(DIRECT_AND_DETECT),
+        ..WindowsSetting::default()
+    })
+}
 
 /// A lab whose engines keep records, take a checkpoint every twenty milliseconds, and publish
 /// their numbers often enough for a test to act at a certain byte.
@@ -313,42 +326,45 @@ async fn a_note_is_said_once_in_a_run_however_often_the_run_comes_across_it() {
 }
 
 #[tokio::test]
-async fn a_way_that_is_gone_without_the_search_the_system_asks_for_is_noted_once_in_each_run() {
+async fn a_way_that_is_gone_without_the_search_the_system_asks_for_is_noted_when_a_download_first_starts() {
     let content = Content::new(946, 1_200_000);
     let resource = FileResource::new(content);
     let server = TestServer::start_with(
         Options::new().limits(Limits::none().per_connection(2 * 1024 * KIB)),
         move |request| resource.respond(request),
     );
-    // Windows as it is installed: no proxy, and "detect settings automatically".
-    let (lab, _watched, system) = lab_following(SystemProxy::from_windows(&WindowsSetting {
-        enabled: Some(0),
-        connection_flags: Some(DIRECT_AND_DETECT),
-        ..WindowsSetting::default()
-    }));
+    let (lab, _watched, system) = lab_following(windows_as_installed());
     let (lab, records) = keeping_records(lab);
     let engine = lab.engine();
 
     let request = lab.request(&server.url_for_host("files.test", "/searched.bin"));
     let (id, first) = paused_at(&engine, request, 300_000).await;
 
-    // Said with the first write of the run, the one that says the download is at work, and
+    // Said with the first write the download ever makes, the one that says it is at work, and
     // in no write of its own: the run made as many writes as it makes without a note.
     let said_once = [(NoteKind::ProxySearchNotFollowed, Some(DownloadState::Connecting))];
     assert_eq!(noted(&records, id), said_once);
     assert_eq!(first.report.proxy_notes.len(), 1);
     let writes_of_the_first_run = writes_of(&records, id);
 
-    // The run that takes the download up reads the setting again, and says it again: once.
+    // The run that takes the download up reads the setting again and goes the same way. Its
+    // report says so, as the report of every run does. The history has it, and is told nothing
+    // more: it is the same every time (docs/roadmap.md, D86).
     let run = resumed(&lab, &engine, id, Resume::default()).await;
     assert_file_is(&run.completed().path, content);
-    assert_eq!(
-        noted(&records, id),
-        [said_once[0], said_once[0]],
-        "{:#?}",
-        records.writes()
-    );
+    assert_eq!(run.report.proxy_notes.len(), 1);
+    assert_eq!(noted(&records, id), said_once, "{:#?}", records.writes());
     assert_eq!(system.times_read(), 2);
+
+    // Nor does an engine that was started in the meantime say it again, for a download that
+    // the engine before it began.
+    let request = lab.request(&server.url_for_host("files.test", "/begun-before.bin"));
+    let (begun, _) = paused_at(&engine, request, 300_000).await;
+    assert_eq!(noted(&records, begun), said_once);
+    let next = lab.engine();
+    let run = resumed(&lab, &next, begun, Resume::default()).await;
+    assert_file_is(&run.completed().path, content);
+    assert_eq!(noted(&records, begun), said_once);
 
     // "The user switched the detection off": the next download has nothing to note, and
     // makes as many writes up to its pause as the first one did with its note.
@@ -357,19 +373,100 @@ async fn a_way_that_is_gone_without_the_search_the_system_asks_for_is_noted_once
     let (other, _) = paused_at(&engine, request, 300_000).await;
     assert_eq!(noted(&records, other), []);
     assert_eq!(writes_of(&records, other), writes_of_the_first_run);
+    // And it stays unsaid when the detection is switched on again before the download is
+    // taken up: the word is for the run that begins a download.
+    system.set(windows_as_installed());
+    let run = resumed(&lab, &engine, other, Resume::default()).await;
+    assert_file_is(&run.completed().path, content);
+    assert_eq!(run.report.proxy_notes.len(), 1);
+    assert_eq!(noted(&records, other), []);
 
     // An engine that is told which way to go asks the system nothing, and notes nothing.
-    let (mut told, _, system) = lab_following(SystemProxy::from_windows(&WindowsSetting {
-        enabled: Some(0),
-        connection_flags: Some(DIRECT_AND_DETECT),
-        ..WindowsSetting::default()
-    }));
+    let (mut told, _, system) = lab_following(windows_as_installed());
     told.config.proxy = ProxySetting::Direct;
     let (told, records) = keeping_records(told);
     let run = told.fetch(&server.url_for_host("files.test", "/told.bin")).await;
     assert_file_is(&run.completed().path, content);
     assert_eq!(noted(&records, run.record.clone().unwrap().id), []);
     assert_eq!(system.times_read(), 0);
+}
+
+#[tokio::test]
+async fn a_download_that_runs_from_its_record_says_it_in_its_first_run_and_in_no_other() {
+    let content = Content::new(948, 400_000);
+    let resource = FileResource::new(content);
+    // A server that takes its time over the first answer it gives, so that a run can be ended
+    // before that answer is there.
+    let asked = Arc::new(AtomicUsize::new(0));
+    let server = {
+        let asked = Arc::clone(&asked);
+        TestServer::start(move |request| {
+            let reply = resource.respond(request);
+            if asked.fetch_add(1, Ordering::SeqCst) == 0 {
+                reply.delayed(Duration::from_millis(1_500))
+            } else {
+                reply
+            }
+        })
+    };
+    let (lab, _watched, system) = lab_following(windows_as_installed());
+    let (lab, records) = keeping_records(lab);
+    let engine = lab.engine();
+    let said_once = [(NoteKind::ProxySearchNotFollowed, Some(DownloadState::Connecting))];
+
+    // As a host adds a download: it has the request checked, puts the record on record itself,
+    // and has the download run from its record, the first time as every other time.
+    let request = lab.request(&server.url_for_host("files.test", "/kept.bin"));
+    let (new, _credentials) = engine.check(vec![request]).await.remove(0).unwrap().into_parts();
+    let id = records.add(&new).unwrap();
+    assert!(!records.has_been_at_work(id).unwrap());
+
+    // Its first run is ended before its server has answered. Nothing of the file and nothing
+    // a server shows is on record: by its record the download might never have run. Its
+    // history says that it was at work, and that its way was gone without the search.
+    let mut download = engine.resume(id, Resume::default()).await.unwrap();
+    assert!(eventually(|| !server.requests().is_empty()).await);
+    download.pause();
+    while download.next_event().await.is_some() {}
+    assert_eq!(download.finished().await.outcome, Outcome::Paused);
+    assert_eq!(noted(&records, id), said_once);
+    let record = records.get(id);
+    assert_eq!(
+        (
+            record.bytes,
+            record.total,
+            record.final_url.clone(),
+            record.partial_path.clone(),
+            record.range_support,
+        ),
+        (0, None, None, None, RangeSupport::Unknown)
+    );
+    assert_eq!(
+        (record.generation, record.failures, record.clean_stop),
+        (0, 0, true)
+    );
+    assert!(records.has_been_at_work(id).unwrap());
+
+    // The run that takes it up goes the same way and says nothing more of it: the history
+    // knows what the record does not.
+    let run = resumed(&lab, &engine, id, Resume::default()).await;
+    assert_file_is(&run.completed().path, content);
+    assert_eq!(noted(&records, id), said_once);
+    assert_eq!(system.times_read(), 2);
+
+    // A download whose history was cut, which a history is after a while: nothing there says
+    // that it ran. Its record does, with the address its file last came from, and the record
+    // is asked first.
+    let request = lab.request(&server.url_for_host("files.test", "/long-ago.bin"));
+    let (new, _credentials) = engine.check(vec![request]).await.remove(0).unwrap().into_parts();
+    let old = records.add(&new).unwrap();
+    records.amend(old, |record| {
+        record.final_url = Some(server.url_for_host("files.test", "/long-ago.bin"));
+    });
+    assert!(!records.has_been_at_work(old).unwrap());
+    let run = resumed(&lab, &engine, old, Resume::default()).await;
+    assert_file_is(&run.completed().path, content);
+    assert_eq!(noted(&records, old), []);
 }
 
 #[tokio::test]

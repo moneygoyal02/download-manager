@@ -478,6 +478,97 @@ async fn events_are_cut_to_an_age_and_a_count_and_no_download_is_touched() {
     assert_eq!(count(&raw(&path), "downloads"), 1);
 }
 
+#[tokio::test]
+async fn whether_a_download_has_been_at_work_is_what_its_history_says() {
+    /// Puts a state on record, with its entry of the history.
+    async fn enter(database: &Database, id: i64, state: DownloadState) {
+        assert!(
+            database
+                .update_download(id, DownloadPatch::new().status(state), Durability::Full)
+                .await
+                .unwrap()
+        );
+    }
+
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    let only_at_work = [
+        DownloadState::Connecting,
+        DownloadState::Downloading,
+        DownloadState::WaitingRetry,
+        DownloadState::Verifying,
+        DownloadState::Processing,
+    ];
+
+    // A download that was added and no more, and one that no record names.
+    let added = database
+        .add_download(plain("http://example.org/added"))
+        .await
+        .unwrap();
+    assert!(!database.download_has_been_at_work(added).await.unwrap());
+    assert!(!database.download_has_been_at_work(added + 40).await.unwrap());
+
+    // Every state a download can be in without a run of it having begun says nothing,
+    // however many of them its history holds: a download that was paused before its turn
+    // came, put back in the line and stopped has not been at work.
+    let waited = database
+        .add_download(plain("http://example.org/waited"))
+        .await
+        .unwrap();
+    for state in DownloadState::ALL {
+        if !only_at_work.contains(state) {
+            enter(&database, waited, *state).await;
+        }
+    }
+    assert_eq!(
+        history(&database, waited).await.len(),
+        1 + DownloadState::ALL.len() - only_at_work.len()
+    );
+    assert!(!database.download_has_been_at_work(waited).await.unwrap());
+
+    // Each state that only a run enters says that it has, and it stays said whatever follows.
+    for (place, state) in only_at_work.iter().enumerate() {
+        let id = database
+            .add_download(plain(&format!("http://example.org/ran-{place}")))
+            .await
+            .unwrap();
+        assert!(!database.download_has_been_at_work(id).await.unwrap(), "{state}");
+        enter(&database, id, *state).await;
+        assert!(database.download_has_been_at_work(id).await.unwrap(), "{state}");
+        enter(&database, id, DownloadState::Paused).await;
+        enter(&database, id, DownloadState::Queued).await;
+        assert!(database.download_has_been_at_work(id).await.unwrap(), "{state}");
+    }
+    // Of one download: the others are as they were.
+    assert!(!database.download_has_been_at_work(added).await.unwrap());
+    assert!(!database.download_has_been_at_work(waited).await.unwrap());
+
+    // An entry this build cannot read says nothing either way, and stops nothing; nor does an
+    // entry of another kind, whatever it holds.
+    raw(&path)
+        .execute_batch(&format!(
+            "INSERT INTO events (download_id, event_type, timestamp, details) VALUES
+               ({added}, 'state', 1, 'not what a build writes'),
+               ({added}, 'state', 2, '{{\"state\":\"a state of a build to come\"}}'),
+               ({added}, 'state', 3, NULL),
+               ({added}, 'verified', 4, '{{\"state\":\"connecting\"}}');"
+        ))
+        .unwrap();
+    assert!(!database.download_has_been_at_work(added).await.unwrap());
+    enter(&database, added, DownloadState::Connecting).await;
+    assert!(database.download_has_been_at_work(added).await.unwrap());
+
+    // What the history no longer holds, it does not say: after a cut that leaves nothing, no
+    // download has been at work by it. Whoever asks looks at the record as well.
+    let nothing = EventRetention {
+        max_age: Duration::from_secs(7 * 24 * 60 * 60),
+        max_rows: 0,
+    };
+    assert!(database.trim_events(nothing).await.unwrap() > 0);
+    assert!(!database.download_has_been_at_work(added).await.unwrap());
+    database.close();
+}
+
 #[test]
 fn the_tables_of_the_history_and_of_the_secrets_take_what_they_should_and_no_more() {
     let (_folder, path) = scratch_database();

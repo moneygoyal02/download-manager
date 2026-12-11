@@ -250,8 +250,10 @@ vocabulary! {
     /// expected was not done, or that something about the surroundings of the download is not
     /// as usual. It changes nothing of the state of the download, and nothing waits for it.
     ///
-    /// A run of a download says each of them once, however often it comes across it. What the
-    /// engine only narrates, as what its controller decided, is in its log and not here.
+    /// A run of a download says each of them once, however often it comes across it; and
+    /// what is the same for every run of a download, the way its requests go, is said by its
+    /// first run alone. What the engine only narrates, as what its controller decided, is in
+    /// its log and not here.
     pub enum NoteKind {
         /// The server stated a digest of the file that is none the file can be compared with:
         /// a value that cannot be read, one of another length than a digest of its algorithm
@@ -273,7 +275,8 @@ vocabulary! {
         /// download may not be there after a power cut.
         VolumeCannotSync => "volume_cannot_sync",
         /// The system is set to search for a proxy by itself. The engine does not search: it
-        /// went the way the rest of the system's setting says.
+        /// went the way the rest of the system's setting says. Said when the download first
+        /// starts, and not when it is taken up again.
         ProxySearchNotFollowed => "proxy_search_not_followed",
     }
 }
