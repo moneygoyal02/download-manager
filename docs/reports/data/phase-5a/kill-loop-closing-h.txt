@@ -1,0 +1,124 @@
+kill loop: rounds H, seed 4
+part H: the service: four downloads on record and at most three at work, the checkpoint of the product (40 kills; 512 KiB/s for each connection; a checkpoint every 10000 ms)
+  every kill of the service is counted once for each download it found at work, or that had been sent something in the run it ended
+      set  1: 18 times a download was taken up with what the list of its run said it held; at most 3 at work and 15 connections at once
+  H   set  1: 4 files,  313649902 bytes,  9 runs,  8 kills of the service that cost  133600530 bytes; sent twice:  110580325 bytes; file 1 was paused in run 2 on 1 connections, which cost 0 bytes of the 1440952 that can have been in memory and on the wire
+      set  2: 27 times a download was taken up with what the list of its run said it held; at most 3 at work and 13 connections at once
+  H   set  2: 4 files,  253818158 bytes, 14 runs, 13 kills of the service that cost  187766098 bytes; sent twice:  113252143 bytes; file 5 was paused in run 3 on 1 connections, which cost 0 bytes of the 1437718 that can have been in memory and on the wire
+      set  3: 40 times a download was taken up with what the list of its run said it held; at most 3 at work and 15 connections at once
+  H   set  3: 4 files,  289571809 bytes, 18 runs, 17 kills of the service that cost  269756229 bytes; sent twice:  145838727 bytes; file 9 was paused in run 4 on 1 connections, which cost 0 bytes of the 1443435 that can have been in memory and on the wire
+      set  4: 1 times a download was taken up with what the list of its run said it held; at most 3 at work and 14 connections at once
+  H   set  4: 4 files,  273861251 bytes,  3 runs,  2 kills of the service that cost   22071381 bytes; sent twice:   22029441 bytes; file 13 was paused in run 2 on 1 connections, which cost 0 bytes of the 1442643 that can have been in memory and on the wire
+
+every kill: part, file, run, seconds after the start of the run, connections, cost in bytes, the seconds in which that much had arrived, what had arrived in the last checkpoint interval, what the engine promises, how far the download was
+  H     1   1  29.551  5   27217735  10.40   26154248   33373536  fetching
+  H     2   1  29.551  5   22289396  10.40   21232041   28445197  fetching
+  H     3   1  29.551  5   25962075  10.41   24883750   32096906  fetching
+  H     2   2  21.054  4          0   0.00   17639553   23406799  whole on record
+  H     3   2  21.054  4    3051135   1.48   20909907   26683437  fetching
+  H     4   2  21.054  5    4581945   1.77   23544337   30614417  fetching
+  H     2   3   0.148  1          -      -          0    1310720  in place
+  H     3   3   0.148  1      41940   0.09      41940    1352660  fetching
+  H     4   3   0.148  1      52425   0.09      52425    1363145  fetching
+  H     2   4   2.614  1          -      -          0    1310720  completed
+  H     3   4   2.614  1    1331671   2.56    1331671    2642391  fetching
+  H     4   4   2.614  1    1331671   2.56    1331671    2642391  fetching
+  H     3   5  26.338  1          0   0.00          0    1310720  completed
+  H     4   5  26.338  6   17819186   7.22   26611825   35264744  fetching
+  H     1   6   0.653  1     293580   0.58     293580    1604300  fetching
+  H     4   6   0.653  1     293580   0.58     293580    1604300  fetching
+  H     1   7  18.341  6   22853619   9.29   23646918   31769274  fetching
+  H     4   7  18.341  4          0   0.00   17739182   23240098  whole on record
+  H     1   8  12.955  4    6480572   3.10   14049946   19425442  fetching
+  H     4   8  12.955  1          -      -          0    1310720  completed
+  H     5   1  23.923  5   12260110   4.73   25434335   32513363  fetching
+  H     6   1  23.923  4    7027465   4.65   17867037   23625046  fetching
+  H     7   1  23.923  4    4928250   4.68   14141510   19915905  fetching
+  H     5   2   9.768  4    9237437   9.68    9237437   14480317  fetching
+  H     6   2   9.768  1    5062443   9.68    5062443    6373163  fetching
+  H     7   2   9.768  1    5071530   9.68    5071530    6382250  fetching
+  H     6   3   6.638  1    3239941   6.34    3239941    4550661  fetching
+  H     7   3   6.638  1    3311436   6.34    3311436    4622156  fetching
+  H     8   3   6.638  2    4278032   5.84    4278032    6899472  fetching
+  H     6   4  18.162  1    4506662   8.70    5192076    6627226  fetching
+  H     7   4  18.162  1          0   0.00    1148971    2592120  completed
+  H     8   4  18.162  6   22247199   9.11   23227829   31357522  fetching
+  H     6   5   0.208  1      62910   0.13      62910    1373630  fetching
+  H     8   5   0.208  1      62910   0.13      62910    1373630  fetching
+  H     5   6  10.097  4    9908477  10.03    9896628   15151357  fetching
+  H     6   6  10.097  1          0   0.00    5108774    6433497  whole on record
+  H     8   6  10.097  4    9981872  10.03    9968946   15224752  fetching
+  H     5   7   9.904  4    9447137   9.77    9447137   14690017  fetching
+  H     6   7   9.904  1          -      -          0    1310720  completed
+  H     8   7   9.904  4    9436652   9.77    9436652   14679532  fetching
+  H     5   8  29.083  6   30568151   9.83   31113799   39750954  fetching
+  H     8   8  29.083  6   25651907   9.84   26140081   34787031  fetching
+  H     5   9   0.532  1     241155   0.46     241155    1551875  fetching
+  H     8   9   0.532  1     241155   0.46     241155    1551875  fetching
+  H     5  10   1.537  1     765405   1.47     765405    2076125  fetching
+  H     8  10   1.537  1     765405   1.47     765405    2076125  fetching
+  H     5  11  23.547  4    8728507   4.33   20634354   26404740  fetching
+  H     8  11  23.547  4          0   0.00   15114236   20894577  whole on record
+  H     8  12   0.103  1          -      -          0    1310720  whole on record
+  H     5  13  21.300  1     733950   1.41    5240017    6677542  fetching
+  H     8  13  21.300  1          -      -          0    1310720  completed
+  H     9   1  12.334  4    6563762   3.23   13294314   18670315  fetching
+  H    10   1  12.334  4    6440637   3.23   13171189   18547190  fetching
+  H    11   1  12.334  4    6490367   3.23   13228247   18600073  fetching
+  H     9   2  21.989  5    7232455   2.82   24405065   31490759  fetching
+  H    10   2  21.989  5    7258420   2.84   24404259   31489854  fetching
+  H    11   2  21.989  5    7320735   2.83   24488000   31573654  fetching
+  H    10   4  13.095  4    8360297   4.04   14635099   20035635  fetching
+  H    11   4  13.095  4    8342862   4.04   14617664   20018200  fetching
+  H    12   4  13.095  4    6301637   3.06   13116858   18490816  fetching
+  H    10   5   9.539  2    8325242   9.47    8325242   10946682  fetching
+  H    11   5   9.539  4    8765612   9.47    8765612   14008492  fetching
+  H    12   5   9.539  4    8744642   9.47    8744642   13987522  fetching
+  H    10   6   8.352  2    7108982   8.29    7108982    9730422  fetching
+  H    11   6   8.352  2    7088012   8.29    7088012    9709452  fetching
+  H    12   6   8.352  2    7088012   8.29    7088012    9709452  fetching
+  H    10   7   3.561  2    2086591   3.51    2086591    4708031  fetching
+  H    11   7   3.561  2    2097076   3.51    2097076    4718516  fetching
+  H    12   7   3.561  2    2097076   3.51    2097076    4718516  fetching
+  H    10   8  16.000  2    6737622   6.46   10445474   13321948  fetching
+  H    11   8  16.000  5   14947967   6.94   18208018   25020671  fetching
+  H    12   8  16.000  4   14488357   6.94   17748408   23250341  fetching
+  H    10   9   0.085  1      10485   0.03      10485    1321205  fetching
+  H    11   9   0.085  1      10485   0.03      10485    1321205  fetching
+  H    12   9   0.085  1      10485   0.03      10485    1321205  fetching
+  H    10  10  19.958  1    5457536  10.48    5203349    6650467  fetching
+  H    11  10  19.958  5   25359338  10.91   23495529   30567210  fetching
+  H    12  10  19.958  4   22825432  10.91   20961623   26722584  fetching
+  H    10  11   3.476  1    1772041   3.42    1772041    3082761  fetching
+  H    11  11   3.476  2    1981741   3.42    1981741    4603181  fetching
+  H    12  11   3.476  2    1992226   3.42    1992226    4613666  fetching
+  H    10  12  13.463  1          0   0.00    5193655    6636310  whole on record
+  H    11  12  13.463  4    8131757   3.89   15077972   20584721  fetching
+  H    12  12  13.463  4    8647082   4.14   15069047   20575796  fetching
+  H    10  13  18.210  1          -      -          0    1310720  completed
+  H    11  13  18.210  4   18590318   9.15   19519051   25023602  fetching
+  H    12  13  18.210  4          0   0.00   17524082   23028633  whole on record
+  H    11  14   6.558  2    5148287   6.42    5148287    7769727  fetching
+  H    12  14   6.558  1          -      -          0    1310720  completed
+  H     9  16  13.014  2    3990410   3.82   10385826   13146486  fetching
+  H    11  16  13.014  4    6970617   3.34   14417363   19796633  fetching
+  H     9  17  29.058  1          0   0.00    2463921    3903637  completed
+  H    11  17  29.058  1    4971626   9.50    5235144    6682470  fetching
+  H    13   1   0.274  1      20970   0.27      20970    1331690  fetching
+  H    14   1   0.274  1      20970   0.27      20970    1331690  fetching
+  H    15   1   0.274  1      20970   0.27      20970    1331690  fetching
+  H    14   2   8.955  2    7622747   8.86    7622747   10244187  fetching
+  H    15   2   8.955  2    7675172   8.86    7675172   10296612  fetching
+  H    16   2   8.955  2    6710552   8.10    6710552    9331992  fetching
+
+what the kills cost, in bytes (measured: the kills of runs that had fetched something; one interval: the most that arrived in the last checkpoint interval before a kill; highest, s: the longest time whose data a kill cost)
+part kills measured  median cost      highest one interval above it above the promise highest, s interval s
+H       99       91      5148287     30568151     31113799        8                 0      10.91      10.00
+
+how far the downloads were when they were ended
+part before it began        fetching whole on record     in the copy        in place       completed
+H                  0              82               7               0               1               9
+
+40 of the 40 runs that followed a kill found that the database had not been closed, checked it, and found it in order
+99 kills in 598 s
+kill loop: passed

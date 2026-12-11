@@ -1,0 +1,22 @@
+# Five runs of the test program that printed trust-set-up.txt (network-manager, built for release on 2026-12-08):
+#   network_manager-<hash>.exe --ignored --nocapture how_long_the_trust
+# each a process of its own, started by a few lines of PowerShell that read from Windows, when the process has
+# ended, the processor time it used and the moments of its start and its end. Windows counts that processor time
+# in steps of 15.6 ms. The test sets the trust up fifty times and reads the system's store fifty times more, so
+# fifty times the sum of its two numbers is the time its two loops took.
+# 2026-12-11, Windows 11, Intel Core i5-12500H, the machine in use. One thread.
+round 1: exit 0
+  --- trust: set up 50 times, 3.76 ms each, with 112 authorities built in and 49 of the 49 entries of the system's store; reading that store alone took 3.49 ms each
+  processor time of the process: user 125.0 ms, kernel 218.8 ms, together 343.8 ms; from its start to its end 397.2 ms
+round 2: exit 0
+  --- trust: set up 50 times, 3.68 ms each, with 112 authorities built in and 49 of the 49 entries of the system's store; reading that store alone took 3.64 ms each
+  processor time of the process: user 218.8 ms, kernel 156.3 ms, together 375.0 ms; from its start to its end 375.7 ms
+round 3: exit 0
+  --- trust: set up 50 times, 3.77 ms each, with 112 authorities built in and 49 of the 49 entries of the system's store; reading that store alone took 3.69 ms each
+  processor time of the process: user 218.8 ms, kernel 171.9 ms, together 390.6 ms; from its start to its end 383.1 ms
+round 4: exit 0
+  --- trust: set up 50 times, 3.87 ms each, with 112 authorities built in and 49 of the 49 entries of the system's store; reading that store alone took 3.82 ms each
+  processor time of the process: user 265.6 ms, kernel 109.4 ms, together 375.0 ms; from its start to its end 392.7 ms
+round 5: exit 0
+  --- trust: set up 50 times, 3.63 ms each, with 112 authorities built in and 49 of the 49 entries of the system's store; reading that store alone took 3.56 ms each
+  processor time of the process: user 218.8 ms, kernel 156.3 ms, together 375.0 ms; from its start to its end 371.4 ms

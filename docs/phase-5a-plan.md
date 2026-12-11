@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | **Approved by the owner on 2026-12-04**, in full, all thirteen steps together, including the thirteen differences of section 2.7, with the answers recorded in section 14 (decisions D50 to D56 of `roadmap.md`). Being built |
-| Revision | 2 (2026-12-04): the owner's answers recorded in section 14; sections 1 to 13 are the plan as it was presented and approved, unchanged. Revision 1 (2026-12-04): the plan as presented |
+| Status | **Approved by the owner on 2026-12-04**, in full, all thirteen steps together, including the thirteen differences of section 2.7, with the answers recorded in section 14 (decisions D50 to D56 of `roadmap.md`). **Delivered on 2026-12-11** (`reports/phase-5a.md`), verified on Windows only; what was decided on the way and what did not go as the plan says is in section 15 |
+| Revision | 3 (2026-12-11): the phase delivered; what was decided while it was built and what did not go as the plan says (section 15). Sections 1 to 13 are the plan as it was presented and approved, unchanged but for one pronoun in section 12. Revision 2 (2026-12-04): the owner's answers recorded in section 14. Revision 1 (2026-12-04): the plan as presented |
 | Builds on | `roadmap.md` §4 (row 5A), D31, D32 and D49; `api.md` §1; `database.md`; `security.md` §8; `download-engine.md` §2, §3, §11, §15 and §16; `architecture.md` §3, §4, §13 and §18; `reports/phase-4c.md`; `reports/phase-4d.md` |
 
 ## 1. Scope, conditions and order
@@ -335,7 +335,7 @@ Risks that are known and carried:
 
 - Nothing is installed, nothing is elevated, no system setting is changed. No program is started that the project's own tool does not start.
 - No connection to a public address but cargo fetching the crates of section 6, and the one download of Decision F.
-- The owner's `dlm-desktop` is never ended or started by me outside the two scripts that test it, and not while his runs.
+- The owner's `dlm-desktop` is never ended or started by me outside the two scripts that test it, and not while the owner's own runs.
 - The nine old drafts stay untouched. Branding and the licence stay open (D2, D9): the key of Decision A, option 1, is why nothing with the placeholder name leaves the application's folder.
 - `main` is pushed when the phase is delivered and its checks pass, or when the owner asks (D33). Never a forced push.
 - Every number in the report is one that was measured, with its conditions; what was not run is said.
@@ -367,3 +367,37 @@ The plan is approved in full: all thirteen steps together, and the thirteen diff
 | E (section 2.5) | **Approved:** about 50 GiB expected, stop and ask at 65 GiB, counted run by run | D54 | Every run goes through the counting script from the first one on; the list is `docs/reports/data/phase-5a/written.csv` |
 | F (section 2.6) | **Approved:** the Ubuntu mini ISO, paused, ended by force and completed, through `dlm-engine serve` | D55 | Made by hand in step 13, after the tests pass |
 | The plan, with section 2.7 | **Approved in full** | D56 | The documents of section 13 are brought into line with what was decided, each marked as decided and not yet built |
+
+## 15. As the phase went (2026-12-04 to 2026-12-11)
+
+Sections 1 to 13 stand as they were approved. What follows is what the plan could not know; each point is on record in `roadmap.md` with its reasons, and the report of the phase (`reports/phase-5a.md`) has the results.
+
+### 15.1 Decided while the phase was built
+
+| Decision | What | Touches |
+|---|---|---|
+| D57 | No container for Linux tests on the development machine | Section 7 |
+| D58 | WebKitGTK's HTTP library is allowed for the desktop program on Linux and for nothing else; Linux stays unsupported | Section 8, check 1 |
+| D59 | What step 4 settled in the protocol: three priorities, a thousand downloads in a request, a file below $2^{53}$ bytes, `clear` | Section 4.2 |
+| D60 | A mode with fewer places takes none from a download at work | Section 2.7, item 10: the plan said "at once" |
+| D61, D62 | The number of a download is given once, by a fifth migration; moments are in milliseconds | Section 3: the plan named one migration |
+| D63, D69 | A digest that is changed puts the question again; a download that waits for a way goes on when the settings name another | Sections 4.5 and 4.8 |
+| D65, D66 | How what Windows hands out is read; what step 7 settled | Section 2.1 |
+| D67 | The macOS job runs when the workflow is started by hand | Section 7 |
+| D68, D70, D71, D73, D75 | What steps 8 to 12 settled on the way | Sections 4.7 to 4.10 |
+| D72 | A file that is no database is moved aside also where no run left a log beside it | Section 4.3; a test of Phase 3 changed on the owner's word |
+| D74 | No file names the account of the machine it was written on | Section 8 |
+| D76 | The memory ceiling over TLS is measured with the harness on four threads; `serve` gets no option for a measurement | Section 9 |
+
+### 15.2 What did not go as the plan says
+
+- **The disk writes** (section 2.5, Decision E): about 50 GiB were expected, with a stop at 65. The phase wrote 153 GiB by the count the line is held against, that of the programs of the runs; beside it the volume took 268 GiB from every program on the machine (`reports/phase-5a.md`, section 6.11). The line was moved three times on the owner's word, to 125, 140 and 160 GiB, each time after the count and its reasons had been put to the owner (D54): a build of the host's tests writes several hundred MiB, a step was built and checked many times over, and the closing runs of thirteen steps are most of the sum.
+- **The memory ceiling "on the service's four threads"** (section 9) was measured on four threads of the harness (D76), and the service's own part beside it over plain HTTP.
+- **The history for S12** was generated at rest, and not downloaded: a hundred thousand downloads through the service would have written some 20 GiB to the log of the database.
+- **Three tests of a host without the engine** went with that host in step 11 (D73), which the stop condition about a test that asserts less was read as not meant for.
+- **The smoke test of the closing run** passed in eight of ten runs (`reports/phase-5a.md`, section 7.1).
+- **Linux and macOS** were built blind, as the plan said: the workflow's jobs are what verified them, as far as steps 1 to 11 on Linux and 1 to 6 on macOS; what the run with step 12 showed had not reached me when the phase was closed.
+
+### 15.3 Put to the owner with the report
+
+Three things: when the list of trusted certificate authorities is set up, which every download does for itself today; how the memory ceiling is worded for the service, which has 9 to 11 MiB of its own beside the pool; and what step 13 built to measure with (`reports/phase-5a.md`, section 7.1).

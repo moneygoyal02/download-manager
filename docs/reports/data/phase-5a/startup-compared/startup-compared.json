@@ -1,0 +1,116 @@
+{
+    "environment":  {
+                        "measured_at_local":  "2026-12-11 13:10:49 +05:30",
+                        "program":  "C:\\download-manager\\target\\release\\dlm-desktop.exe",
+                        "program_bytes":  16876544,
+                        "program_sha256":  "31dec743f111b8f578719bb1e9012a8725711dbd1afe415ced4e4f41150cf5c3",
+                        "program_built_local":  "2026-12-11 12:50:31",
+                        "source_commit":  "b4554cb",
+                        "source_files_not_committed":  1,
+                        "operating_system":  "Microsoft Windows 11 Pro build 26300",
+                        "processor":  "12th Gen Intel(R) Core(TM) i5-12500H",
+                        "logical_processors":  16,
+                        "memory_gb":  31.7,
+                        "power":  "mains",
+                        "webview_runtime":  "WebView2 158.0.4370.61",
+                        "starts":  10,
+                        "settle_seconds_before_idle":  60,
+                        "idle_minutes_per_state":  10,
+                        "network_log_minutes":  5,
+                        "note":  "Other programs were running on this machine while it was measured.",
+                        "other_build":  "C:\\download-manager\\target\\tmp\\keep\\dlm-desktop-without-the-engine.exe",
+                        "other_build_bytes":  12054528,
+                        "other_build_sha256":  "0745bc963a118f085eda08b43993b0a61a0951caea049144bbede20902b4985b",
+                        "other_build_built_local":  "2026-12-08 10:53:25"
+                    },
+    "startup":  {
+                    "as built":  {
+                                     "launch_to_process_start_ms":  {
+                                                                        "count":  10,
+                                                                        "min":  18,
+                                                                        "median":  20.5,
+                                                                        "mean":  23.7,
+                                                                        "max":  51
+                                                                    },
+                                     "engine_ready_ms":  {
+                                                             "count":  10,
+                                                             "min":  29.3,
+                                                             "median":  32.3,
+                                                             "mean":  35,
+                                                             "max":  62.9
+                                                         },
+                                     "window_created_ms":  {
+                                                               "count":  10,
+                                                               "min":  449.4,
+                                                               "median":  471.4,
+                                                               "mean":  469.4,
+                                                               "max":  493.7
+                                                           },
+                                     "page_loaded_ms":  {
+                                                            "count":  10,
+                                                            "min":  488.9,
+                                                            "median":  511.4,
+                                                            "mean":  511.5,
+                                                            "max":  541
+                                                        },
+                                     "interface_ready_ms":  {
+                                                                "count":  10,
+                                                                "min":  526.3,
+                                                                "median":  551.4,
+                                                                "mean":  553.2,
+                                                                "max":  580.6
+                                                            },
+                                     "window_seen_by_script_ms":  {
+                                                                      "count":  10,
+                                                                      "min":  270,
+                                                                      "median":  287.5,
+                                                                      "mean":  309,
+                                                                      "max":  468
+                                                                  }
+                                 },
+                    "the other build":  {
+                                            "launch_to_process_start_ms":  {
+                                                                               "count":  10,
+                                                                               "min":  17,
+                                                                               "median":  20,
+                                                                               "mean":  19.8,
+                                                                               "max":  26
+                                                                           },
+                                            "engine_ready_ms":  {
+                                                                    "count":  10,
+                                                                    "min":  25,
+                                                                    "median":  30,
+                                                                    "mean":  30,
+                                                                    "max":  35.8
+                                                                },
+                                            "window_created_ms":  {
+                                                                      "count":  10,
+                                                                      "min":  443.8,
+                                                                      "median":  458.1,
+                                                                      "mean":  470.3,
+                                                                      "max":  539.6
+                                                                  },
+                                            "page_loaded_ms":  {
+                                                                   "count":  10,
+                                                                   "min":  484.6,
+                                                                   "median":  504,
+                                                                   "mean":  515.5,
+                                                                   "max":  590.4
+                                                               },
+                                            "interface_ready_ms":  {
+                                                                       "count":  10,
+                                                                       "min":  525.1,
+                                                                       "median":  545.6,
+                                                                       "mean":  557.4,
+                                                                       "max":  638.3
+                                                                   },
+                                            "window_seen_by_script_ms":  {
+                                                                             "count":  10,
+                                                                             "min":  185,
+                                                                             "median":  270.5,
+                                                                             "mean":  251.1,
+                                                                             "max":  313
+                                                                         }
+                                        }
+                }
+}
