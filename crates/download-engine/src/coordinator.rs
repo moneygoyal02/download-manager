@@ -16,13 +16,14 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ipc_protocol::{
-    AttentionKind, Digest, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, RangeSupport,
+    AttentionKind, Digest, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, NoteKind, RangeSupport,
 };
-use network_manager::headers::{ContentCoding, ContentRange, EntityTag, LastModified, Validators};
+use network_manager::headers::{ContentCoding, ContentRange, EntityTag, LastModified, NotTaken, Validators};
 use network_manager::{
     Accepted, AddressPolicy, Body, ByteRange, CheckedUrl, Credentials, DownloadSlot, Expectation, Fetched,
     Framing, NetworkError, RangeTrust, Request, RequestOrigin, ResponseHead, Session, SessionConfig,
@@ -162,8 +163,8 @@ pub(crate) async fn blocking<T: Send + 'static>(
 /// (docs/phase-4d-plan.md, section 4.4). An engine that follows the system reads the system's
 /// setting here, and at no other time.
 ///
-/// With the session comes what the report should say about how that way was arrived at
-/// ([`Report::proxy_notes`]).
+/// With the session comes what the report and the history of the download should say about
+/// how that way was arrived at ([`WayNotes`]).
 ///
 /// # Errors
 ///
@@ -176,17 +177,27 @@ pub(crate) async fn new_session(
     origin: RequestOrigin,
     private_allowed: bool,
     slot: DownloadSlot,
-) -> Result<(Session, Vec<String>), Halt> {
-    let (proxy, proxy_notes) = match config.proxy.rules() {
+) -> Result<(Session, WayNotes), Halt> {
+    let (proxy, way_notes) = match config.proxy.rules() {
         // The engine was told which proxy to use, or to use none.
-        Some(rules) => (rules, Vec::new()),
+        Some(rules) => (rules, WayNotes::default()),
         None => {
             let read = Arc::clone(&environment.system_proxy);
             // Asking the system may block.
             match blocking(move || read()).await? {
-                SystemProxy::Follow { rules, notes } => {
+                SystemProxy::Follow {
+                    rules,
+                    notes,
+                    did_not_look,
+                } => {
                     tracing::debug!(direct = rules.is_direct(), "the system's proxy setting was read");
-                    (*rules, notes)
+                    (
+                        *rules,
+                        WayNotes {
+                            said: notes,
+                            did_not_look,
+                        },
+                    )
                 }
                 SystemProxy::CannotFollow { why } => {
                     return Err(Halt::Attention(
@@ -221,7 +232,84 @@ pub(crate) async fn new_session(
     let session = blocking(move || Session::new(session))
         .await?
         .map_err(Failure::from)?;
-    Ok((session, proxy_notes))
+    Ok((session, way_notes))
+}
+
+/// What there is to say about how the way of a download's requests was arrived at, for an
+/// engine that follows the system's setting for proxies.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct WayNotes {
+    /// In words, for the report of the download ([`Report::proxy_notes`]): that a proxy was
+    /// not looked for, or that an entry of the system's list was left out.
+    pub(crate) said: Vec<String>,
+    /// The system is set to detect a proxy automatically, and the engine did not look for
+    /// one. The history of the download says so ([`NoteKind::ProxySearchNotFollowed`]).
+    pub(crate) did_not_look: bool,
+}
+
+/// What a run of a download has noted for its history (docs/download-engine.md, section 21).
+///
+/// Each kind is said once in a run, however often the run comes across it. A note is no write
+/// of its own: it waits here until the download writes to its record for another reason, and
+/// goes into the history with that write, in its transaction. Every run ends with such a
+/// write, so nothing that was noted is left behind by a download that ends in order.
+#[derive(Debug, Default)]
+struct Notes {
+    inner: Mutex<NotesInner>,
+}
+
+#[derive(Debug, Default)]
+struct NotesInner {
+    /// Every kind this run has noted.
+    said: Vec<NoteKind>,
+    /// Those that are not on record yet, in the order in which they were noted.
+    due: Vec<NoteKind>,
+}
+
+impl Notes {
+    fn inner(&self) -> std::sync::MutexGuard<'_, NotesInner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The run has noted `kind`. Nothing, if it has before.
+    fn note(&self, kind: NoteKind) {
+        let mut inner = self.inner();
+        if !inner.said.contains(&kind) {
+            inner.said.push(kind);
+            inner.due.push(kind);
+        }
+    }
+
+    /// What is not on record yet, for a write that is about to be made. Whoever takes it
+    /// writes it, or gives it back.
+    fn take(&self) -> Vec<NoteKind> {
+        std::mem::take(&mut self.inner().due)
+    }
+
+    /// A write that carried `notes` was not made: they are due again, before anything that
+    /// was noted since.
+    fn give_back(&self, mut notes: Vec<NoteKind>) {
+        let mut inner = self.inner();
+        notes.append(&mut inner.due);
+        inner.due = notes;
+    }
+}
+
+/// `change`, and with it what was noted: an entry of the history for each note.
+fn with_notes(change: Change, notes: &[NoteKind]) -> Change {
+    notes.iter().fold(change, |change, note| {
+        change.with(Field::Happened(Happened::Noted(*note)))
+    })
+}
+
+/// The word of the history for why a digest that a server stated was not taken.
+const fn note_of(why: NotTaken) -> NoteKind {
+    match why {
+        NotTaken::Invalid => NoteKind::ServerDigestInvalid,
+        NotTaken::Algorithm => NoteKind::ServerDigestAlgorithm,
+        NotTaken::OfAPart => NoteKind::ServerDigestOfAPart,
+        NotTaken::OfOtherBytes => NoteKind::ServerDigestOfOtherBytes,
+    }
 }
 
 /// Told to stop, or left alone by everyone who could tell.
@@ -572,6 +660,9 @@ pub(crate) struct Coordinator {
     validators: Validators,
     /// The user has been told that the volume cannot put the file on the disk on request.
     unsynced_noted: bool,
+    /// What this run has noted for the history of the download, and what of it is not on
+    /// record yet.
+    notes: Notes,
     /// Which end was meant, when the download is told to end.
     asked: Arc<Asked>,
     /// Held to the end: the engine counts the download as at work until this is let go of.
@@ -726,6 +817,7 @@ impl Coordinator {
             id: membership.id,
             validators,
             unsynced_noted: false,
+            notes: Notes::default(),
             asked: membership.asked,
             _place: membership.place,
             secrets: membership.secrets,
@@ -761,13 +853,25 @@ impl Coordinator {
     /// Writes to the record of this download and waits for it. Nothing, in an engine that keeps
     /// no records.
     ///
+    /// What the run has noted and not yet put on record goes with the write, as entries of the
+    /// history in front of whatever the write says of the state ([`Notes`]).
+    ///
     /// # Errors
     ///
     /// If the record cannot be written. What the write announced is then not done.
     async fn record(&self, change: Change, durability: Durability) -> Result<(), Halt> {
-        match &self.recorder {
-            Some(recorder) => recorder.write(change, durability).await.map_err(Halt::Failed),
-            None => Ok(()),
+        let Some(recorder) = &self.recorder else {
+            return Ok(());
+        };
+        let due = self.notes.take();
+        let change = with_notes(change, &due);
+        match recorder.write(change, durability).await {
+            Ok(()) => Ok(()),
+            Err(failure) => {
+                // Not on record: the next write carries them.
+                self.notes.give_back(due);
+                Err(Halt::Failed(failure))
+            }
         }
     }
 
@@ -1148,7 +1252,7 @@ impl Coordinator {
             tracing::info!(download = %id, "download recorded");
         }
 
-        let (session, proxy_notes) = new_session(
+        let (session, way_notes) = new_session(
             &self.config,
             &self.environment,
             self.request.origin,
@@ -1157,9 +1261,15 @@ impl Coordinator {
         )
         .await?;
         // Said when the way is chosen, and again in the report.
-        for note in &proxy_notes {
+        for note in &way_notes.said {
             self.board.note(note.clone());
         }
+        // And in the history of the download, with its first write of this run: that the
+        // system asks for a search for a proxy, which the engine does not make.
+        if way_notes.did_not_look {
+            self.notes.note(NoteKind::ProxySearchNotFollowed);
+        }
+        let proxy_notes = way_notes.said;
         if let Some(limit) = self.request.max_connections {
             // Fewer connections than the mode allows, for this download.
             self.slot.set_limit(Some(limit.max(1)));
@@ -1618,6 +1728,17 @@ impl Coordinator {
             };
             let pen = self.recorder.as_ref().map(Recorder::pen);
             let base_name = name.clone();
+            // What this answer made the run note goes on record with what the answer says of
+            // the file: the history then says why no digest of the server's is used before it
+            // says that the file arrives. The write is made below, from a thread that may
+            // block, and not by [`Coordinator::record`], so the notes are handed to it here.
+            let noted = if pen.is_some() {
+                self.notes.take()
+            } else {
+                Vec::new()
+            };
+            let on_record = Arc::new(AtomicBool::new(false));
+            let (written, due) = (Arc::clone(&on_record), noted.clone());
             let claimed = blocking(move || {
                 claim_announced(&destination, &mut |name, placement| {
                     // The record names the partial file before the file exists: a stop between
@@ -1625,17 +1746,30 @@ impl Coordinator {
                     let Some(pen) = &pen else {
                         return Ok(());
                     };
-                    let change = source
-                        .clone()
+                    // A second announcement, for another name of the partial file, says what
+                    // was noted no more: the first one put it on record.
+                    let said: &[NoteKind] = if written.load(Ordering::Relaxed) {
+                        &[]
+                    } else {
+                        &due
+                    };
+                    let change = with_notes(source.clone(), said)
                         .with(Field::Names {
                             name: name.to_owned(),
                             base_name: base_name.clone(),
                         })
                         .with(Field::PartialPath(Some(recorded_path(&placement.partial_path)?)));
-                    pen.write(&change, Durability::Full).map_err(Halt::Failed)
+                    pen.write(&change, Durability::Full).map_err(Halt::Failed)?;
+                    written.store(true, Ordering::Relaxed);
+                    Ok(())
                 })
             })
-            .await??;
+            .await;
+            if !on_record.load(Ordering::Relaxed) {
+                // Nothing was written: what was noted is due with the next write.
+                self.notes.give_back(noted);
+            }
+            let claimed = claimed??;
             let sink = wrapped(
                 &self.environment,
                 self.id.get().copied(),
@@ -1724,6 +1858,10 @@ impl Coordinator {
             for note in stated.left_out() {
                 self.board.note(note.clone());
             }
+            // Why each was left out, as the history of the download says it.
+            for why in stated.why_left_out() {
+                self.notes.note(note_of(*why));
+            }
             stated.strongest()
         } else {
             if !stated.is_empty() {
@@ -1731,6 +1869,8 @@ impl Coordinator {
                     "the server states a digest of the file as it was sent, which is not how it is stored; \
                      it is not used",
                 );
+                // A digest of other bytes than the file holds.
+                self.notes.note(NoteKind::ServerDigestOfOtherBytes);
             }
             None
         };
@@ -2378,6 +2518,7 @@ impl Coordinator {
                 "the volume cannot put a file on the disk on request; \
                  what is on record of this download may not survive a power cut",
             );
+            self.notes.note(NoteKind::VolumeCannotSync);
         }
     }
 
@@ -2691,12 +2832,38 @@ impl Coordinator {
     /// Marks the file as one that was downloaded, for the operating system to tell where it
     /// came from. A file that cannot be marked is complete all the same, and the user is told.
     async fn mark(&self, path: PathBuf) -> Result<OriginMark, Stop> {
-        let origin_mark = blocking(move || mark_as_downloaded(&path)).await?;
+        #[cfg(feature = "testing")]
+        let refused_by_a_test = self.environment.hooks.mark_refused.clone();
+        let origin_mark = blocking(move || {
+            #[cfg(feature = "testing")]
+            if let Some(reason) = refused_by_a_test {
+                return OriginMark::NotApplied { reason };
+            }
+            mark_as_downloaded(&path)
+        })
+        .await?;
         if let OriginMark::NotApplied { reason } = &origin_mark {
             self.board
                 .note(format!("the file is not marked as downloaded: {reason}"));
+            // In the history of the download where this system marks its downloads and this
+            // file could not be given the mark: on record with the write that says the
+            // download is complete. Where marking is not built, no file is marked, and that
+            // says nothing about this one.
+            if self.marks_what_it_downloads() {
+                self.notes.note(NoteKind::NotMarkedAsDownloaded);
+            }
         }
         Ok(origin_mark)
+    }
+
+    /// Whether the system this runs on has a mark for a file that was downloaded.
+    fn marks_what_it_downloads(&self) -> bool {
+        // A test of a volume that does not take the mark stands for a system that has one.
+        #[cfg(feature = "testing")]
+        if self.environment.hooks.mark_refused.is_some() {
+            return true;
+        }
+        platform_services::origin::is_built()
     }
 
     /// Closes what is open, decides what becomes of the partial file, puts the end on record,

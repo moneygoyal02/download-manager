@@ -11,7 +11,7 @@ use ipc_protocol::{
     DatabaseMovedAside, DigestOrigin, DownloadDetail, DownloadState, DownloadSummary, ErrorBody, ErrorCode,
     Event, EventEnvelope, FilePart, GetParams, HistoryEntry, HistoryKind, IdentityStrength, IdsParams,
     IdsResult, IntegrityLevel, ListOrder, ListParams, ListResult, ListSort, MAX_SAFE_INTEGER, ModeChanged,
-    Priority, ProbeParams, ProbeResult, ProgressData, ProgressRow, RangeSupport, ReferenceDigest,
+    NoteKind, Priority, ProbeParams, ProbeResult, ProgressData, ProgressRow, RangeSupport, ReferenceDigest,
     RefreshUrlParams, RefusedId, RemoveParams, ResolveParams, ResourceMode, SetModeParams, ShutdownMode,
     ShutdownParams, ShutdownResult, Topic, UpdateClear, UpdateParams, limits, method,
 };
@@ -131,6 +131,7 @@ fn a_download_in_full_has_the_documented_shape() {
             answer: None,
             integrity: None,
             bytes: None,
+            note: None,
         }],
         error_detail: None,
         final_url: None,
@@ -146,17 +147,30 @@ fn a_download_in_full_has_the_documented_shape() {
         computed_digest: None,
         private_allowed: false,
         credentials_stored: false,
+        runs_when_opened: false,
+        hides_an_executable: false,
     };
     let plain_text = format!(
         concat!(
             r#"{{"download":{},"parts":[],"history":[{{"at":1796124537000,"kind":"added"}}],"#,
             r#""identity":"none","generation":0,"retry_count":0,"conflict_policy":"ask","#,
-            r#""private_allowed":false,"credentials_stored":false}}"#
+            r#""private_allowed":false,"credentials_stored":false,"runs_when_opened":false,"#,
+            r#""hides_an_executable":false}}"#
         ),
         PLAIN_ROW
     );
     assert_eq!(to_json(&plain), plain_text);
     assert_eq!(read_and_written::<DownloadDetail>(&plain_text), plain);
+
+    // What an engine of Phase 5A said of a download, which knew nothing of what the name of a
+    // file says about opening it, is read as a download whose file does not run.
+    let as_phase_5a_said_it =
+        plain_text.replace(r#","runs_when_opened":false,"hides_an_executable":false"#, "");
+    assert_ne!(as_phase_5a_said_it, plain_text);
+    assert_eq!(
+        serde_json::from_str::<DownloadDetail>(&as_phase_5a_said_it).unwrap(),
+        plain
+    );
 
     let digest = format!("sha-256:{}", "ab".repeat(32));
     let full = DownloadDetail {
@@ -181,6 +195,7 @@ fn a_download_in_full_has_the_documented_shape() {
                 answer: None,
                 integrity: None,
                 bytes: None,
+                note: None,
             },
             HistoryEntry {
                 at: 1_796_124_538_000,
@@ -191,6 +206,7 @@ fn a_download_in_full_has_the_documented_shape() {
                 answer: None,
                 integrity: None,
                 bytes: None,
+                note: None,
             },
             HistoryEntry {
                 at: 1_796_124_590_000,
@@ -201,6 +217,7 @@ fn a_download_in_full_has_the_documented_shape() {
                 answer: None,
                 integrity: None,
                 bytes: None,
+                note: None,
             },
         ],
         error_detail: Some("the address answered 403 after data had arrived".into()),
@@ -221,6 +238,9 @@ fn a_download_in_full_has_the_documented_shape() {
         private_allowed: true,
         // That a user and a password are stored is said; what they are has no field.
         credentials_stored: true,
+        // What the engine's list of endings says of a name like `ubuntu.iso.exe`.
+        runs_when_opened: true,
+        hides_an_executable: true,
     };
     assert_eq!(
         serde_json::to_value(&full).unwrap(),
@@ -254,7 +274,9 @@ fn a_download_in_full_has_the_documented_shape() {
             "reference_digest": { "digest": digest, "origin": "checksum_text" },
             "computed_digest": digest,
             "private_allowed": true,
-            "credentials_stored": true
+            "credentials_stored": true,
+            "runs_when_opened": true,
+            "hides_an_executable": true
         })
     );
     assert_eq!(
@@ -272,6 +294,7 @@ fn a_download_in_full_has_the_documented_shape() {
         answer: None,
         integrity: None,
         bytes: None,
+        note: None,
     };
     for (entry, text) in [
         (
@@ -309,10 +332,28 @@ fn a_download_in_full_has_the_documented_shape() {
             },
             r#"{"at":5,"kind":"verified","integrity":"mismatch"}"#,
         ),
+        // A note says what was noted, in a word, and nothing else.
+        (
+            HistoryEntry {
+                note: Some(NoteKind::ServerDigestOfAPart),
+                ..entry(HistoryKind::Noted)
+            },
+            r#"{"at":5,"kind":"noted","note":"server_digest_of_a_part"}"#,
+        ),
+        (
+            HistoryEntry {
+                note: Some(NoteKind::ProxySearchNotFollowed),
+                ..entry(HistoryKind::Noted)
+            },
+            r#"{"at":5,"kind":"noted","note":"proxy_search_not_followed"}"#,
+        ),
     ] {
         assert_eq!(to_json(&entry), text);
         assert_eq!(read_and_written::<HistoryEntry>(text), entry);
     }
+    // A word for a note that this build does not know is refused where an entry is read, as a
+    // word of any other vocabulary is: a client is built from the protocol it speaks.
+    assert!(serde_json::from_str::<HistoryEntry>(r#"{"at":5,"kind":"noted","note":"anything"}"#).is_err());
 }
 
 #[test]
@@ -1155,7 +1196,7 @@ fn what_happens_to_a_download_is_sent_as_its_row() {
         (Event::DownloadRemoved(full_row()), "download.removed"),
     ] {
         assert_eq!(event.name(), name);
-        assert_eq!(event.topic(), Topic::Downloads);
+        assert_eq!(event.topic(), Some(Topic::Downloads));
         let envelope = event.to_envelope();
         assert_eq!(
             serde_json::to_value(&envelope).unwrap(),
@@ -1199,7 +1240,7 @@ fn progress_is_sent_as_compact_rows() {
 
     let event = Event::DownloadProgress(progress);
     assert_eq!(event.name(), "download.progress");
-    assert_eq!(event.topic(), Topic::Progress);
+    assert_eq!(event.topic(), Some(Topic::Progress));
     // Payloads travel as JSON values, whose object keys carry no order, so this compares values
     // and not text.
     assert_eq!(
@@ -1224,7 +1265,7 @@ fn a_download_that_waits_is_announced_with_what_it_can_be_answered() {
         let answers: Vec<&str> = kind.answers().iter().map(|answer| answer.as_str()).collect();
         let event = Event::AttentionRequired(waiting.clone());
         assert_eq!(event.name(), "attention.required");
-        assert_eq!(event.topic(), Topic::Downloads);
+        assert_eq!(event.topic(), Some(Topic::Downloads));
         assert_eq!(
             serde_json::to_value(event.to_envelope()).unwrap(),
             json!({
@@ -1255,7 +1296,7 @@ fn a_change_of_mode_is_an_event_of_the_settings() {
         mode: ResourceMode::Economy,
     });
     assert_eq!(event.name(), "engine.mode_changed");
-    assert_eq!(event.topic(), Topic::Settings);
+    assert_eq!(event.topic(), Some(Topic::Settings));
     assert_eq!(
         to_json(&event.to_envelope()),
         r#"{"v":1,"event":"engine.mode_changed","data":{"mode":"economy"}}"#
@@ -1270,7 +1311,7 @@ fn a_database_that_was_moved_aside_is_told_to_whoever_follows_the_downloads() {
     let event = Event::DatabaseMovedAside(moved.clone());
     assert_eq!(event.name(), "engine.database_moved_aside");
     // What went with that database is the list of the downloads.
-    assert_eq!(event.topic(), Topic::Downloads);
+    assert_eq!(event.topic(), Some(Topic::Downloads));
     assert_eq!(
         to_json(&event.to_envelope()),
         concat!(
@@ -1302,6 +1343,7 @@ fn what_the_engine_has_nothing_to_say_for_is_left_out_and_never_null() {
             answer: None,
             integrity: None,
             bytes: None,
+            note: None,
         }],
         error_detail: None,
         final_url: None,
@@ -1317,6 +1359,8 @@ fn what_the_engine_has_nothing_to_say_for_is_left_out_and_never_null() {
         computed_digest: None,
         private_allowed: false,
         credentials_stored: false,
+        runs_when_opened: false,
+        hides_an_executable: false,
     };
     let silent_probe = ProbeResult {
         file_name: "a".into(),

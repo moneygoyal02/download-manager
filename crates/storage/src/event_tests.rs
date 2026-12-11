@@ -618,6 +618,56 @@ async fn the_words_a_download_can_wait_under_are_a_table_that_holds_every_word_o
 }
 
 #[tokio::test]
+async fn the_kinds_of_an_entry_of_the_history_are_a_table_that_holds_every_word_of_the_protocol() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    let id = database
+        .add_download(plain("http://example.org/a"))
+        .await
+        .unwrap();
+    database.close();
+
+    let connection = raw(&path);
+    let mut words: Vec<String> = connection
+        .prepare("SELECT word FROM event_kinds")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    words.sort();
+    // The seven of Phase 5A, and the one of Phase 5B (docs/phase-5b-plan.md, section 4.9).
+    assert_eq!(
+        words,
+        [
+            "added",
+            "answered",
+            "new_address",
+            "noted",
+            "started_over",
+            "state",
+            "taken_up",
+            "verified"
+        ]
+    );
+    // They are the words of the protocol, all of them and no other: an entry of a kind no
+    // build could name would be an entry nobody can read.
+    let mut of_the_protocol: Vec<&str> = EventKind::ALL.iter().map(|kind| kind.as_str()).collect();
+    of_the_protocol.sort_unstable();
+    assert_eq!(words, of_the_protocol);
+    // With references enforced, as on the connection that writes, no other word is taken.
+    assert!(
+        connection
+            .execute(
+                "INSERT INTO events (download_id, event_type, timestamp) VALUES (?1, 'anything', 0)",
+                [id]
+            )
+            .is_err()
+    );
+    // That the connection that writes enforces them is a test of `connection.rs`.
+}
+
+#[tokio::test]
 async fn a_reference_digest_is_on_record_with_its_origin_and_a_permission_with_its_download() {
     let (_folder, path) = scratch_database();
     let database = Database::open(&path).unwrap();

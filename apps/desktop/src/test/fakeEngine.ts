@@ -65,6 +65,14 @@ export class FakeEngine implements Transport {
     }
   }
 
+  /**
+   * Sends an `events.lost` event, as the engine does when it dropped events that were meant for
+   * this session. It is sent under no topic: a session is told, whatever it follows.
+   */
+  announceLost(count: number): void {
+    this.deliver?.({ v: 1, event: "events.lost", data: { count } });
+  }
+
   count(method: string): number {
     return this.requests.filter((request) => request.method === method).length;
   }

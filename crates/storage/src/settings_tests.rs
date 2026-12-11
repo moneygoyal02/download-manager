@@ -1,15 +1,16 @@
 //! The settings of the download engine as the database holds them: each in its row, what was
 //! never set as whoever reads says it holds, and the user and the password of the proxy beside
 //! the settings and never in them (docs/phase-5a-plan.md, sections 4.6 and 4.8;
-//! docs/database.md, sections 3.4 and 8).
+//! docs/database.md, sections 3.4 and 8). And what the interface remembers of its list, which
+//! is kept the same way (docs/phase-5b-plan.md, section 4.9).
 
 use std::path::{Path, PathBuf};
 
 use ipc_protocol::{
-    AttentionKind, ChangedSource, ConflictPolicy, Credentials as GivenCredentials, DownloadState,
-    EngineSettings, EngineSettingsPatch, ErrorCode, GeneralSettings, GeneralSettingsPatch, HistoryRetention,
-    NamedProxy, Priority, ProxyChange, ProxyChoice, ResourceMode, Settings, SettingsClear, SettingsPatch,
-    Theme,
+    AttentionKind, ChangedSource, ColumnSetting, ConflictPolicy, Credentials as GivenCredentials,
+    DownloadState, EngineSettings, EngineSettingsPatch, ErrorCode, GeneralSettings, GeneralSettingsPatch,
+    HistoryRetention, InterfaceSettings, InterfaceSettingsPatch, ListColumn, ListOrder, ListSort, NamedProxy,
+    Priority, ProxyChange, ProxyChoice, ResourceMode, Settings, SettingsClear, SettingsPatch, Theme,
 };
 use rusqlite::Connection;
 
@@ -40,6 +41,7 @@ fn told_nothing() -> Settings {
             history: HistoryRetention::default(),
             snapshots: true,
         }),
+        interface: None,
     }
 }
 
@@ -48,6 +50,7 @@ fn for_the_engine(engine: EngineSettingsPatch) -> SettingsPatch {
     SettingsPatch {
         general: None,
         engine: Some(engine),
+        interface: None,
     }
 }
 
@@ -126,6 +129,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
             snapshots: Some(false),
             clear: None,
         }),
+        interface: None,
     };
     let written = database
         .update_settings_over(everything, told_nothing())
@@ -153,6 +157,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
             },
             snapshots: false,
         }),
+        interface: None,
     };
     assert_eq!(written, expected);
 
@@ -195,6 +200,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
             history: HistoryRetention { days: 1, entries: 1 },
             snapshots: true,
         }),
+        interface: None,
     };
     assert_eq!(
         database.load_settings_over(other_defaults.clone()).await.unwrap(),
@@ -206,6 +212,7 @@ async fn the_settings_of_the_engine_are_what_is_stored_and_for_the_rest_what_hol
         Settings {
             general: expected.general,
             engine: None,
+            interface: None,
         }
     );
 
@@ -485,6 +492,7 @@ async fn a_value_longer_than_its_row_takes_is_refused_and_nothing_of_the_patch_i
             download_folder: Some(folder),
             ..EngineSettingsPatch::default()
         }),
+        interface: None,
     };
     let refused = database
         .update_settings_over(patch, told_nothing())
@@ -545,6 +553,7 @@ async fn without_a_key_no_user_and_no_password_of_a_proxy_is_stored_and_nothing_
             })),
             ..EngineSettingsPatch::default()
         }),
+        interface: None,
     };
     let refused = database
         .update_settings_over(patch, told_nothing())
@@ -935,4 +944,247 @@ mod with_a_key {
             &database.load_settings_over(told_nothing()).await.unwrap()
         ));
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the interface remembers (docs/phase-5b-plan.md, section 4.9)
+// ---------------------------------------------------------------------------------------------
+
+/// A patch for what the interface remembers alone.
+fn for_the_interface(interface: InterfaceSettingsPatch) -> SettingsPatch {
+    SettingsPatch {
+        general: None,
+        engine: None,
+        interface: Some(interface),
+    }
+}
+
+fn column(id: ListColumn, width: u32, shown: bool) -> ColumnSetting {
+    ColumnSetting { id, width, shown }
+}
+
+#[tokio::test]
+async fn what_the_interface_remembers_is_stored_in_rows_of_its_own_and_left_out_until_then() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+
+    // Nothing is remembered: nothing is said of it, whoever asks, and no row is there.
+    assert_eq!(database.load_settings().await.unwrap().interface, None);
+    assert_eq!(
+        database
+            .load_settings_over(told_nothing())
+            .await
+            .unwrap()
+            .interface,
+        None
+    );
+
+    let columns = vec![
+        column(ListColumn::Name, 320, true),
+        column(ListColumn::Size, 96, true),
+        column(ListColumn::TimeLeft, 80, false),
+    ];
+    let written = database
+        .update_settings_over(
+            for_the_interface(InterfaceSettingsPatch {
+                columns: Some(columns.clone()),
+                sort: Some(ListSort::Completed),
+                order: None,
+            }),
+            told_nothing(),
+        )
+        .await
+        .unwrap();
+    let remembered = InterfaceSettings {
+        columns: Some(columns.clone()),
+        sort: Some(ListSort::Completed),
+        order: None,
+    };
+    assert_eq!(written.interface, Some(remembered.clone()));
+    // Nothing else changed by it: the settings of the engine are what holds by default.
+    assert_eq!(written.engine, told_nothing().engine);
+    assert_eq!(written.general, GeneralSettings::default());
+
+    // One row for each part, each a small JSON value of words and numbers.
+    assert_eq!(
+        rows(&path),
+        [
+            (
+                "interface.columns",
+                concat!(
+                    r#"[{"id":"name","width":320,"shown":true},{"id":"size","width":96,"shown":true},"#,
+                    r#"{"id":"time_left","width":80,"shown":false}]"#
+                )
+            ),
+            ("interface.sort", r#""completed""#),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    );
+
+    // A part that a patch does not name stays as it is, and one it names is replaced as a
+    // whole.
+    let written = database
+        .update_settings_over(
+            for_the_interface(InterfaceSettingsPatch {
+                order: Some(ListOrder::Descending),
+                ..InterfaceSettingsPatch::default()
+            }),
+            told_nothing(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        written.interface,
+        Some(InterfaceSettings {
+            order: Some(ListOrder::Descending),
+            ..remembered.clone()
+        })
+    );
+    let narrower = vec![column(ListColumn::Address, 40, true)];
+    let written = database
+        .update_settings_over(
+            for_the_interface(InterfaceSettingsPatch {
+                columns: Some(narrower.clone()),
+                ..InterfaceSettingsPatch::default()
+            }),
+            told_nothing(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        written.interface.as_ref().unwrap().columns,
+        Some(narrower.clone())
+    );
+
+    // It outlasts the database being closed, for whoever asks, with a part for the engine or
+    // without one.
+    database.close();
+    let database = Database::open(&path).unwrap();
+    let after_a_restart = InterfaceSettings {
+        columns: Some(narrower),
+        sort: Some(ListSort::Completed),
+        order: Some(ListOrder::Descending),
+    };
+    assert_eq!(
+        database.load_settings().await.unwrap().interface,
+        Some(after_a_restart.clone())
+    );
+    assert_eq!(
+        database
+            .load_settings_over(told_nothing())
+            .await
+            .unwrap()
+            .interface,
+        Some(after_a_restart.clone())
+    );
+
+    // A list of no columns remembers none: its row goes, and the rest stays.
+    let written = database
+        .update_settings_over(
+            for_the_interface(InterfaceSettingsPatch {
+                columns: Some(Vec::new()),
+                ..InterfaceSettingsPatch::default()
+            }),
+            told_nothing(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        written.interface,
+        Some(InterfaceSettings {
+            columns: None,
+            ..after_a_restart
+        })
+    );
+    assert_eq!(
+        rows(&path),
+        [
+            ("interface.order", r#""descending""#),
+            ("interface.sort", r#""completed""#),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    );
+
+    // A patch that names a part of the window, of the engine and of the interface is one
+    // write: all of it is there afterwards.
+    let all_three = SettingsPatch {
+        general: Some(GeneralSettingsPatch {
+            theme: Some(Theme::Light),
+            close_button: None,
+        }),
+        engine: Some(EngineSettingsPatch {
+            mode: Some(ResourceMode::Performance),
+            ..EngineSettingsPatch::default()
+        }),
+        interface: Some(InterfaceSettingsPatch {
+            sort: Some(ListSort::Name),
+            ..InterfaceSettingsPatch::default()
+        }),
+    };
+    let written = database
+        .update_settings_over(all_three, told_nothing())
+        .await
+        .unwrap();
+    assert_eq!(written.general.theme, Theme::Light);
+    assert_eq!(written.engine.unwrap().mode, ResourceMode::Performance);
+    assert_eq!(written.interface.unwrap().sort, Some(ListSort::Name));
+}
+
+#[tokio::test]
+async fn what_is_stored_for_the_interface_and_is_not_what_a_request_could_set_is_not_taken() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+
+    // Written by something that is not this build: a column twice, a width outside its
+    // range, more columns than the settings hold, a word nobody knows, a value of another
+    // kind. Each is passed over, and nothing is made up in its place.
+    let seventeen: Vec<String> = (0..17)
+        .map(|_| r#"{"id":"name","width":100,"shown":true}"#.to_owned())
+        .collect();
+    for strange in [
+        r#"[{"id":"name","width":100,"shown":true},{"id":"name","width":120,"shown":true}]"#.to_owned(),
+        r#"[{"id":"name","width":39,"shown":true}]"#.to_owned(),
+        r#"[{"id":"name","width":2001,"shown":true}]"#.to_owned(),
+        format!("[{}]", seventeen.join(",")),
+        r#"[{"id":"thumbnail","width":100,"shown":true}]"#.to_owned(),
+        r#"[{"id":"name","width":100}]"#.to_owned(),
+        r#"[]"#.to_owned(),
+        r#""name""#.to_owned(),
+        "not json".to_owned(),
+    ] {
+        write_row(&path, "interface.columns", &strange);
+        assert_eq!(
+            database.load_settings().await.unwrap().interface,
+            None,
+            "{strange}"
+        );
+    }
+    for (key, strange) in [
+        ("interface.sort", r#""speed""#),
+        ("interface.sort", "7"),
+        ("interface.order", r#""sideways""#),
+    ] {
+        write_row(&path, key, strange);
+        assert_eq!(
+            database.load_settings().await.unwrap().interface,
+            None,
+            "{key} = {strange}"
+        );
+    }
+    // A key of the interface that this build does not know is left alone, as every key is
+    // that another build wrote; and what this build knows is read beside it.
+    write_row(&path, "interface.zoom", "2");
+    write_row(&path, "interface.sort", r#""size""#);
+    assert_eq!(
+        database.load_settings().await.unwrap().interface,
+        Some(InterfaceSettings {
+            sort: Some(ListSort::Size),
+            ..InterfaceSettings::default()
+        })
+    );
+    assert!(
+        rows(&path)
+            .iter()
+            .any(|(key, value)| key == "interface.zoom" && value == "2")
+    );
 }

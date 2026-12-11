@@ -11,7 +11,7 @@
 
 use std::time::Duration;
 
-use ipc_protocol::{AnswerKind, AttentionKind, DownloadState, ErrorCode, IntegrityLevel};
+use ipc_protocol::{AnswerKind, AttentionKind, DownloadState, ErrorCode, IntegrityLevel, NoteKind};
 use rusqlite::{Connection, Row, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -21,7 +21,8 @@ use crate::StorageError;
 /// the same limit as a constraint.
 pub const EVENT_DETAILS_LIMIT: usize = 16 * 1024;
 
-/// What a row of `events` says happened. The table lists the same words; a test compares them.
+/// What a row of `events` says happened. The table `event_kinds` lists the same words; a test
+/// compares them.
 ///
 /// The kinds are words of the protocol, where a client reads them as the history of a download,
 /// and are defined there once, like every word that is both stored and sent.
@@ -57,6 +58,9 @@ pub enum Occasion {
     NewAddress,
     /// Its finished file was checked, and this is what the check came to.
     Verified { integrity: IntegrityLevel },
+    /// The engine noted something about it, which changes nothing of its state: why a digest
+    /// its server stated was not used, or that something of its surroundings is not as usual.
+    Noted { note: NoteKind },
 }
 
 impl Occasion {
@@ -68,6 +72,7 @@ impl Occasion {
             Self::Answered { .. } => EventKind::Answered,
             Self::NewAddress => EventKind::NewAddress,
             Self::Verified { .. } => EventKind::Verified,
+            Self::Noted { .. } => EventKind::Noted,
         }
     }
 
@@ -91,6 +96,10 @@ impl Occasion {
             Self::NewAddress => nothing,
             Self::Verified { integrity } => Said {
                 integrity: Some(integrity),
+                ..nothing
+            },
+            Self::Noted { note } => Said {
+                note: Some(note),
                 ..nothing
             },
         }
@@ -127,6 +136,8 @@ pub struct Said {
     pub integrity: Option<IntegrityLevel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<NoteKind>,
 }
 
 impl Said {
@@ -138,6 +149,7 @@ impl Said {
             answer: None,
             integrity: None,
             bytes: None,
+            note: None,
         }
     }
 }
@@ -371,6 +383,17 @@ mod tests {
                     ..nothing
                 },
             ),
+            (
+                Occasion::Noted {
+                    note: NoteKind::VolumeCannotSync,
+                },
+                EventKind::Noted,
+                Some(r#"{"note":"volume_cannot_sync"}"#),
+                Said {
+                    note: Some(NoteKind::VolumeCannotSync),
+                    ..nothing
+                },
+            ),
         ] {
             let row = row(occasion);
             assert_eq!((row.kind, row.details.as_deref()), (kind, stored));
@@ -410,6 +433,38 @@ mod tests {
             ..waiting
         };
         assert!(strange.said().is_err());
+    }
+
+    #[test]
+    fn every_note_is_stored_as_its_word_and_read_back() {
+        for note in NoteKind::ALL {
+            let occasion = Occasion::Noted { note: *note };
+            let details = occasion.details().unwrap();
+            assert_eq!(
+                details.as_deref(),
+                Some(format!(r#"{{"note":"{}"}}"#, note.as_str()).as_str())
+            );
+            let row = EventRow {
+                id: 1,
+                download_id: Some(7),
+                kind: occasion.kind(),
+                at: 0,
+                details,
+            };
+            assert_eq!(row.kind, EventKind::Noted);
+            assert_eq!(row.said().unwrap().note, Some(*note));
+            assert_eq!(row.state_change().unwrap(), None);
+        }
+        // A note of a build to come, in a word this one does not know, is said to be
+        // unreadable: nothing is made up for it.
+        let of_a_build_to_come = EventRow {
+            id: 2,
+            download_id: Some(7),
+            kind: EventKind::Noted,
+            at: 0,
+            details: Some(r#"{"note":"something_new"}"#.to_owned()),
+        };
+        assert!(of_a_build_to_come.said().is_err());
     }
 
     #[test]
@@ -458,10 +513,11 @@ mod tests {
 
     #[test]
     fn the_kinds_have_one_word_each() {
+        // The seven of Phase 5A, and `noted`, which came with the sixth migration.
         let mut words: Vec<&str> = EventKind::ALL.iter().map(|kind| kind.as_str()).collect();
-        assert_eq!(words.len(), 7);
+        assert_eq!(words.len(), 8);
         words.sort_unstable();
         words.dedup();
-        assert_eq!(words.len(), 7);
+        assert_eq!(words.len(), 8);
     }
 }

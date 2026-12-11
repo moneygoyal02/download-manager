@@ -1115,6 +1115,7 @@ async fn the_systems_setting_is_read_when_a_download_starts_and_at_no_other_time
     system.set(SystemProxy::Follow {
         rules: Box::new(rules),
         notes: Vec::new(),
+        did_not_look: false,
     });
     let server = source(content, None, None);
     let second = lab.fetch(&server.url_for_host("files.test", "/second.bin")).await;

@@ -940,6 +940,23 @@ impl Service {
         });
     }
 
+    /// `downloads.counts`: how many downloads are on record in each state, and in all. Counted
+    /// in the indexes, on the connection that cannot write, beside this task: as one moment of
+    /// the record, so the numbers add up.
+    pub(super) fn counts(&mut self, respond: Responder) {
+        let database = Arc::clone(&self.database);
+        let faults = self.faults.clone();
+        self.beside(async move {
+            let answer = match database.count_downloads().await {
+                Ok(counted) => encode(rows::counts(&counted)),
+                Err(error) => Err(faults.internal("downloads.counts", &error)),
+            };
+            // Let go of before the answer is given, as after a list.
+            drop(database);
+            respond.answer(answer);
+        });
+    }
+
     /// `downloads.get`: everything that is on record of one download, with the newest entries
     /// of its history. Read beside this task, like a list.
     pub(super) fn get(&mut self, params: GetParams, respond: Responder) {

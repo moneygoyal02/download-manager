@@ -14,14 +14,22 @@
 //! Until step 11 of Phase 5A a host could be built without the download engine, and this task
 //! then answered the settings itself and refused every method of the downloads. That build is
 //! gone: every host has the engine inside.
+//!
+//! **A session that does not read its events** has a queue of bounded length, and what does not
+//! fit is dropped: the engine holds nothing without limit for a client that has fallen behind.
+//! Since Phase 5B such a session is told. From the first event that did not fit, everything
+//! that was meant for the session is counted and dropped, until the queue has room again;
+//! then one event says how many were dropped, `events.lost`, in the place where they would
+//! have stood, and the session receives what follows as before. What it shows may be out of
+//! date from that place on, so it reads again (docs/api.md, section 1.7).
 
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use ipc_protocol::{
-    Capability, Command, DatabaseMovedAside, EngineInfo, ErrorBody, Event, EventEnvelope, HelloParams,
-    HelloResult, MAX_SAFE_INTEGER, PathsInfo, RequestEnvelope, ResponseEnvelope, Role, SUPPORTED_PROTOCOLS,
-    Topic, TopicsResult, method, negotiate, role_allows,
+    Capability, Command, DatabaseMovedAside, EngineInfo, ErrorBody, Event, EventEnvelope, EventsLost,
+    HelloParams, HelloResult, MAX_SAFE_INTEGER, PathsInfo, RequestEnvelope, ResponseEnvelope, Role,
+    SUPPORTED_PROTOCOLS, Topic, TopicsResult, method, negotiate, role_allows,
 };
 use platform_services::AppPaths;
 use serde_json::Value;
@@ -59,6 +67,12 @@ pub(crate) enum RouterMessage {
     /// and `pause_all`, and goes on listening: the sessions stay, hear what the downloads that
     /// were at work come to, and are answered as by an engine that is not running from then on.
     EndInOrder,
+    /// The queue of a session that had lost events has room again. The place that became free
+    /// is held by `room`: what is sent through it is the word that says how many were lost.
+    RoomAgain {
+        session: SessionId,
+        room: mpsc::OwnedPermit<EventEnvelope>,
+    },
     Shutdown {
         done: std::sync::mpsc::Sender<()>,
     },
@@ -68,6 +82,12 @@ pub(crate) struct RouterContext {
     pub database: Arc<Database>,
     pub engine_version: String,
     pub paths: AppPaths,
+    /// The folder the system names for the user's downloads, where whoever hosts the engine
+    /// asked the system for it. `engine.info` says it, as a proposal for a client to show.
+    pub downloads_dir: Option<std::path::PathBuf>,
+    /// The way to this task's own inbox, for whoever waits on its behalf: held weakly, so that
+    /// a task that waits for a client that never reads does not keep the inbox open.
+    pub inbox: mpsc::WeakUnboundedSender<RouterMessage>,
     /// The download service.
     pub service: Service,
 }
@@ -123,6 +143,63 @@ struct Session {
     only: Option<Role>,
     topics: BTreeSet<Topic>,
     events: mpsc::Sender<EventEnvelope>,
+    /// How many events were dropped for this session since its queue was last found full.
+    /// While this is not zero the session is sent nothing: what is meant for it is counted
+    /// here, and a task waits for room in the queue to tell it the number.
+    lost: u64,
+}
+
+impl Session {
+    fn new(only: Option<Role>, events: mpsc::Sender<EventEnvelope>) -> Self {
+        Self {
+            role: None,
+            only,
+            topics: BTreeSet::new(),
+            events,
+            lost: 0,
+        }
+    }
+
+    /// Hands the session an event, or counts it as lost.
+    ///
+    /// An event that finds no room in the queue is dropped, and so is every event after it
+    /// until the session has been told how many it lost: an event that slipped into a place
+    /// that became free in between would arrive in front of that word, out of its order.
+    /// `inbox` is where the task that waits for room says that there is some.
+    fn deliver(
+        &mut self,
+        id: SessionId,
+        envelope: EventEnvelope,
+        inbox: &mpsc::WeakUnboundedSender<RouterMessage>,
+    ) {
+        if self.lost > 0 {
+            self.lost = self.lost.saturating_add(1);
+            return;
+        }
+        match self.events.try_send(envelope) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(dropped)) => {
+                self.lost = 1;
+                tracing::debug!(
+                    session = id,
+                    event = %dropped.event,
+                    "events are dropped: the client is not reading"
+                );
+                let (events, inbox) = (self.events.clone(), inbox.clone());
+                tokio::spawn(async move {
+                    // A client that has gone needs no word, and a router that has gone has
+                    // nobody to say it.
+                    if let Ok(room) = events.reserve_owned().await
+                        && let Some(inbox) = inbox.upgrade()
+                    {
+                        let _ = inbox.send(RouterMessage::RoomAgain { session: id, room });
+                    }
+                });
+            }
+            // The client has let go of its events: there is nobody to lose them.
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
+        }
+    }
 }
 
 struct Router {
@@ -135,6 +212,9 @@ struct Router {
     database_moved_aside: Option<String>,
     engine_version: String,
     paths: AppPaths,
+    downloads_dir: Option<std::path::PathBuf>,
+    /// The way to this task's own inbox ([`RouterContext::inbox`]).
+    inbox: mpsc::WeakUnboundedSender<RouterMessage>,
     sessions: HashMap<SessionId, Session>,
     internal_errors: u64,
     downloads: Downloads,
@@ -168,15 +248,7 @@ pub(crate) async fn run(mut inbox: mpsc::UnboundedReceiver<RouterMessage>, conte
                 events,
                 only,
             } => {
-                router.sessions.insert(
-                    session,
-                    Session {
-                        role: None,
-                        only,
-                        topics: BTreeSet::new(),
-                        events,
-                    },
-                );
+                router.sessions.insert(session, Session::new(only, events));
             }
             RouterMessage::Request {
                 session,
@@ -190,6 +262,7 @@ pub(crate) async fn run(mut inbox: mpsc::UnboundedReceiver<RouterMessage>, conte
             RouterMessage::Publish(event) => router.publish(&event),
             RouterMessage::EngineEnded => router.engine_ended(),
             RouterMessage::EndInOrder => router.end_in_order(),
+            RouterMessage::RoomAgain { session, room } => router.say_what_was_lost(session, room),
             RouterMessage::Shutdown { done } => {
                 shutdown_acknowledgement = Some(done);
                 break;
@@ -221,6 +294,8 @@ impl Router {
             database_moved_aside,
             engine_version: context.engine_version,
             paths: context.paths,
+            downloads_dir: context.downloads_dir,
+            inbox: context.inbox,
             sessions: HashMap::new(),
             internal_errors: 0,
             downloads: Downloads {
@@ -304,6 +379,7 @@ impl Router {
             | Command::DownloadsAdd(_)
             | Command::DownloadsAddBatch(_)
             | Command::DownloadsList(_)
+            | Command::DownloadsCounts
             | Command::DownloadsGet(_)
             | Command::DownloadsStart(_)
             | Command::DownloadsPause(_)
@@ -425,6 +501,10 @@ impl Router {
                 logs_dir: paths.logs_dir.to_string_lossy().into_owned(),
                 cache_dir: paths.cache_dir.to_string_lossy().into_owned(),
                 database_file: paths.database_file().to_string_lossy().into_owned(),
+                downloads_dir: self
+                    .downloads_dir
+                    .as_ref()
+                    .map(|folder| folder.to_string_lossy().into_owned()),
             },
             mode: self.mode().await,
             credentials_kept: Some(self.credentials_kept()),
@@ -477,13 +557,7 @@ impl Router {
         // this is why. It is told once for each time it begins, and nobody else is.
         if begins_to_follow_the_downloads && let Some(path) = &self.database_moved_aside {
             let moved = Event::DatabaseMovedAside(DatabaseMovedAside { path: path.clone() });
-            if session.events.try_send(moved.to_envelope()).is_err() {
-                tracing::debug!(
-                    session = session_id,
-                    event = moved.name(),
-                    "event dropped: client is not reading"
-                );
-            }
+            session.deliver(session_id, moved.to_envelope(), &self.inbox);
             #[cfg(test)]
             {
                 self.encoded += 1;
@@ -517,23 +591,50 @@ impl Router {
     /// Sends an event to every session subscribed to its topic. With no subscriber, the event is
     /// not even encoded.
     fn publish(&mut self, event: &Event) {
-        let topic = event.topic();
+        // An event without a topic is for one session, and is not sent this way.
+        let Some(topic) = event.topic() else {
+            return;
+        };
         let mut envelope = None;
-        for (session_id, session) in &self.sessions {
+        for (session_id, session) in &mut self.sessions {
             if !session.topics.contains(&topic) {
                 continue;
             }
             let envelope = envelope.get_or_insert_with(|| event.to_envelope());
-            if session.events.try_send(envelope.clone()).is_err() {
-                tracing::debug!(
-                    session = *session_id,
-                    event = event.name(),
-                    "event dropped: client is not reading"
-                );
-            }
+            session.deliver(*session_id, envelope.clone(), &self.inbox);
         }
         #[cfg(test)]
         if envelope.is_some() {
+            self.encoded += 1;
+        }
+    }
+
+    /// The queue of a session that had lost events has room again: the session is told how
+    /// many it lost, in the place that became free, and is sent what follows as before.
+    ///
+    /// The number is the one at this moment. It counts every event that was dropped up to
+    /// here, also those that came while the task that waited was on its way.
+    fn say_what_was_lost(&mut self, session_id: SessionId, room: mpsc::OwnedPermit<EventEnvelope>) {
+        // A session that has gone is told nothing: letting go of the place gives it back.
+        let Some(session) = self.sessions.get_mut(&session_id) else {
+            return;
+        };
+        if session.lost == 0 {
+            return;
+        }
+        let lost = Event::EventsLost(EventsLost {
+            count: session.lost.min(MAX_SAFE_INTEGER),
+        });
+        tracing::info!(
+            session = session_id,
+            count = session.lost,
+            "a client that did not read its events was told how many it lost"
+        );
+        session.lost = 0;
+        // What comes back is one more hand on the queue, and is let go of.
+        drop(room.send(lost.to_envelope()));
+        #[cfg(test)]
+        {
             self.encoded += 1;
         }
     }
@@ -572,6 +673,10 @@ mod tests {
     struct Bench {
         router: Router,
         asked: mpsc::UnboundedReceiver<ToService>,
+        /// What arrives in the router's own inbox: a test hands it to the router itself.
+        inbox: mpsc::UnboundedReceiver<RouterMessage>,
+        /// Held for as long as the bench is: the router's way to its inbox is a weak one.
+        _to_the_inbox: mpsc::UnboundedSender<RouterMessage>,
         _say_ended: tokio::sync::watch::Sender<bool>,
         /// What the download service says of the keeping of credentials.
         credentials_kept: Arc<std::sync::atomic::AtomicBool>,
@@ -597,6 +702,7 @@ mod tests {
         // A service that has read its settings, and found the mode of an engine that was told
         // nothing.
         let (say_mode, mode) = tokio::sync::watch::channel(Some(ipc_protocol::ResourceMode::default()));
+        let (to_the_inbox, inbox) = mpsc::unbounded_channel();
         let context = RouterContext {
             database,
             engine_version: "0.0.0".to_owned(),
@@ -605,6 +711,8 @@ mod tests {
                 logs_dir: folder.path().join("logs"),
                 cache_dir: folder.path().join("cache"),
             },
+            downloads_dir: None,
+            inbox: to_the_inbox.downgrade(),
             service: Service {
                 requests,
                 ended,
@@ -615,6 +723,8 @@ mod tests {
         Bench {
             router: Router::new(context),
             asked,
+            inbox,
+            _to_the_inbox: to_the_inbox,
             _say_ended: say_ended,
             credentials_kept,
             say_mode,
@@ -622,34 +732,23 @@ mod tests {
         }
     }
 
+    /// How many events wait for a session of a bench at the most.
+    const QUEUE: usize = 8;
+
     /// A session that has completed its handshake, and where its events arrive.
     fn session(router: &mut Router, id: SessionId) -> mpsc::Receiver<EventEnvelope> {
-        let (events, received) = mpsc::channel(8);
-        router.sessions.insert(
-            id,
-            Session {
-                role: Some(Role::Ui),
-                only: None,
-                topics: BTreeSet::new(),
-                events,
-            },
-        );
+        let (events, received) = mpsc::channel(QUEUE);
+        let mut shaken = Session::new(None, events);
+        shaken.role = Some(Role::Ui);
+        router.sessions.insert(id, shaken);
         received
     }
 
     /// A session that has not shaken hands yet, and the one role it can ask for, if the way it
     /// came by says which.
     fn newcomer(router: &mut Router, id: SessionId, only: Option<Role>) -> mpsc::Receiver<EventEnvelope> {
-        let (events, received) = mpsc::channel(8);
-        router.sessions.insert(
-            id,
-            Session {
-                role: None,
-                only,
-                topics: BTreeSet::new(),
-                events,
-            },
-        );
+        let (events, received) = mpsc::channel(QUEUE);
+        router.sessions.insert(id, Session::new(only, events));
         received
     }
 
@@ -745,6 +844,244 @@ mod tests {
         router.publish(&event);
         assert_eq!(router.encoded, 2);
         assert!(first.try_recv().is_err());
+    }
+
+    mod events_that_find_no_room {
+        use ipc_protocol::{ProgressData, event};
+
+        use super::*;
+
+        /// An event that carries a number, by which a test tells one from another.
+        fn numbered(number: u64) -> Event {
+            Event::DownloadProgress(ProgressData {
+                t: number,
+                rows: Vec::new(),
+            })
+        }
+
+        /// What an envelope carries: the number of a numbered event, or how many were lost.
+        #[derive(Debug, PartialEq, Eq)]
+        enum Told {
+            Event(u64),
+            Lost(u64),
+        }
+
+        fn told(envelope: &EventEnvelope) -> Told {
+            match envelope.event.as_str() {
+                event::DOWNLOAD_PROGRESS => Told::Event(envelope.data["t"].as_u64().unwrap()),
+                event::EVENTS_LOST => {
+                    let lost: EventsLost = serde_json::from_value(envelope.data.clone()).unwrap();
+                    Told::Lost(lost.count)
+                }
+                other => panic!("an event this test does not send: {other}"),
+            }
+        }
+
+        /// Everything that waits for a session at this moment.
+        fn waiting(events: &mut mpsc::Receiver<EventEnvelope>) -> Vec<Told> {
+            std::iter::from_fn(|| events.try_recv().ok())
+                .map(|envelope| told(&envelope))
+                .collect()
+        }
+
+        /// The message that says a queue has room again, handed to the router as its own loop
+        /// hands it over. A test that expects none says so with [`no_room_was_reported`].
+        async fn room_again(bench: &mut Bench) {
+            let message = tokio::time::timeout(std::time::Duration::from_secs(5), bench.inbox.recv())
+                .await
+                .expect("the task that waits for room says when there is some")
+                .expect("the inbox of the bench is open");
+            let RouterMessage::RoomAgain { session, room } = message else {
+                panic!("the inbox holds something else than a word about room");
+            };
+            bench.router.say_what_was_lost(session, room);
+        }
+
+        /// Lets the tasks that wait run, and holds that none of them has said anything.
+        async fn no_room_was_reported(bench: &mut Bench) {
+            for _ in 0..20 {
+                tokio::task::yield_now().await;
+            }
+            assert!(bench.inbox.try_recv().is_err());
+        }
+
+        #[tokio::test]
+        async fn a_session_that_reads_its_events_loses_none_and_is_told_nothing() {
+            let mut bench = bench();
+            let mut events = session(&mut bench.router, 1);
+            bench.router.change_topics(1, &[Topic::Progress], true).unwrap();
+
+            // As many as the queue holds, three times over, read between the bursts.
+            for burst in 0..3 {
+                for number in 0..QUEUE as u64 {
+                    bench.router.publish(&numbered(burst * 100 + number));
+                }
+                let expected: Vec<Told> = (0..QUEUE as u64)
+                    .map(|number| Told::Event(burst * 100 + number))
+                    .collect();
+                assert_eq!(waiting(&mut events), expected);
+            }
+            assert_eq!(bench.router.sessions[&1].lost, 0);
+            no_room_was_reported(&mut bench).await;
+        }
+
+        #[tokio::test]
+        async fn a_session_whose_queue_is_full_is_told_how_many_events_it_lost_in_their_place() {
+            let mut bench = bench();
+            let mut events = session(&mut bench.router, 1);
+            bench.router.change_topics(1, &[Topic::Progress], true).unwrap();
+
+            // The queue takes eight. Five more find no room.
+            for number in 0..13 {
+                bench.router.publish(&numbered(number));
+            }
+            assert_eq!(bench.router.sessions[&1].lost, 5);
+            // Nothing is said while the queue is full: there is no place to say it in.
+            no_room_was_reported(&mut bench).await;
+
+            // The client reads three. The places that became free are not given to what comes
+            // now: it would arrive in front of the word about what was lost before it.
+            let read: Vec<Told> = (0..3).map(|_| told(&events.try_recv().unwrap())).collect();
+            assert_eq!(read, [Told::Event(0), Told::Event(1), Told::Event(2)]);
+            bench.router.publish(&numbered(13));
+            bench.router.publish(&numbered(14));
+            assert_eq!(bench.router.sessions[&1].lost, 7);
+
+            // The word is said in the place of what was lost, with the number as it is then.
+            room_again(&mut bench).await;
+            assert_eq!(bench.router.sessions[&1].lost, 0);
+            // What happens afterwards arrives behind it.
+            bench.router.publish(&numbered(15));
+            assert_eq!(
+                waiting(&mut events),
+                [
+                    Told::Event(3),
+                    Told::Event(4),
+                    Told::Event(5),
+                    Told::Event(6),
+                    Told::Event(7),
+                    Told::Lost(7),
+                    Told::Event(15),
+                ]
+            );
+            // Every event the router was given is accounted for: delivered, or counted.
+            // 16 were given: 9 arrived and 7 were said to be lost.
+            no_room_was_reported(&mut bench).await;
+
+            // A second time is counted from nothing.
+            for number in 20..30 {
+                bench.router.publish(&numbered(number));
+            }
+            assert_eq!(bench.router.sessions[&1].lost, 2);
+            assert_eq!(told(&events.try_recv().unwrap()), Told::Event(20));
+            room_again(&mut bench).await;
+            let rest = waiting(&mut events);
+            assert_eq!(rest.len(), 8);
+            assert_eq!(rest.last(), Some(&Told::Lost(2)));
+            assert_eq!(rest[..7], (21..28).map(Told::Event).collect::<Vec<_>>());
+        }
+
+        #[tokio::test]
+        async fn each_session_is_told_of_what_it_lost_itself_and_no_other() {
+            let mut bench = bench();
+            let mut reads = session(&mut bench.router, 1);
+            let mut sleeps = session(&mut bench.router, 2);
+            let mut follows_nothing = session(&mut bench.router, 3);
+            bench.router.change_topics(1, &[Topic::Progress], true).unwrap();
+            bench.router.change_topics(2, &[Topic::Progress], true).unwrap();
+
+            let mut read = Vec::new();
+            for number in 0..20 {
+                bench.router.publish(&numbered(number));
+                read.extend(waiting(&mut reads));
+            }
+            // The one that read was sent every event, and no word about a loss.
+            assert_eq!(read, (0..20).map(Told::Event).collect::<Vec<_>>());
+            assert_eq!(bench.router.sessions[&1].lost, 0);
+            // The one that did not has eight, and lost twelve.
+            assert_eq!(bench.router.sessions[&2].lost, 12);
+            assert_eq!(told(&sleeps.try_recv().unwrap()), Told::Event(0));
+            room_again(&mut bench).await;
+            let heard = waiting(&mut sleeps);
+            assert_eq!(heard.len(), 8);
+            assert_eq!(heard[..7], (1..8).map(Told::Event).collect::<Vec<_>>());
+            assert_eq!(heard[7], Told::Lost(12));
+            // The word went to that session and to no other, whatever the others follow.
+            assert!(waiting(&mut reads).is_empty());
+            assert!(follows_nothing.try_recv().is_err());
+            // It is an event of no topic: one that is published is sent to nobody.
+            let encoded = bench.router.encoded;
+            bench.router.publish(&Event::EventsLost(EventsLost { count: 1 }));
+            assert_eq!(bench.router.encoded, encoded);
+            assert!(waiting(&mut reads).is_empty() && waiting(&mut sleeps).is_empty());
+        }
+
+        #[tokio::test]
+        async fn a_session_that_has_gone_is_told_nothing_and_holds_nothing_back() {
+            let mut bench = bench();
+            let mut leaves = session(&mut bench.router, 1);
+            bench.router.change_topics(1, &[Topic::Progress], true).unwrap();
+            for number in 0..12 {
+                bench.router.publish(&numbered(number));
+            }
+            assert_eq!(bench.router.sessions[&1].lost, 4);
+
+            // The session ends while its queue is full, and its client reads on for a moment:
+            // the word about room arrives for a session that is not there, and is dropped.
+            bench.router.sessions.remove(&1);
+            assert_eq!(told(&leaves.try_recv().unwrap()), Told::Event(0));
+            room_again(&mut bench).await;
+            assert_eq!(waiting(&mut leaves), (1..8).map(Told::Event).collect::<Vec<_>>());
+            // Nobody holds the queue any more: the router let go of it with the session, and
+            // the task that waited has ended.
+            assert!(
+                tokio::time::timeout(std::time::Duration::from_secs(5), leaves.recv())
+                    .await
+                    .expect("the queue is closed when its last holder has gone")
+                    .is_none()
+            );
+
+            // A client that lets go of its events while a task waits for room ends that task:
+            // nothing is said, and nothing is left waiting.
+            let gone = session(&mut bench.router, 2);
+            bench.router.change_topics(2, &[Topic::Progress], true).unwrap();
+            for number in 0..12 {
+                bench.router.publish(&numbered(number));
+            }
+            assert_eq!(bench.router.sessions[&2].lost, 4);
+            drop(gone);
+            no_room_was_reported(&mut bench).await;
+            // And an event for a client that has let go of its events is nobody's loss.
+            let nobody = session(&mut bench.router, 3);
+            bench.router.change_topics(3, &[Topic::Progress], true).unwrap();
+            drop(nobody);
+            bench.router.publish(&numbered(99));
+            assert_eq!(bench.router.sessions[&3].lost, 0);
+        }
+
+        #[tokio::test]
+        async fn the_word_of_a_database_that_was_moved_aside_is_counted_like_any_event() {
+            // What a run that ended without warning left behind, and SQLite does not read as
+            // a database: it is moved aside when the database is opened.
+            let mut bench = bench_over(|file| {
+                std::fs::write(file, vec![0x5A_u8; 3 * 4096]).unwrap();
+                std::fs::write(format!("{}-wal", file.display()), b"what a run left behind").unwrap();
+            });
+            assert!(bench.router.database_moved_aside.is_some());
+            let mut events = session(&mut bench.router, 1);
+            bench.router.change_topics(1, &[Topic::Progress], true).unwrap();
+            for number in 0..10 {
+                bench.router.publish(&numbered(number));
+            }
+            assert_eq!(bench.router.sessions[&1].lost, 2);
+            // The session begins to follow the downloads while it has lost events: the word
+            // that the database was moved aside is one more of them.
+            bench.router.change_topics(1, &[Topic::Downloads], true).unwrap();
+            assert_eq!(bench.router.sessions[&1].lost, 3);
+            assert_eq!(told(&events.try_recv().unwrap()), Told::Event(0));
+            room_again(&mut bench).await;
+            assert_eq!(waiting(&mut events).last(), Some(&Told::Lost(3)));
+        }
     }
 
     mod with_the_download_service {

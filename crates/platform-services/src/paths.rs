@@ -75,6 +75,21 @@ impl AppPaths {
     }
 }
 
+/// The folder this system names for what the current user downloads, where it names one: on
+/// Windows the user's `Downloads` folder, wherever the user has moved it; on macOS `Downloads`
+/// in the home folder; on Linux what the user's directories name, and nothing where they name
+/// none.
+///
+/// It is asked for to be shown: the interface proposes it for the folder downloads go into,
+/// and the user decides (docs/phase-5b-plan.md, section 4.5). Asking creates nothing and
+/// writes nothing, and no download goes there because of it.
+pub fn user_downloads_dir() -> Option<PathBuf> {
+    let user = directories::UserDirs::new()?;
+    user.download_dir()
+        .filter(|folder| folder.is_absolute())
+        .map(Path::to_path_buf)
+}
+
 /// Windows: everything under the local (non-roaming) application data folder.
 ///
 /// The roaming folder is deliberately not used: a database must not follow the user between machines
@@ -222,6 +237,24 @@ mod tests {
             );
         }
         assert_eq!(paths.database_file().parent(), Some(paths.data_dir.as_path()));
+    }
+
+    #[test]
+    fn the_folder_the_system_names_for_downloads_is_an_absolute_one_and_is_only_asked_for() {
+        // Whether this system names one depends on the system and on its user: a machine that
+        // builds and tests may have none. Where it names one, it is a folder by its whole path,
+        // and asking twice gives the same.
+        let named = user_downloads_dir();
+        if let Some(folder) = &named {
+            assert!(folder.is_absolute(), "{folder:?}");
+            assert_ne!(folder.as_os_str(), "");
+        }
+        assert_eq!(user_downloads_dir(), named);
+        // It is none of the application's own folders.
+        let own = AppPaths::resolve(&identity()).unwrap();
+        for folder in [&own.data_dir, &own.logs_dir, &own.cache_dir] {
+            assert_ne!(named.as_ref(), Some(folder));
+        }
     }
 
     #[test]

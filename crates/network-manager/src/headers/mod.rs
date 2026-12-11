@@ -14,7 +14,7 @@ mod validators;
 
 pub use challenge::{offered_schemes, offers_basic};
 pub use content_range::{ContentRange, parse_content_range};
-pub use digests::StatedDigests;
+pub use digests::{NotTaken, StatedDigests};
 pub use disposition::file_name_from_content_disposition;
 pub use encoding::{ContentCoding, parse_content_encoding};
 pub use retry_after::RetryAfter;

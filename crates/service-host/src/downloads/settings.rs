@@ -60,6 +60,8 @@ impl InForce {
         Settings {
             general: GeneralSettings::default(),
             engine: Some(self.told_nothing.clone()),
+            // What the interface remembers has no default: it is said where it is stored.
+            interface: None,
         }
     }
 
@@ -174,6 +176,7 @@ pub(super) async fn at_a_start(database: &Database, config: &mut EngineConfig, f
     let defaults = Settings {
         general: GeneralSettings::default(),
         engine: Some(told_nothing.clone()),
+        interface: None,
     };
     let mut now = match database.load_settings_over(defaults).await {
         Ok(settings) => settings.engine.unwrap_or_else(|| told_nothing.clone()),
@@ -245,8 +248,8 @@ impl Service {
         }
     }
 
-    /// `settings.get`: the settings of the window as they are stored, and those of the engine
-    /// as they are in force.
+    /// `settings.get`: the settings of the window and what the interface remembers, as they
+    /// are stored, and the settings of the engine as they are in force.
     pub(super) async fn settings_now(&self) -> Result<Settings, ErrorBody> {
         let stored = self
             .database
@@ -256,6 +259,7 @@ impl Service {
         Ok(Settings {
             general: stored.general,
             engine: Some(self.settings.now.clone()),
+            interface: stored.interface,
         })
     }
 

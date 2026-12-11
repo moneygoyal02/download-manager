@@ -369,6 +369,7 @@ async fn an_engine_that_starts_again_reads_the_systems_setting_for_the_downloads
     system.set(SystemProxy::Follow {
         rules: Box::new(rules),
         notes: vec!["an entry of the list was left out".to_owned()],
+        did_not_look: false,
     });
     let next = lab.engine();
     let run = resumed(&lab, &next, id, Resume::default()).await;

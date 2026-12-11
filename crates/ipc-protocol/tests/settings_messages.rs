@@ -6,8 +6,9 @@
 #![allow(clippy::unwrap_used)]
 
 use ipc_protocol::{
-    ChangedSource, Command, Credentials, EngineSettings, EngineSettingsPatch, ErrorBody, ErrorCode, Event,
-    GeneralSettings, HistoryRetention, NamedProxy, ProxyChange, ProxyChoice, ResourceMode, Settings,
+    ChangedSource, ColumnSetting, Command, Credentials, EngineSettings, EngineSettingsPatch, ErrorBody,
+    ErrorCode, Event, GeneralSettings, HistoryRetention, InterfaceSettings, InterfaceSettingsPatch,
+    ListColumn, ListOrder, ListSort, NamedProxy, ProxyChange, ProxyChoice, ResourceMode, Settings,
     SettingsClear, SettingsPatch, Theme, limits, method,
 };
 use serde_json::{Value, json};
@@ -79,6 +80,7 @@ fn the_settings_of_the_engine_have_the_documented_shape() {
     let first = Settings {
         general: GeneralSettings::default(),
         engine: Some(first_settings()),
+        interface: None,
     };
     assert_eq!(to_json(&first), FIRST);
     assert_eq!(read_and_written::<Settings>(FIRST), first);
@@ -105,6 +107,7 @@ fn the_settings_of_the_engine_have_the_documented_shape() {
             },
             snapshots: false,
         }),
+        interface: None,
     };
     assert_eq!(to_json(&everything), EVERYTHING);
     assert_eq!(read_and_written::<Settings>(EVERYTHING), everything);
@@ -649,13 +652,203 @@ fn the_general_part_of_a_patch_is_applied_by_the_types_and_the_part_of_the_engin
     let settings = Settings {
         general: GeneralSettings::default(),
         engine: Some(first_settings()),
+        interface: None,
     };
     let patch = patch_of(json!({
         "general": { "theme": "dark" },
-        "engine": { "mode": "economy", "proxy": { "kind": "none" } }
+        "engine": { "mode": "economy", "proxy": { "kind": "none" } },
+        "interface": { "sort": "name" }
     }));
     let changed = settings.clone().with(&patch);
     assert_eq!(changed.general.theme, Theme::Dark);
-    // What the engine makes of its part is in its answer, and is not guessed at here.
+    // What the engine makes of its part is in its answer, and is not guessed at here. Nor is
+    // what it remembers for the interface: that is in its answer too.
     assert_eq!(changed.engine, settings.engine);
+    assert_eq!(changed.interface, None);
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the interface remembers (docs/phase-5b-plan.md, section 4.9)
+// ---------------------------------------------------------------------------------------------
+
+/// The part of a patch that is for what the interface remembers.
+fn interface_patch(interface: Value) -> InterfaceSettingsPatch {
+    patch_of(json!({ "interface": interface })).interface.unwrap()
+}
+
+/// The refusal of a patch for the interface that the decoder does not take.
+fn refused_for_the_interface(interface: Value) -> String {
+    let error: ErrorBody =
+        Command::decode(method::SETTINGS_SET, json!({ "interface": interface })).unwrap_err();
+    assert_eq!(error.code, ErrorCode::BadRequest, "{}", error.message);
+    assert!(!error.retryable);
+    error.message
+}
+
+fn column(id: ListColumn, width: u32, shown: bool) -> ColumnSetting {
+    ColumnSetting { id, width, shown }
+}
+
+#[test]
+fn what_the_interface_remembers_has_the_documented_shape() {
+    // Nothing is remembered at first, and the settings say nothing of it: `FIRST` and
+    // `EVERYTHING` above have no such part.
+    assert!(!FIRST.contains("interface") && !EVERYTHING.contains("interface"));
+    assert!(InterfaceSettings::default().is_empty());
+    assert_eq!(to_json(&InterfaceSettings::default()), "{}");
+
+    let remembered = Settings {
+        general: GeneralSettings::default(),
+        engine: Some(first_settings()),
+        interface: Some(InterfaceSettings {
+            columns: Some(vec![
+                column(ListColumn::Name, 320, true),
+                column(ListColumn::Size, 96, true),
+                column(ListColumn::TimeLeft, 80, false),
+            ]),
+            sort: Some(ListSort::Completed),
+            order: Some(ListOrder::Descending),
+        }),
+    };
+    let text = FIRST.replacen(
+        r#""snapshots":true}}"#,
+        concat!(
+            r#""snapshots":true},"interface":{"columns":[{"id":"name","width":320,"shown":true},"#,
+            r#"{"id":"size","width":96,"shown":true},{"id":"time_left","width":80,"shown":false}],"#,
+            r#""sort":"completed","order":"descending"}}"#
+        ),
+        1,
+    );
+    assert_eq!(to_json(&remembered), text);
+    assert_eq!(read_and_written::<Settings>(&text), remembered);
+    assert!(!remembered.interface.as_ref().unwrap().is_empty());
+
+    // Each part by itself: what was not remembered is left out.
+    let only_the_sort = InterfaceSettings {
+        sort: Some(ListSort::Name),
+        ..InterfaceSettings::default()
+    };
+    assert_eq!(to_json(&only_the_sort), r#"{"sort":"name"}"#);
+    assert_eq!(
+        read_and_written::<InterfaceSettings>(r#"{"sort":"name"}"#),
+        only_the_sort
+    );
+
+    // The event of a change carries it, as it carries the other settings.
+    let envelope = Event::SettingsChanged(remembered.clone()).to_envelope();
+    assert_eq!(
+        serde_json::from_value::<Settings>(envelope.data).unwrap(),
+        remembered
+    );
+}
+
+#[test]
+fn a_patch_for_the_interface_names_what_is_to_be_remembered() {
+    let everything = interface_patch(json!({
+        "columns": [
+            { "id": "name", "width": 40, "shown": true },
+            { "id": "address", "width": 2000, "shown": false }
+        ],
+        "sort": "size",
+        "order": "ascending"
+    }));
+    assert_eq!(
+        everything,
+        InterfaceSettingsPatch {
+            columns: Some(vec![
+                column(ListColumn::Name, limits::COLUMN_WIDTH_LEAST, true),
+                column(ListColumn::Address, limits::COLUMN_WIDTH_MOST, false),
+            ]),
+            sort: Some(ListSort::Size),
+            order: Some(ListOrder::Ascending),
+        }
+    );
+    assert_eq!(
+        to_json(&everything),
+        concat!(
+            r#"{"columns":[{"id":"name","width":40,"shown":true},"#,
+            r#"{"id":"address","width":2000,"shown":false}],"sort":"size","order":"ascending"}"#
+        )
+    );
+
+    // What is left out stays as it is, and `null` says nothing, as in every request.
+    assert!(patch_of(json!({ "interface": {} })).is_empty());
+    assert!(patch_of(json!({ "interface": { "columns": null, "sort": null } })).is_empty());
+    // A list of no columns says something: none is remembered any more.
+    let forgotten = interface_patch(json!({ "columns": [] }));
+    assert_eq!(forgotten.columns, Some(Vec::new()));
+    assert!(!forgotten.is_empty());
+
+    // Every column there is, each once, is the most a list holds today, and is taken.
+    let all: Vec<Value> = ListColumn::ALL
+        .iter()
+        .map(|id| json!({ "id": id.as_str(), "width": 120, "shown": true }))
+        .collect();
+    assert_eq!(
+        interface_patch(json!({ "columns": all })).columns.unwrap().len(),
+        ListColumn::ALL.len()
+    );
+    assert_eq!(limits::INTERFACE_COLUMNS, 16);
+    assert_eq!(
+        (limits::COLUMN_WIDTH_LEAST, limits::COLUMN_WIDTH_MOST),
+        (40, 2_000)
+    );
+}
+
+#[test]
+fn a_patch_for_the_interface_is_held_to_its_limits() {
+    let named = |id: &str, width: u32| json!({ "id": id, "width": width, "shown": true });
+
+    // A column that is named twice.
+    assert_eq!(
+        refused_for_the_interface(
+            json!({ "columns": [named("name", 100), named("size", 100), named("name", 200)] })
+        ),
+        "interface.columns names the column `name` more than once"
+    );
+    // A width outside its range, on either side.
+    for width in [0, 39, 2_001, u32::MAX] {
+        assert_eq!(
+            refused_for_the_interface(json!({ "columns": [named("size", width)] })),
+            "the width of the column `size` must be between 40 and 2000",
+            "{width}"
+        );
+    }
+    // More columns than the settings hold: seventeen can only be named by naming one twice,
+    // and the count is what is said.
+    let too_many: Vec<Value> = (0..=limits::INTERFACE_COLUMNS)
+        .map(|_| named("name", 100))
+        .collect();
+    assert_eq!(
+        refused_for_the_interface(json!({ "columns": too_many })),
+        "interface.columns must not name more than 16 columns"
+    );
+
+    // What is no word of the vocabulary, no number, or no field of the type is refused by
+    // the decoder, and nothing of it is repeated.
+    const MARK: &str = "secret-MARK";
+    for sent in [
+        json!({ "columns": [{ "id": MARK, "width": 100, "shown": true }] }),
+        json!({ "columns": [{ "id": "name", "width": MARK, "shown": true }] }),
+        json!({ "columns": [{ "id": "name", "width": 100, "shown": true, MARK: 1 }] }),
+        json!({ "columns": [{ "id": "name", "width": 100 }] }),
+        json!({ "columns": [{ "id": "name", "width": -1, "shown": true }] }),
+        json!({ "columns": [{ "id": "name", "width": 100.5, "shown": true }] }),
+        json!({ "columns": MARK }),
+        json!({ "sort": MARK }),
+        json!({ "sort": "speed" }),
+        json!({ "order": MARK }),
+        json!({ MARK: true }),
+        json!({ "clear": ["columns"] }),
+    ] {
+        let message = refused_for_the_interface(sent.clone());
+        assert!(!message.contains(MARK), "{sent}: {message}");
+        assert!(message.len() <= 420, "{sent}: {message}");
+    }
+    // The settings themselves are read as strictly: a part nobody knows is not passed over.
+    assert!(serde_json::from_str::<InterfaceSettings>(r#"{"zoom":2}"#).is_err());
+    assert!(
+        serde_json::from_str::<ColumnSetting>(r#"{"id":"name","width":100,"shown":true,"pinned":true}"#)
+            .is_err()
+    );
 }

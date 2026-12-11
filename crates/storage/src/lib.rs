@@ -47,7 +47,9 @@ pub use downloads::{
 pub use error::StorageError;
 pub use events::{EVENT_DETAILS_LIMIT, EventKind, EventRetention, EventRow, Occasion, Said, StateChange};
 pub use health::Opened;
-pub use lists::{LIST_TEXT_LIMIT, LIST_WINDOW_LIMIT, ListOrder, ListQuery, ListSort, ListWindow};
+pub use lists::{
+    LIST_TEXT_LIMIT, LIST_WINDOW_LIMIT, ListOrder, ListQuery, ListSort, ListWindow, StateCounts,
+};
 pub use migrations::LATEST_SCHEMA_VERSION;
 use secrets::Seal;
 pub use secrets::{Credentials, EngineSecret, ForgottenSecrets, OpenedSecrets, SECRET_FIELD_LIMIT};
@@ -429,6 +431,13 @@ impl Database {
         self.reader
             .call(move |connection| lists::list(connection, &query))
             .await
+    }
+
+    /// How many downloads are on record in each state, and how many there are
+    /// (docs/database.md, section 6). Counted in the indexes, without reading a record, on
+    /// the connection that cannot write, as one moment of the database.
+    pub async fn count_downloads(&self) -> Result<StateCounts, StorageError> {
+        self.reader.call(lists::counts).await
     }
 
     /// What the start of an engine does with the record of the run before it

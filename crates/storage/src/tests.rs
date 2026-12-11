@@ -20,6 +20,7 @@ fn theme_patch(theme: Theme) -> SettingsPatch {
             close_button: None,
         }),
         engine: None,
+        interface: None,
     }
 }
 
@@ -49,6 +50,7 @@ async fn settings_survive_closing_and_reopening() {
             close_button: Some(CloseButton::Quit),
         }),
         engine: None,
+        interface: None,
     };
     let after_update = database.update_settings(patch).await.unwrap();
     assert_eq!(after_update.general.theme, Theme::Dark);
@@ -72,6 +74,7 @@ async fn a_patch_changes_only_the_fields_it_names() {
             close_button: Some(CloseButton::Quit),
         }),
         engine: None,
+        interface: None,
     };
     let settings = database.update_settings(patch).await.unwrap();
 
@@ -181,6 +184,7 @@ fn the_schema_contains_only_the_expected_tables_and_binary_columns_only_for_seal
             "download_secrets",
             "downloads",
             "engine_secrets",
+            "event_kinds",
             "events",
             "numbers_given",
             "segments",

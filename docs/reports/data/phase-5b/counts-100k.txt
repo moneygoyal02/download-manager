@@ -1,0 +1,3 @@
+--- counts, a history as most are: 100000 downloads (queued 508, connecting 54, downloading 61, waiting_retry 66, needs_attention 60, paused 1008, stopped 691, verifying 60, completed 95018, failed 2474); as built 0.292 ms, longest 2.524 ms; grouped in one statement 7.427 ms, longest 11.445 ms
+--- counts, every download complete: 100000 downloads (completed 100000); as built 0.067 ms, longest 2.031 ms; grouped in one statement 10.597 ms, longest 16.708 ms
+--- counts, every download paused: 100000 downloads (paused 100000); as built 9.666 ms, longest 15.388 ms; grouped in one statement 9.098 ms, longest 15.783 ms

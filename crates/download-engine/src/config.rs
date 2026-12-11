@@ -470,6 +470,11 @@ pub mod testing {
         /// Asked instead of the system how much room the volume of a folder has, before a file
         /// is given its full length for several connections.
         pub free_space: Option<FreeSpace>,
+        /// Said instead of the system when a finished file is to be marked as downloaded: the
+        /// file is not marked, for this reason, as on a volume that does not take the mark. A
+        /// test of such a volume says so here. It then holds on every system, also on one that
+        /// has no mark yet, and it needs no such volume.
+        pub mark_refused: Option<String>,
         /// While this says `true`, the connection a download began on does not take its first
         /// answer: its task waits, as it does on a machine whose threads are all busy, and the
         /// rest of the download goes on. For a test of what a download does before that task

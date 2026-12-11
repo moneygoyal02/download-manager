@@ -81,6 +81,67 @@ pub struct ListResult {
     pub matching: u64,
 }
 
+/// How many downloads are on record in each state, and in all (`downloads.counts`): what the
+/// groups beside a list show, and what the tray says. One moment of the record: the numbers
+/// of the states add up to `all`.
+///
+/// The names of the fields are the words of [`DownloadState`], one for each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct DownloadCounts {
+    /// Every download on record, whatever its state.
+    pub all: u64,
+    pub queued: u64,
+    pub connecting: u64,
+    pub downloading: u64,
+    pub waiting_retry: u64,
+    pub needs_attention: u64,
+    pub paused: u64,
+    pub stopped: u64,
+    pub verifying: u64,
+    pub processing: u64,
+    pub completed: u64,
+    pub failed: u64,
+}
+
+impl DownloadCounts {
+    /// How many downloads are in `state`.
+    pub const fn of(&self, state: DownloadState) -> u64 {
+        match state {
+            DownloadState::Queued => self.queued,
+            DownloadState::Connecting => self.connecting,
+            DownloadState::Downloading => self.downloading,
+            DownloadState::WaitingRetry => self.waiting_retry,
+            DownloadState::NeedsAttention => self.needs_attention,
+            DownloadState::Paused => self.paused,
+            DownloadState::Stopped => self.stopped,
+            DownloadState::Verifying => self.verifying,
+            DownloadState::Processing => self.processing,
+            DownloadState::Completed => self.completed,
+            DownloadState::Failed => self.failed,
+        }
+    }
+
+    /// Says that `count` downloads are in `state`. The count of all of them is not touched:
+    /// whoever counts says it.
+    pub fn set(&mut self, state: DownloadState, count: u64) {
+        let place = match state {
+            DownloadState::Queued => &mut self.queued,
+            DownloadState::Connecting => &mut self.connecting,
+            DownloadState::Downloading => &mut self.downloading,
+            DownloadState::WaitingRetry => &mut self.waiting_retry,
+            DownloadState::NeedsAttention => &mut self.needs_attention,
+            DownloadState::Paused => &mut self.paused,
+            DownloadState::Stopped => &mut self.stopped,
+            DownloadState::Verifying => &mut self.verifying,
+            DownloadState::Processing => &mut self.processing,
+            DownloadState::Completed => &mut self.completed,
+            DownloadState::Failed => &mut self.failed,
+        };
+        *place = count;
+    }
+}
+
 /// The parameters of `downloads.get`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]

@@ -112,13 +112,13 @@ A way to the engine that says who is at its other end gives one role and no othe
 | `downloads.probe` | Preflight for the Add dialog (advisory) | 4 |
 | `downloads.add`, `downloads.add_batch` | Create downloads; options: file name, folder, category, queue, connections, limit, digest, start paused | 4 |
 | `downloads.list` | Window of rows by filter, sort and search | 5 |
+| `downloads.counts` | How many downloads are on record in each state, and in all (added with Phase 5B; section 1.11) | 5 |
 | `downloads.get` | One download with segments, integrity and recent events | 4 |
 | `downloads.start`, `.pause`, `.resume`, `.stop` | Lifecycle, for one or many ids | 4 |
 | `downloads.remove` | Remove records; `delete_file` must be explicit | 5 |
 | `downloads.update` | Change options, category, queue | 5 |
 | `downloads.resolve` | Answer a `needs_attention` prompt | 5 |
 | `downloads.refresh_url` | Supply a new address for an existing partial download | 5 |
-| `downloads.open` | Open the file or its folder by download id (never by path) | 5 |
 | `downloads.compute_digest` | On-demand hash of a completed file | 5 |
 | `queues.list`, `.create`, `.update`, `.delete`, `.reorder`, `.start`, `.stop` | Queue management | 6 |
 | `schedules.list`, `.create`, `.update`, `.delete` | Scheduler | 6 |
@@ -138,6 +138,8 @@ Decided on 2026-12-03 (`roadmap.md`, D31): the methods marked 4 above, `engine.s
 
 Decided on 2026-12-04 with the plan of Phase 5A (`phase-5a-plan.md`; `roadmap.md`, D50 to D56), and built as types in step 4 of that phase (section 1.9); the service that answers them is step 5: Phase 5A builds every method marked 4 or 5 above but `downloads.open`, which arrives in 5B with the list that has something to open, as does the event `notify`. `downloads.add_batch` can check a batch without adding it. A download can wait under two more kinds, `cannot_continue` (what is on the disk cannot be continued; the answer is to start over) and `digest_mismatch` (download again, or keep anyway). The envelopes get a third carrier beside the two of section 1.1: `dlm-engine serve` reads requests from its standard input and writes answers and events to its standard output, one envelope a line, for the program that started it and for nobody else (D52). The `dlm` command-line client is built in Phase 7, with the endpoint it needs.
 
+Decided on 2026-12-11 with the plan of Phase 5B (`phase-5b-plan.md`; `roadmap.md`, D79 to D85), which changes the paragraph above in two points. **`downloads.open` is no method of the engine** (D81). Opening a file or its folder is a command of the desktop shell, which takes the number of a download and never a path, reads the record from the engine, and asks before it opens a file that runs (`security.md` §10). It is built in step 8 of that phase, and its row is gone from the table above: the engine's programs go on importing nothing that starts a program. **The event `notify` waits for Phase 12** (D82), with the notifications of the system and the installer they need. One method joins the table, `downloads.counts`, and with it come an event, a kind of entry of the history, two fields of the detail of a download, one of `engine.info` and a part of the settings. Step 1 of the phase built them: section 1.11.
+
 ### 1.7 Events
 
 | Event | Sent when | Rate |
@@ -150,7 +152,8 @@ Decided on 2026-12-04 with the plan of Phase 5A (`phase-5a-plan.md`; `roadmap.md
 | `engine.stats` | Resource monitor is open | 1 per second |
 | `engine.mode_changed` | Mode switched | Per change |
 | `engine.database_moved_aside` | A session begins to follow `downloads`, in a run of the engine whose start moved its database aside (step 10 of Phase 5A; section 1.9) | Once for each time it begins |
-| `notify` | Something worth an OS notification | Per occurrence |
+| `events.lost` | A session did not read as fast as its events came, and the engine dropped some of them: sent to that session, under no topic, when its queue has room again (step 1 of Phase 5B; section 1.11) | Once for each time it fell behind |
+| `notify` | Something worth an OS notification. Not built: it waits for Phase 12, with the notifications of the system (`roadmap.md`, D82) | Per occurrence |
 
 Progress is sent as compact rows of `[id, bytes_done, bytes_per_second, connections]`, only for downloads that changed:
 
@@ -163,6 +166,8 @@ Progress is sent as compact rows of `[id, bytes_done, bytes_per_second, connecti
 - With no `progress` subscriber the engine does no progress serialisation at all. The UI unsubscribes when its window is hidden or minimised.
 
 As built in step 4 of Phase 5A, the topics are three: `settings` (since Phase 3), `downloads` and `progress`. `download.added`, `.updated` and `.removed` and `attention.required` are sent under `downloads`, `download.progress` under `progress`, and `engine.mode_changed` under `settings`, beside `settings.changed`: the mode is a setting of the engine. Since step 10 there is a sixth event of the engine with downloads, `engine.database_moved_aside`, under `downloads`: what went with a database that was moved aside is the list of the downloads. What each event carries is in section 1.9.
+
+Since step 1 of Phase 5B one event is sent under no topic at all: `events.lost`. A session whose queue was full is told how many events were dropped for it, in the place in the order where they would have stood, whatever it follows; what it shows may be out of date from there on, so it reads again. What it carries and how its place is kept is in section 1.11.
 
 ### 1.8 Errors
 
@@ -228,8 +233,8 @@ The limits are constants of `ipc_protocol::limits`, and the generated `LIMITS` o
 | `downloads.refresh_url` | `id`, `url` | The row |
 | `downloads.compute_digest` | `id` | `id`, `digest` |
 | `engine.set_mode` | `mode` (`economy`, `balanced`, `performance`) | `mode` |
-| `settings.get` | None | The settings: `general`, and `engine` from an engine that runs downloads (step 8, at the end of this section) |
-| `settings.set` | `general`, `engine`: what is to change of each | The settings as they are afterwards |
+| `settings.get` | None | The settings: `general`, and `engine` from an engine that runs downloads (step 8, at the end of this section). Since Phase 5B also `interface`, once the interface has something remembered (section 1.11) |
+| `settings.set` | `general`, `engine`, and since Phase 5B `interface`: what is to change of each | The settings as they are afterwards |
 | `engine.shutdown` | `mode` (`pause_all`, `when_idle`) | `mode`: the engine has taken the request and ends as it says |
 
 - Of the parameters only these have to be given: `url`, `urls`, `ids`, `id`, `answer`, the `mode` of the two engine methods, the `length` of a list, and `delete_file`. A list that is asked for without `sort` is sorted by when the downloads were added, and without `order` ascending.
@@ -257,7 +262,7 @@ The limits are constants of `ipc_protocol::limits`, and the generated `LIMITS` o
 
 **The row** is what `downloads.list` gives for each download, what four methods answer with, and what `download.added`, `.updated` and `.removed` carry: `id`, `url` (as given, without a user and a password), `file_name` (left out until it is known), `folder`, `state`, `total_size`, `downloaded_size` (what is on the disk for sure), `content_type`, `priority`, `error`, `attention`, `range_support`, `integrity`, `added_at`, `completed_at`, `next_retry_at`. Times are milliseconds since 1970. The example of section 1.3 is older than the types: the field is `state`, as the vocabulary calls it, and not `status`.
 
-**The detail** (`downloads.get`) is the row as `download`, and with it: `parts` (what of the file is on the disk for sure, each as `start` and `length`), `history` (the newest entries, the oldest of them first: `at`, `kind`, and what the kind has to say, in the table below), `error_detail`, `final_url`, `referrer`, `partial_path`, `identity`, `generation`, `retry_count`, `max_connections`, `conflict_policy`, `size_cap`, `reference_digest` (`digest` and `origin`: `user`, `server` or `checksum_text`), `computed_digest`, `private_allowed`, `credentials_stored`. It has no field for a credential: `credentials_stored` says that a user and a password are stored for the download, sealed (below), and nothing says what they are.
+**The detail** (`downloads.get`) is the row as `download`, and with it: `parts` (what of the file is on the disk for sure, each as `start` and `length`), `history` (the newest entries, the oldest of them first: `at`, `kind`, and what the kind has to say, in the table below), `error_detail`, `final_url`, `referrer`, `partial_path`, `identity`, `generation`, `retry_count`, `max_connections`, `conflict_policy`, `size_cap`, `reference_digest` (`digest` and `origin`: `user`, `server` or `checksum_text`), `computed_digest`, `private_allowed`, `credentials_stored`. It has no field for a credential: `credentials_stored` says that a user and a password are stored for the download, sealed (below), and nothing says what they are. Since step 1 of Phase 5B the detail also says `runs_when_opened` and `hides_an_executable`, what the name of the file says about opening it (section 1.11).
 
 **An entry of the history** says when (`at`) and what kind, and beside that what its kind has to say. A field a kind has nothing to say for is left out. The history holds words of the vocabulary and numbers: no address, no text of a failure, no user and no password (`database.md` §3.4).
 
@@ -270,6 +275,7 @@ The limits are constants of `ipc_protocol::limits`, and the generated `LIMITS` o
 | `answered` | `attention`: what the download waited under; `answer`: the kind of the answer, and nothing of what an answer carried | Step 6 |
 | `new_address` | Nothing more: the address is in the row | Step 6 |
 | `verified` | `integrity`: what the check of the whole file came to | Step 6 |
+| `noted` | `note`: what the engine noted about the download, one of seven words (section 1.11) | Phase 5B, step 1 |
 
 What is written in one transaction has one moment. Of such entries the one that says what happened stands before the change of state it led to: `answered` before `queued`, `started_over` before `connecting`. A file without a reference digest is `verified` as `size_verified` or `unverified` in the write that enters `verifying`, where the size is all there is to check; one with a reference digest is `verified` after it was read, between `verifying` and `completed`, or between `verifying` and `needs_attention` where the digest is not the one it was to have.
 
@@ -297,7 +303,7 @@ The table is a function of the vocabulary (`AttentionKind::answers`), which the 
 | `engine.database_moved_aside` | `downloads` | `path`: where the database of the run before is now (since step 10; "Snapshots and a damaged database, as built in step 10", at the end of this section) |
 | `settings.changed` | `settings` | The settings as `settings.get` answers them, after every request that changed one (since Phase 3; with the settings of the engine since step 8) |
 
-**What step 4 leaves to the steps that make it true.** A field is added when the engine has something to put in it. Since step 5 `engine.info` says the mode, in a field `mode` that an engine which runs no downloads leaves out, and the capability `downloads` is listed by an engine that serves them. Since step 7 `engine.info` says whether the user and the password of a download are kept for the engine's next run, in a field `credentials_kept` that an engine which runs no downloads leaves out as well. Since step 10 it says where a database that failed its check was moved to, in a field `database_moved_aside` that an engine whose database was in order leaves out ("Snapshots and a damaged database, as built in step 10", at the end of this section). The settings of the engine are there since step 8 (`phase-5a-plan.md` §4.8; "The settings of the engine, as built in step 8", at the end of this section). `downloads.open` and the event `notify` are Phase 5B.
+**What step 4 leaves to the steps that make it true.** A field is added when the engine has something to put in it. Since step 5 `engine.info` says the mode, in a field `mode` that an engine which runs no downloads leaves out, and the capability `downloads` is listed by an engine that serves them. Since step 7 `engine.info` says whether the user and the password of a download are kept for the engine's next run, in a field `credentials_kept` that an engine which runs no downloads leaves out as well. Since step 10 it says where a database that failed its check was moved to, in a field `database_moved_aside` that an engine whose database was in order leaves out ("Snapshots and a damaged database, as built in step 10", at the end of this section). The settings of the engine are there since step 8 (`phase-5a-plan.md` §4.8; "The settings of the engine, as built in step 8", at the end of this section). `downloads.open` and the event `notify` were to be Phase 5B; the plan of that phase decided otherwise for both (section 1.6).
 
 **The service, as built in step 5**
 
@@ -326,7 +332,7 @@ One task of the host owns the downloads that are at work, gives the places, take
 - **`engine.shutdown`** is answered first, and then done. `pause_all`: every download at work hands its bytes to the disk, takes a last checkpoint and is `queued` again, which is told; then the database is closed. `when_idle`: the same, once nothing is at work and nothing waits for a place; until then the engine goes on as before. A download that is paused, stopped or waiting for the user does not hold it up. From the moment the engine has ended, every request is answered with `engine_unavailable`, the handshake of a new client too; whoever hosts the engine is told that it has ended (`ServiceHost::ended`), and ends with it.
 - **Events** come from what was written, in the order in which it was written: the database tells the service of every write to a record, and a state is never told before it is on the disk. `download.added` is the row as it was put on record; `download.updated` follows each change of the row. Of a download at work only what changes its row is told: its checkpoints are not. `attention.required` follows the `download.updated` that says the download waits. An answer and the events of the same request travel separately: `download.added` may arrive before or after the answer to `downloads.add`.
 - **Numbers.** `download.progress` is read from the engine four times a second, twice in Economy, and holds the downloads whose numbers changed. The first message comes one such interval after the numbers begin to be wanted. While no session is subscribed to `progress`, nothing is read and nothing is made. When the first session subscribes, the next message holds every download at work; a session that joins later is told of each download when its numbers next change, and has what is on the disk from the rows. The last numbers of a download follow its end: its count, no speed and no connection.
-- **A client that does not read its events loses events, and nothing else.** The engine keeps 4,096 events for a client that is behind, the oldest first, and drops what arrives beyond that. One request can cause a thousand events, so a client that reads loses none to a burst. A client that has lost events is not told so: the protocol has no word for it yet. Its requests are answered as ever, and it is told what happens from then on.
+- **A client that does not read its events loses events, and nothing else.** The engine keeps 4,096 events for a client that is behind, the oldest first, and drops what arrives beyond that. One request can cause a thousand events, so a client that reads loses none to a burst. Until Phase 5B a client that had lost events was not told so. Since step 1 of that phase it is, with `events.lost`, in the place where the events would have stood (section 1.11). Its requests are answered as ever, and it is told what happens from then on.
 - **What the rows say that the types do not.** `final_url` is the address without its query, and where it had one, `?…` stands in its place. Since step 6 `completed_at` and `next_retry_at` are noted in milliseconds, like every other moment of a row (D62); in step 5 they were whole seconds written as milliseconds, and a download that completed within the second in which it was added could say a `completed_at` that was up to 999 ms before its `added_at`. The history held the entries `added` and `state` in step 5, and holds every kind of the vocabulary since step 6 (the table of entries, above).
 
 **Answers and new addresses, as built in step 6**
@@ -468,13 +474,86 @@ Built in step 12 of Phase 5A (`crates/service-host/src/lines.rs`, `apps/engine/s
 
 **A line that is no request is answered, and the next one is read.** Bytes that are not UTF-8, text that is not JSON and a line that is too long are answered with `bad_request` and the `id` 0, since none can be read. JSON that is not a request envelope is answered with `bad_request` and the `id` it carries, as the desktop program answers it. A line that holds nothing is passed over. What the engine refuses, a method it does not have, a version it does not speak, a request before the handshake, it refuses in the words of section 1.8, as on every way to it.
 
-**A client that does not read is not read from.** Lines that wait to be written are few. When the reader of the output takes nothing, the engine goes on with its downloads, no further request is read, and the events of the session are dropped beyond the 4,096 the engine keeps for a client that is behind, as for every client that does not read its events (section 1.9).
+**A client that does not read is not read from.** Lines that wait to be written are few. When the reader of the output takes nothing, the engine goes on with its downloads, no further request is read, and the events of the session are dropped beyond the 4,096 the engine keeps for a client that is behind, as for every client that does not read its events (section 1.9). When it reads again it is told how many were dropped, like every client (`events.lost`, section 1.11).
 
 **How it ends.** The end of its input is `engine.shutdown` with `pause_all`: every download at work is ended in order and queued again, what that does to them is said in events to a client that follows them, the database is closed, and the program ends with exit code 0. A client that sends `engine.shutdown` itself ends it in the same way with its input still open; a request that is read after the engine has ended is answered with `engine_unavailable`, and one that is not read by then is not answered. If what it writes cannot be delivered any more, the engine is ended in order as well, and the exit code is 1. So is it when the program cannot start: another engine holds the data folder (one engine has a folder at a time), the folder is inside one that a cloud client synchronises, or the folder or its database cannot be used. Ended by force, it leaves what an engine leaves that is ended by force: the next start sorts the records and takes up what was at work (docs/download-engine.md, section 9).
 
 **Its settings are those on record in the folder,** read at its start and changed with `settings.set`. It has no option for them, and none of the options of the harness's other commands: what a service is to do it is told in the protocol. Its log is `logs/dlm.log` in the data folder, written as the desktop program writes its own; the snapshots of its database are in `snapshots` there. Where the system keeps a key for the user, the user and the password of a download are stored sealed as in the desktop program, with the key in the data folder (section 1.9, "A user and a password").
 
 **What was tried.** The tests of `service-host` speak to a real engine over two streams of their own (`tests/lines.rs`): the role, lines that are no requests, 384 requests in one write that must be taken in their order, events, the two ways it ends, a download that is queued again when the input ends and taken up by the next engine, a user and a password that are in no line, and an output that nobody reads. The harness's tests run `serve` on a folder (`apps/engine/src/serve.rs`), `scripts\engine-harness-test.ps1` and `scripts\engine-network.ps1` run the built program, and round H of the kill loop ends it by force forty times with four downloads on record (`cargo xtask kill-loop --rounds H`).
+
+### 1.11 The words of Phase 5B, as built
+
+Built in step 1 of Phase 5B (`phase-5b-plan.md` §4.9; `roadmap.md`, D85) as types of `crates/ipc-protocol`, with their TypeScript generated into `packages/protocol`. Like the messages of section 1.9 they are pinned to the character by the tests of that crate, and `packages/protocol/src/wire-samples.ts` holds the same messages against the generated types. They are what the interface of that phase needs and the protocol did not have. **All of them are additions,** so the protocol stays at version 1 (section 3, rule 1): nothing a client sends or reads changes its meaning, and a client that does not know a method, an event or a field leaves it alone.
+
+| Word | What it is |
+|---|---|
+| `downloads.counts` | A method: how many downloads are on record in each state, and in all |
+| `events.lost` | An event, under no topic: the engine dropped events that were meant for this session |
+| `noted` | A kind of entry of the history, with a field `note`: what the engine noted about the download |
+| `runs_when_opened`, `hides_an_executable` | Two fields of the detail of a download: what the name of the file says about opening it |
+| `downloads_dir` | A field of the paths in `engine.info`: the folder the system names for the user's downloads |
+| `interface` | A part of the settings: what the interface remembers of its list |
+
+| Limit | Value |
+|---|---|
+| Settings: columns of the list that are remembered; the width of one | 16; 40 to 2,000 |
+
+**`downloads.counts`**
+
+- It takes no parameters, and whoever may ask for a list may ask for it: the roles `ui` and `cli`. The answer names `all` and every state of the vocabulary, each with a number, as `{ "all": 100000, "queued": 508, "connecting": 54, …, "completed": 95018, "failed": 2474 }`. A state no download is in says 0, and is not left out.
+- **One moment of the record:** the numbers of the states add up to `all`. They are read beside the task that owns the downloads, like a list (section 1.9), on the connection of the database that cannot write, and no record is read for them (`database.md` §6.5).
+- It is for the groups beside a list and for the summary of the tray. What a list answers as `matching` is the count of one group; this is all of them in one request. With 100,000 downloads on record, of which 95,018 are complete, the database counts them in 0.3 ms (the middle one of 41 readings; `database.md` §6.5).
+- No event carries counts. They change with the downloads, and a client that follows `downloads` hears of every download that is added, removed or enters another state.
+
+**`events.lost`**
+
+- **What it is for.** The engine keeps 4,096 events for a session that is behind, and drops what arrives beyond that (section 1.9). Until this step such a session was not told, and showed what it had as if nothing were missing.
+- **What is sent:** `{ "v": 1, "event": "events.lost", "data": { "count": 904 } }`, where `count` is how many events were dropped, of whatever topic. It goes to the session that lost them and to no other, **under no topic**: there is nothing to subscribe to, and a session is told whatever it follows. The generated `EVENT_TOPICS` says `null` for it.
+- **It stands where the dropped events would have stood.** Every event before it was delivered; `count` events after those were not; and what follows it happened later. To keep that order, everything that is meant for the session is counted and dropped from the first event that found no room, also when a place has become free in between: an event that slipped into such a place would arrive in front of the word about the events before it. When the queue has room again the word goes into that room, and the session is sent what follows as before. A session that falls behind again is told again.
+- **What a client does with it.** What it shows of the downloads, of the settings or of the numbers may be out of date from that place on, so it reads again what it shows. The event does not say which events were dropped, or of which downloads. The desktop shell, which follows the settings for what its close button does, reads the settings again when it hears it. The page does nothing with it yet: its stores are step 3 of the phase.
+- **Requests are not touched.** Every request of the session is answered as ever, and no answer is ever dropped.
+
+**Notes in the history**
+
+- An entry of the kind `noted` says `at`, `kind` and `note`, which is one of seven words. When the engine notes each of them, and with which write it goes on record, is in `download-engine.md` §21.
+
+| `note` | The engine noted that |
+|---|---|
+| `server_digest_invalid` | the server stated a digest that is none the file can be compared with: a value that cannot be read, one of another length than its algorithm has, or two of one algorithm that differ. It was not used |
+| `server_digest_algorithm` | the server stated a digest of an algorithm the engine does not compute. It was not used |
+| `server_digest_of_a_part` | the server stated a digest with a part of the file, in a header of which it is not known whether it covers the part or the file. It was not used |
+| `server_digest_of_other_bytes` | the server stated a digest of other bytes than the file holds: of the file in another coding than it is stored in, or of the parts of an upload. It was not used |
+| `not_marked_as_downloaded` | the finished file could not be marked as one that was downloaded. It is complete all the same |
+| `volume_cannot_sync` | the volume cannot put a file on the disk on request: what is on record of the download may not be there after a power cut |
+| `proxy_search_not_followed` | the system is set to search for a proxy by itself, which the engine does not do: it went the way the rest of the system's setting says |
+
+- **A note changes nothing of the download** and asks nothing of the user: no state, no error and no question goes with it, and no event of its own. It is read with the history, through `downloads.get`.
+- **Once in a run of the download,** and in the write the download makes next for another reason: the notes of a first answer stand in front of the state `downloading`, and a file that could not be marked in front of `completed`.
+- **A word, like everything in the history:** no header, no value and no address is in it. An interface says it in its own words.
+- An entry whose note is a word this build does not know, as a later build may have written one, says its kind and no `note`.
+
+**Two fields of the detail**
+
+- `runs_when_opened`: opening the file runs it, or runs what it holds, as with a program, a script, an installer or a shortcut. `hides_an_executable`: the name shows another kind of file than it is, one that runs behind an ending that looks like a document's, as in `invoice.pdf.exe`. `downloads.probe` has said the second of a name since step 4 of Phase 5A.
+- The engine says both from the name on record, by the one list of endings it keeps (`download_engine::naming`), so that whoever opens files for the user has one place to ask and keeps no list of its own (D81; `security.md` §10). Both are always written, and are `false` while the file has no name.
+- They say what the name says, and nothing about what the file holds.
+
+**`downloads_dir`**
+
+- `engine.info` says in `paths.downloads_dir` the folder the system names for what its user downloads, where whoever hosts the engine has asked the system for it. The field is left out where the system names none, or was not asked.
+- **It is a proposal for an interface to show, and nothing else.** No download goes there because of it: a download goes to the folder its request names, or to the one the settings name (`engine.download_folder`), and where neither names one the request is refused as `path_invalid`, as before (section 1.9).
+- The desktop program asks the system (`platform_services::user_downloads_dir`). `dlm-engine serve` does not, and leaves the field out: it serves no interface, and asks the system for nothing of the user's.
+
+**`interface` in the settings**
+
+- `settings.get` says `interface` once something is remembered, and leaves it out until then. Its parts are `columns`, `sort` (what a list is sorted by: `added`, `name`, `size`, `state`, `completed`) and `order` (`ascending`, `descending`), each left out until it was set. There is no default: an interface that is told nothing shows its own.
+- `columns` is the columns of the list in their order, each as `{ "id", "width", "shown" }`. A column is one of `name`, `size`, `progress`, `speed`, `time_left`, `state`, `added`, `completed`, `connections` and `address`. A column that is hidden keeps its place and its width, and one that is not named is placed by the interface.
+- `settings.set` takes `interface` beside `general` and `engine`, with the parts that are to change. `columns` is given as a whole and takes the place of what was remembered; **a list of no columns remembers none any more.** A request that names more than 16 columns, one of them twice, a width outside 40 to 2,000 or a column that is none of the ten is refused as `bad_request` and changes nothing, like every request for the settings (section 1.9).
+- **The engine keeps them and does nothing with them.** They are settings, and not something the interface keeps for itself, because the page has no place of its own that lasts: the files of its WebView are a cache (`phase-5b-plan.md` §2.7, item 13). They are stored as every setting is (`database.md` §3.5), told to whoever follows `settings` with `settings.changed`, and there after a restart.
+- Every such request is one synced transaction (`database.md` §5), so an interface writes a width when a drag has ended, and not with every pixel of it.
+
+**Shown by test** (`crates/ipc-protocol/tests`, `crates/storage/src`, `crates/service-host/src/router.rs` and `src/downloads/rows.rs`, `crates/service-host/tests/downloads.rs` and `tests/host.rs`, `crates/download-engine/tests/resumption/notes.rs`, `apps/desktop/src/bridge/engine.test.ts`): each word in its good and its refused forms; the counts through the service against the lists, state by state, and in the database against a count that reads every record; a session that is held back while 5,000 events are made for it, which reads 4,096 of them, then the word that 904 were lost, then what happened afterwards, and whose requests are answered throughout; in the router, that nothing overtakes that word, that the count is the one of the moment it is sent, and that a session which has gone is told nothing; the notes of a download in its history, also after the engine was started again; the two fields of the detail by the engine's own list; a host that was told the folder says it and puts nothing there, and one that was not says nothing; what the interface remembers through a restart, with each refusal; and in the interface, that `events.lost` is listened for without a subscription.
 
 ## 2. Native-messaging protocol
 

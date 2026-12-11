@@ -94,8 +94,10 @@ export class EngineConnection {
       });
       await this.delivery;
 
+      // An event that is sent under no topic has nothing to subscribe to: the engine sends
+      // it to the session it concerns, and listening is all there is to do.
       const topic = EVENT_TOPICS[event];
-      if (!this.topics.has(topic)) {
+      if (topic !== null && !this.topics.has(topic)) {
         await this.call("events.subscribe", { topics: [topic] });
         this.topics.add(topic);
       }

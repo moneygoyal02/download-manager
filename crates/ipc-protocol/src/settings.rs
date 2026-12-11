@@ -1,5 +1,7 @@
-//! The settings (docs/api.md, sections 1.6 and 1.9): those of the window, since Phase 3, and
-//! those of the download engine, since step 8 of Phase 5A (docs/phase-5a-plan.md, section 4.8).
+//! The settings (docs/api.md, sections 1.6 and 1.9): those of the window, since Phase 3,
+//! those of the download engine, since step 8 of Phase 5A (docs/phase-5a-plan.md, section 4.8),
+//! and what the interface remembers of its list, since step 1 of Phase 5B
+//! (docs/phase-5b-plan.md, section 4.9).
 //!
 //! A setting is here only when it has an effect. `settings.get` answers with every setting as it
 //! is in force. `settings.set` takes a patch, in which what is left out stays as it is, and
@@ -16,7 +18,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::adding::{Credentials, NotShown};
 use crate::downloads::vocabulary;
-use crate::{ErrorBody, ResourceMode, limits};
+use crate::{ErrorBody, ListColumn, ListOrder, ListSort, ResourceMode, limits};
 
 /// Every setting the application has. A setting is added here only when it has an effect.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -28,6 +30,9 @@ pub struct Settings {
     /// leaves the field out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<EngineSettings>,
+    /// What the interface remembers of its list. Left out while it remembers nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<InterfaceSettings>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -174,6 +179,85 @@ impl HistoryRetention {
     }
 }
 
+/// What the interface remembers of its list of the downloads (docs/phase-5b-plan.md, section
+/// 4.9): which columns it shows, in which order and how wide, and what the list is sorted by.
+///
+/// The engine keeps these values and does nothing with them. They are settings, and not
+/// something the interface keeps for itself, because the interface has no place of its own
+/// that lasts: the files of its web view are a cache that may be emptied. Each part is left
+/// out until the interface has remembered it, and the interface then shows what it shows by
+/// itself.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct InterfaceSettings {
+    /// The columns of the list in their order from the first, each with its width and whether
+    /// it is shown: at most 16, and none of them twice. A column that is not named is one the
+    /// interface places by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Vec<ColumnSetting>>,
+    /// What the list is sorted by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<ListSort>,
+    /// The direction of the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<ListOrder>,
+}
+
+impl InterfaceSettings {
+    /// Whether nothing is remembered.
+    pub const fn is_empty(&self) -> bool {
+        self.columns.is_none() && self.sort.is_none() && self.order.is_none()
+    }
+}
+
+/// One column of the list, as the interface remembers it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[serde(deny_unknown_fields)]
+pub struct ColumnSetting {
+    pub id: ListColumn,
+    /// How wide it is, in the pixels the interface measures in: between 40 and 2,000.
+    pub width: u32,
+    /// Whether it is shown. A column that is hidden keeps its place and its width.
+    pub shown: bool,
+}
+
+impl ColumnSetting {
+    /// Checks the columns the interface remembers against the limits their type cannot
+    /// express.
+    ///
+    /// # Errors
+    ///
+    /// If there are more than [`limits::INTERFACE_COLUMNS`] of them, one is named twice, or a
+    /// width is outside its range.
+    pub fn validate_all(columns: &[Self]) -> Result<(), ErrorBody> {
+        if columns.len() > limits::INTERFACE_COLUMNS {
+            return Err(ErrorBody::bad_request(format!(
+                "interface.columns must not name more than {} columns",
+                limits::INTERFACE_COLUMNS
+            )));
+        }
+        for (place, column) in columns.iter().enumerate() {
+            if columns[..place].iter().any(|earlier| earlier.id == column.id) {
+                return Err(ErrorBody::bad_request(format!(
+                    "interface.columns names the column `{}` more than once",
+                    column.id
+                )));
+            }
+            if !(limits::COLUMN_WIDTH_LEAST..=limits::COLUMN_WIDTH_MOST).contains(&column.width) {
+                return Err(ErrorBody::bad_request(format!(
+                    "the width of the column `{}` must be between {} and {}",
+                    column.id,
+                    limits::COLUMN_WIDTH_LEAST,
+                    limits::COLUMN_WIDTH_MOST
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A partial update. Fields that are absent keep their current value.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
@@ -185,6 +269,43 @@ pub struct SettingsPatch {
     /// downloads refuses it as `unsupported`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<EngineSettingsPatch>,
+    /// What the interface remembers from now on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interface: Option<InterfaceSettingsPatch>,
+}
+
+/// What is to change of what the interface remembers. A field that is left out stays as it
+/// is.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
+#[serde(deny_unknown_fields)]
+pub struct InterfaceSettingsPatch {
+    /// The columns, as a whole: those that were remembered are replaced by them. A list of no
+    /// columns remembers none any more, and the interface shows its own again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Vec<ColumnSetting>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<ListSort>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<ListOrder>,
+}
+
+impl InterfaceSettingsPatch {
+    /// Checks the limits that the types cannot express.
+    ///
+    /// # Errors
+    ///
+    /// What [`ColumnSetting::validate_all`] refuses.
+    pub fn validate(&self) -> Result<(), ErrorBody> {
+        self.columns
+            .as_deref()
+            .map_or(Ok(()), ColumnSetting::validate_all)
+    }
+
+    /// True when applying the patch would change nothing.
+    pub const fn is_empty(&self) -> bool {
+        self.columns.is_none() && self.sort.is_none() && self.order.is_none()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -389,15 +510,24 @@ impl SettingsPatch {
     ///
     /// # Errors
     ///
-    /// What [`EngineSettingsPatch::validate`] refuses.
+    /// What [`EngineSettingsPatch::validate`] and [`InterfaceSettingsPatch::validate`] refuse.
     pub fn validate(&self) -> Result<(), ErrorBody> {
-        self.engine.as_ref().map_or(Ok(()), EngineSettingsPatch::validate)
+        self.engine
+            .as_ref()
+            .map_or(Ok(()), EngineSettingsPatch::validate)?;
+        self.interface
+            .as_ref()
+            .map_or(Ok(()), InterfaceSettingsPatch::validate)
     }
 
     /// True when applying the patch would change nothing.
     pub fn is_empty(&self) -> bool {
         self.general.is_none_or(|general| general.is_empty())
             && self.engine.as_ref().is_none_or(EngineSettingsPatch::is_empty)
+            && self
+                .interface
+                .as_ref()
+                .is_none_or(InterfaceSettingsPatch::is_empty)
     }
 }
 

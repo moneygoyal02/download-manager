@@ -1,5 +1,6 @@
 //! Lists of downloads: a window of the rows that match, in a chosen order, and the count of all
-//! that match (docs/database.md, section 6).
+//! that match (docs/database.md, section 6). And the counts of the downloads by state, which
+//! the groups beside a list show ([`counts`]).
 //!
 //! A list is asked for by the states a download may be in, a text its name or its address must
 //! hold, what it is sorted by, and where the window lies. Two ways lead to a window, and both
@@ -127,6 +128,26 @@ pub struct ListQuery {
     /// How many rows the window holds at the most, up to [`LIST_WINDOW_LIMIT`]. A window of no
     /// rows gives the count alone.
     pub length: u32,
+}
+
+/// How many downloads are on record in each state, and how many there are, at one moment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StateCounts {
+    /// How many downloads there are.
+    pub all: u64,
+    /// How many of them are in each state: every state once, in the order of
+    /// [`DownloadState::ALL`]. The numbers add up to `all`.
+    pub of_each: Vec<(DownloadState, u64)>,
+}
+
+impl StateCounts {
+    /// How many downloads are in `state`.
+    pub fn of(&self, state: DownloadState) -> u64 {
+        self.of_each
+            .iter()
+            .find(|(counted, _)| *counted == state)
+            .map_or(0, |(_, count)| *count)
+    }
 }
 
 /// A window of a list.
@@ -357,6 +378,41 @@ fn counted(transaction: &Transaction<'_>, states: Option<&[DownloadState]>) -> R
         count(transaction, Some(&others))?
     };
     Ok(all.saturating_sub(in_the_others))
+}
+
+/// How many downloads are in each state, and how many there are (docs/database.md, section 6).
+///
+/// No record is read. All downloads are counted a page of an index at a time, and those of
+/// each state but one an entry at a time, in the index of the states, where the downloads of
+/// a state lie together. The one is `completed`: nearly all of a long history is complete, so
+/// it is what the others leave of all, as a group that holds it is counted for a list
+/// ([`counted`]). That rests on every download being in one state of the vocabulary, which the
+/// table holds its rows to.
+///
+/// One transaction of reading: the numbers are of one moment and add up, whatever is written
+/// meanwhile.
+pub(crate) fn counts(connection: &mut Connection) -> Result<StateCounts, StorageError> {
+    let transaction = connection.transaction()?;
+    let all = count(&transaction, None)?;
+    let mut of_each = Vec::with_capacity(DownloadState::ALL.len());
+    let mut in_the_others: u64 = 0;
+    for state in DownloadState::ALL {
+        let in_it = if holds_most_of_a_history(&[*state]) {
+            // Said below, when the others are counted.
+            0
+        } else {
+            count(&transaction, Some(&[*state]))?
+        };
+        in_the_others = in_the_others.saturating_add(in_it);
+        of_each.push((*state, in_it));
+    }
+    for (state, in_it) in &mut of_each {
+        if holds_most_of_a_history(&[*state]) {
+            *in_it = all.saturating_sub(in_the_others);
+        }
+    }
+    transaction.commit()?;
+    Ok(StateCounts { all, of_each })
 }
 
 /// The highest number a download on record has: how long the history is, or was before some of

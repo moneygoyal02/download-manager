@@ -78,4 +78,16 @@ private_allowed: boolean,
  * with them after the engine was started again. That they are stored is all that is said
  * of them: no answer and no event carries a credential back.
  */
-credentials_stored: boolean, };
+credentials_stored: boolean,
+/**
+ * Whether opening the file runs it, or runs what it holds: a program, a script, an
+ * installer, a shortcut. The engine says it by the ending of the name of the file, from
+ * the one list it keeps of such endings. Whoever opens files for the user asks before it
+ * opens one of these (docs/security.md, section 10). `false` while the file has no name.
+ */
+runs_when_opened: boolean,
+/**
+ * Whether the name of the file shows another kind of file than it is: one that runs when
+ * it is opened behind an ending that looks like a document's, as in `invoice.pdf.exe`.
+ */
+hides_an_executable: boolean, };

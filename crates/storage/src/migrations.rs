@@ -51,6 +51,14 @@ const MIGRATIONS: &[Migration] = &[
         sql: include_str!("../migrations/0005_numbers_given_once.sql"),
         then: None,
     },
+    // Phase 5B, step 1: what the engine noted about a download is an entry of its history
+    // (docs/roadmap.md, D85). The kinds of an entry become a table of words, with one word
+    // more, and `events` is made anew to refer to it; every row stays as it was.
+    Migration {
+        version: 6,
+        sql: include_str!("../migrations/0006_noted_events.sql"),
+        then: None,
+    },
 ];
 
 /// The fourth migration writes every name a second time, in the form the lists compare
@@ -84,7 +92,7 @@ fn fold_the_names(transaction: &Transaction<'_>) -> Result<(), StorageError> {
     Ok(())
 }
 
-pub const LATEST_SCHEMA_VERSION: u32 = 5;
+pub const LATEST_SCHEMA_VERSION: u32 = 6;
 
 pub(crate) fn current_version(connection: &Connection) -> Result<u32, StorageError> {
     Ok(connection.pragma_query_value(None, "user_version", |row| row.get(0))?)
@@ -645,7 +653,6 @@ mod tests {
 
     #[test]
     fn the_fifth_migration_keeps_every_row_and_starts_at_the_highest_number_on_record() {
-        assert_eq!(LATEST_SCHEMA_VERSION, 5);
         for version in 1..=4 {
             // A database as a build of that version left it, with every table it had filled.
             // The downloads of a database of the fourth version are written as a build of the
@@ -669,7 +676,7 @@ mod tests {
                 );
             }
 
-            apply(&mut connection).unwrap();
+            apply_up_to(&mut connection, 5).unwrap();
             assert_eq!(current_version(&connection).unwrap(), 5, "from version {version}");
 
             // Every row is there with every value it had: the migration touches none of them.
@@ -769,5 +776,326 @@ mod tests {
             rows(&after, "SELECT of_what, highest FROM numbers_given"),
             [["'downloads'", "41"]]
         );
+    }
+
+    /// The tables of a database of the fifth version.
+    const TABLES_OF_THE_FIFTH: [&str; 8] = [
+        "'attention_kinds'",
+        "'download_secrets'",
+        "'downloads'",
+        "'engine_secrets'",
+        "'events'",
+        "'numbers_given'",
+        "'segments'",
+        "'settings'",
+    ];
+
+    /// Every row of every table of the fifth version.
+    const ROWS_OF_THE_FIFTH: [&str; 8] = [
+        "SELECT * FROM settings ORDER BY key",
+        "SELECT * FROM downloads ORDER BY id",
+        "SELECT * FROM segments ORDER BY id",
+        "SELECT * FROM events ORDER BY id",
+        "SELECT * FROM download_secrets ORDER BY download_id",
+        "SELECT * FROM engine_secrets ORDER BY name",
+        "SELECT * FROM attention_kinds ORDER BY word",
+        "SELECT * FROM numbers_given ORDER BY of_what",
+    ];
+
+    /// What a build of the fifth version could have written beside [`HISTORY_AND_SECRETS`]: an
+    /// entry of every kind that version knew, with what each kind says beside it, and a number
+    /// that was given and whose download is gone.
+    const A_HISTORY_OF_EVERY_KIND: &str = "
+        INSERT INTO events (id, download_id, event_type, timestamp, details)
+          VALUES (11, 9, 'taken_up', 270, '{\"bytes\":1200}'),
+                 (12, 9, 'started_over', 280, '{\"error\":\"source_changed\"}'),
+                 (13, 12, 'answered', 290, '{\"attention\":\"private_target\",\"answer\":\"allow_private\"}'),
+                 (14, 12, 'new_address', 300, NULL),
+                 (20, 7, 'verified', 310, '{\"integrity\":\"size_verified\"}');
+        UPDATE numbers_given SET highest = 40 WHERE of_what = 'downloads';";
+
+    #[test]
+    fn the_sixth_migration_keeps_every_row_of_a_database_of_each_earlier_version() {
+        assert_eq!(LATEST_SCHEMA_VERSION, 6);
+        for version in 1..=5 {
+            // A database as a build of that version left it, with every table it had filled.
+            // The downloads are written as a build of the third version wrote them, and what
+            // only a later version can hold is put beside them when the database has been
+            // brought up to that version.
+            let mut connection = database_at(version.min(3));
+            connection.execute_batch(SETTINGS).unwrap();
+            if version >= 2 {
+                fill(&connection);
+            }
+            if version >= 4 {
+                apply_up_to(&mut connection, 4).unwrap();
+                connection.execute_batch(HISTORY_AND_SECRETS).unwrap();
+            }
+            if version == 5 {
+                apply_up_to(&mut connection, 5).unwrap();
+                connection.execute_batch(A_HISTORY_OF_EVERY_KIND).unwrap();
+            }
+            // What the fifth version makes of it is what the sixth has to keep.
+            apply_up_to(&mut connection, 5).unwrap();
+            let before = ROWS_OF_THE_FIFTH.map(|query| rows(&connection, query));
+            let entries = match version {
+                5 => 8,
+                4 => 3,
+                _ => 0,
+            };
+            assert_eq!(before[3].len(), entries, "from version {version}");
+            // A database of the fifth version does not take the new word.
+            assert!(
+                connection
+                    .execute(
+                        "INSERT INTO events (download_id, event_type, timestamp) VALUES (NULL, 'noted', 1)",
+                        []
+                    )
+                    .is_err(),
+                "from version {version}"
+            );
+
+            apply(&mut connection).unwrap();
+            assert_eq!(current_version(&connection).unwrap(), 6, "from version {version}");
+
+            // Every row is there with every value it had, under the number it had: those of
+            // the history, which were copied, and those of every table that was not touched.
+            for (query, before) in ROWS_OF_THE_FIFTH.iter().zip(&before) {
+                assert_eq!(
+                    &rows(&connection, query),
+                    before,
+                    "{query}, from version {version}"
+                );
+            }
+            // Nothing points at a row that is not there, the file is in order, and nothing of
+            // the making is left behind: one table is new, and it is none of SQLite's making.
+            assert!(rows(&connection, "PRAGMA foreign_key_check").is_empty());
+            assert_eq!(rows(&connection, "PRAGMA integrity_check"), [["'ok'"]]);
+            let mut tables: Vec<[&str; 1]> = TABLES_OF_THE_FIFTH.map(|name| [name]).to_vec();
+            tables.push(["'event_kinds'"]);
+            tables.sort_unstable();
+            assert_eq!(
+                rows(
+                    &connection,
+                    "SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name"
+                ),
+                tables,
+                "from version {version}"
+            );
+
+            // The new word is taken, with what it has to say; the old ones still are; and a
+            // word that is none is refused, now by the table of words.
+            let highest_before: i64 = connection
+                .query_row("SELECT coalesce(max(id), 0) FROM events", [], |row| row.get(0))
+                .unwrap();
+            connection
+                .execute(
+                    "INSERT INTO events (download_id, event_type, timestamp, details)
+                     VALUES (NULL, 'noted', 400, '{\"note\":\"volume_cannot_sync\"}')",
+                    [],
+                )
+                .unwrap_or_else(|error| panic!("from version {version}: {error}"));
+            // An entry that is written now gets a number behind every number the history had.
+            assert!(connection.last_insert_rowid() > highest_before);
+            for word in [
+                "added",
+                "state",
+                "taken_up",
+                "started_over",
+                "answered",
+                "new_address",
+                "verified",
+            ] {
+                connection
+                    .execute(
+                        "INSERT INTO events (download_id, event_type, timestamp) VALUES (NULL, ?1, 401)",
+                        [word],
+                    )
+                    .unwrap_or_else(|error| panic!("{word}, from version {version}: {error}"));
+            }
+            for word in ["anything", "progress", "", "NOTED"] {
+                assert!(
+                    connection
+                        .execute(
+                            "INSERT INTO events (download_id, event_type, timestamp) VALUES (NULL, ?1, 402)",
+                            [word],
+                        )
+                        .is_err(),
+                    "{word:?}, from version {version}"
+                );
+            }
+            // A kind that an entry has cannot be taken out of the table.
+            assert!(
+                connection
+                    .execute("DELETE FROM event_kinds WHERE word = 'noted'", [])
+                    .is_err()
+            );
+
+            // The history of a download still goes with it, and an entry of no download stays.
+            connection
+                .execute_batch(
+                    "INSERT INTO downloads (id, url, filename, destination, status, created_at, updated_at, url_hash)
+                       VALUES (100, 'http://files.example/new.bin', '', 'C:\\Downloads', 'queued', 1, 1, 1);
+                     INSERT INTO events (download_id, event_type, timestamp, details)
+                       VALUES (100, 'added', 403, NULL),
+                              (100, 'noted', 404, '{\"note\":\"proxy_search_not_followed\"}');",
+                )
+                .unwrap();
+            let of_no_download = rows(
+                &connection,
+                "SELECT count(*) FROM events WHERE download_id IS NULL",
+            );
+            connection.execute("DELETE FROM downloads", []).unwrap();
+            assert_eq!(
+                rows(
+                    &connection,
+                    "SELECT count(*) FROM events WHERE download_id IS NOT NULL"
+                ),
+                [["0"]],
+                "from version {version}"
+            );
+            assert_eq!(
+                rows(
+                    &connection,
+                    "SELECT count(*) FROM events WHERE download_id IS NULL"
+                ),
+                of_no_download,
+                "from version {version}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_sixth_migration_moves_the_kinds_of_the_history_into_a_table_and_changes_nothing_else() {
+        let before = database_at(5);
+        let after = database_at(6);
+
+        // Every other table is as it was written when it was made: every column, limit, word
+        // and reference, and every index.
+        for table in TABLES_OF_THE_FIFTH {
+            if table == "'events'" {
+                continue;
+            }
+            let written = format!("SELECT sql FROM sqlite_schema WHERE name = {table}");
+            assert_eq!(rows(&after, &written), rows(&before, &written), "{table}");
+            let indexes = format!(
+                "SELECT name, \"unique\", origin, partial FROM pragma_index_list({table}) ORDER BY name"
+            );
+            assert_eq!(rows(&after, &indexes), rows(&before, &indexes), "{table}");
+        }
+        // The indexes of the history went with the old table and were made again as they
+        // were: every index of the database is written as it was.
+        let every_index = "SELECT name, tbl_name, sql FROM sqlite_schema WHERE type = 'index' ORDER BY name";
+        assert_eq!(rows(&after, every_index), rows(&before, every_index));
+        for (index, columns) in [
+            ("idx_events_download", "download_id, id"),
+            ("idx_events_time", "timestamp"),
+        ] {
+            assert_eq!(
+                rows(
+                    &after,
+                    &format!("SELECT group_concat(name, ', ') FROM pragma_index_info('{index}')")
+                ),
+                [[format!("'{columns}'")]],
+                "{index}"
+            );
+        }
+
+        // `events` has the columns it had: name, type, whether it may be empty, its default,
+        // and its place in the key.
+        let columns = "SELECT name, type, \"notnull\", dflt_value, pk FROM pragma_table_info('events')";
+        assert_eq!(rows(&after, columns), rows(&before, columns));
+        assert_eq!(
+            rows(&after, "SELECT name FROM pragma_table_info('events')"),
+            [
+                ["'id'"],
+                ["'download_id'"],
+                ["'event_type'"],
+                ["'timestamp'"],
+                ["'details'"]
+            ]
+        );
+        // The limit of its details is the one it was, and the list of words in the column is
+        // gone: the words are those of the table.
+        let written: String = after
+            .query_row("SELECT sql FROM sqlite_schema WHERE name = 'events'", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert!(written.contains("octet_length(details) <= 16384"), "{written}");
+        assert!(!written.contains("event_type IN"), "{written}");
+        // What it refers to, and what becomes of a row whose target goes: the download as
+        // before, and now the kind.
+        let references = |connection: &Connection| {
+            let mut found = rows(
+                connection,
+                "SELECT \"table\", \"from\", \"to\", on_update, on_delete FROM pragma_foreign_key_list('events')",
+            );
+            found.sort();
+            found
+        };
+        assert_eq!(
+            references(&before),
+            [["'downloads'", "'download_id'", "'id'", "'NO ACTION'", "'CASCADE'"]]
+        );
+        assert_eq!(
+            references(&after),
+            [
+                ["'downloads'", "'download_id'", "'id'", "'NO ACTION'", "'CASCADE'"],
+                [
+                    "'event_kinds'",
+                    "'event_type'",
+                    "'word'",
+                    "'NO ACTION'",
+                    "'NO ACTION'"
+                ]
+            ]
+        );
+        assert_eq!(
+            rows(&after, "SELECT strict FROM pragma_table_list('events')"),
+            [["1"]]
+        );
+
+        // The new table: one word in each row, in a table that takes a value in the type of
+        // its column only.
+        assert_eq!(
+            rows(
+                &after,
+                "SELECT name, type, \"notnull\", pk FROM pragma_table_info('event_kinds')"
+            ),
+            [["'word'", "'TEXT'", "1", "1"]]
+        );
+        assert_eq!(
+            rows(&after, "SELECT strict, wr FROM pragma_table_list('event_kinds')"),
+            [["1", "1"]]
+        );
+        // It holds the kinds the code names, all of them and no other: an entry of a kind no
+        // build could name would be an entry nobody can read.
+        let mut of_the_code: Vec<[String; 1]> = crate::EventKind::ALL
+            .iter()
+            .map(|kind| [format!("'{}'", kind.as_str())])
+            .collect();
+        of_the_code.sort();
+        assert_eq!(
+            rows(&after, "SELECT word FROM event_kinds ORDER BY word"),
+            of_the_code
+        );
+        assert_eq!(of_the_code.len(), 8);
+        // A word is short, is a text and no bytes, and is there once.
+        for (statement, taken) in [
+            (
+                "INSERT INTO event_kinds (word) VALUES (printf('%.64c', 'w'))",
+                true,
+            ),
+            (
+                "INSERT INTO event_kinds (word) VALUES (printf('%.65c', 'w'))",
+                false,
+            ),
+            ("INSERT INTO event_kinds (word) VALUES (x'00')", false),
+            ("INSERT INTO event_kinds (word) VALUES (NULL)", false),
+            ("INSERT INTO event_kinds (word) VALUES ('added')", false),
+        ] {
+            assert_eq!(after.execute(statement, []).is_ok(), taken, "{statement}");
+        }
     }
 }

@@ -33,10 +33,16 @@ pub struct EngineInfo {
 
 /// Where the application keeps its own files. All of them are on this computer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
 pub struct PathsInfo {
     pub data_dir: String,
     pub logs_dir: String,
     pub cache_dir: String,
     pub database_file: String,
+    /// The folder this system names for what its user downloads, where whoever hosts the
+    /// engine has asked the system for it. It is a proposal for the interface to show: no
+    /// download goes there unless a request or a setting names the folder. Left out where the
+    /// system names none, or was not asked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads_dir: Option<String>,
 }

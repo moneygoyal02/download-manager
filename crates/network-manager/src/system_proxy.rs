@@ -34,6 +34,10 @@ pub enum SystemProxy {
         /// What the report of a download should say about how the rules were arrived at: that a
         /// proxy was not looked for, or that an entry of the system's list was left out.
         notes: Vec<String>,
+        /// The system is set to detect a proxy automatically, and the engine did not look for
+        /// one (D47): `notes` says so in words, and this says it to whoever keeps a history of
+        /// the download.
+        did_not_look: bool,
     },
     /// The setting cannot be followed, and why. The words say what the user can do about it.
     CannotFollow { why: String },
@@ -52,6 +56,7 @@ impl SystemProxy {
         Self::Follow {
             rules: Box::new(ProxyRules::direct()),
             notes: Vec::new(),
+            did_not_look: false,
         }
     }
 
@@ -87,10 +92,10 @@ impl SystemProxy {
             );
         }
         let mut notes = Vec::new();
-        if setting
+        let did_not_look = setting
             .connection_flags
-            .is_some_and(|flags| flags & DETECTS_AUTOMATICALLY != 0)
-        {
+            .is_some_and(|flags| flags & DETECTS_AUTOMATICALLY != 0);
+        if did_not_look {
             notes.push(DID_NOT_LOOK.to_owned());
         }
         let server = match (setting.enabled, set(setting.server)) {
@@ -100,6 +105,7 @@ impl SystemProxy {
                 return Self::Follow {
                     rules: Box::new(ProxyRules::direct()),
                     notes,
+                    did_not_look,
                 };
             }
         };
@@ -136,6 +142,7 @@ impl SystemProxy {
         Self::Follow {
             rules: Box::new(ProxyRules { http, https, bypass }),
             notes,
+            did_not_look,
         }
     }
 
@@ -186,6 +193,8 @@ impl SystemProxy {
         Self::Follow {
             rules: Box::new(ProxyRules { http, https, bypass }),
             notes,
+            // The variables of the environment have no word for a search.
+            did_not_look: false,
         }
     }
 }
@@ -315,11 +324,32 @@ mod tests {
         crate::parse_url(text).unwrap().url
     }
 
-    /// The rules and the notes of a setting that can be followed.
+    /// The rules and the notes of a setting that can be followed. That a proxy was not looked
+    /// for is said in both ways or in neither: by a sentence among the notes, and by the mark.
     #[track_caller]
     fn followed(setting: SystemProxy) -> (ProxyRules, Vec<String>) {
         match setting {
-            SystemProxy::Follow { rules, notes } => (*rules, notes),
+            SystemProxy::Follow {
+                rules,
+                notes,
+                did_not_look,
+            } => {
+                assert_eq!(
+                    notes.iter().any(|note| note == DID_NOT_LOOK),
+                    did_not_look,
+                    "{notes:?}"
+                );
+                (*rules, notes)
+            }
+            SystemProxy::CannotFollow { why } => panic!("cannot follow: {why}"),
+        }
+    }
+
+    /// Whether a setting that can be followed says that a proxy was not looked for.
+    #[track_caller]
+    fn did_not_look(setting: SystemProxy) -> bool {
+        match setting {
+            SystemProxy::Follow { did_not_look, .. } => did_not_look,
             SystemProxy::CannotFollow { why } => panic!("cannot follow: {why}"),
         }
     }
@@ -333,7 +363,7 @@ mod tests {
                 assert!(why.ends_with(WHAT_CAN_BE_DONE), "{why}");
                 why
             }
-            SystemProxy::Follow { rules, notes } => panic!("followed: {rules:?} {notes:?}"),
+            SystemProxy::Follow { rules, notes, .. } => panic!("followed: {rules:?} {notes:?}"),
         }
     }
 
@@ -370,6 +400,33 @@ mod tests {
                 "the system is set to detect a proxy automatically; the engine does not look for one on the network"
             ]
         );
+        // And so does the mark, for the history of the download: with no proxy named, and
+        // with one named beside the detection, which is then the way that is gone.
+        assert!(did_not_look(SystemProxy::from_windows(&fresh)));
+        let detects_and_names = WindowsSetting {
+            enabled: Some(1),
+            server: Some("proxy.example:8080"),
+            connection_flags: Some(0x0B),
+            ..WindowsSetting::default()
+        };
+        let (rules, notes) = followed(SystemProxy::from_windows(&detects_and_names));
+        assert!(!rules.is_direct());
+        assert_eq!(notes.len(), 1);
+        assert!(did_not_look(SystemProxy::from_windows(&detects_and_names)));
+        // A system that is not set to detect, and the variables of the environment, which
+        // have no word for it, say nothing of a search.
+        assert!(!did_not_look(SystemProxy::from_windows(&windows(
+            1,
+            "proxy.example:8080",
+            ""
+        ))));
+        assert!(!did_not_look(SystemProxy::direct()));
+        assert!(!did_not_look(SystemProxy::from_environment(
+            &EnvironmentSetting {
+                http_proxy: Some("http://proxy.example:3128"),
+                ..EnvironmentSetting::default()
+            }
+        )));
 
         // Detection switched off: a direct connection, and nothing to say.
         let off = WindowsSetting {

@@ -15,6 +15,7 @@ pub mod event {
     pub const ATTENTION_REQUIRED: &str = "attention.required";
     pub const ENGINE_MODE_CHANGED: &str = "engine.mode_changed";
     pub const ENGINE_DATABASE_MOVED_ASIDE: &str = "engine.database_moved_aside";
+    pub const EVENTS_LOST: &str = "events.lost";
 }
 
 /// A group of events a client can subscribe to.
@@ -128,6 +129,23 @@ pub struct DatabaseMovedAside {
     pub path: String,
 }
 
+/// What `events.lost` carries: the engine dropped events that were meant for this session,
+/// because the session did not read as fast as they came and its queue was full
+/// (docs/api.md, section 1.7).
+///
+/// The event stands in the place of what was dropped: every event before it was delivered,
+/// `count` events after those were not, and what follows it happened later. What the session
+/// shows of the downloads, of the settings or of the numbers may be out of date from that
+/// place on, so it reads again what it shows.
+///
+/// It is sent under no topic: a session that lost events is told, whatever it follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export))]
+pub struct EventsLost {
+    /// How many events were dropped, of whatever topic.
+    pub count: u64,
+}
+
 /// Events the engine can emit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Event {
@@ -143,6 +161,8 @@ pub enum Event {
     ModeChanged(ModeChanged),
     /// The database of the run before was damaged and has been moved aside.
     DatabaseMovedAside(DatabaseMovedAside),
+    /// Events for this session were dropped.
+    EventsLost(EventsLost),
 }
 
 impl Event {
@@ -156,19 +176,23 @@ impl Event {
             Self::AttentionRequired(_) => event::ATTENTION_REQUIRED,
             Self::ModeChanged(_) => event::ENGINE_MODE_CHANGED,
             Self::DatabaseMovedAside(_) => event::ENGINE_DATABASE_MOVED_ASIDE,
+            Self::EventsLost(_) => event::EVENTS_LOST,
         }
     }
 
-    pub const fn topic(&self) -> Topic {
+    /// The topic a session follows to be sent the event. `None` for the one event that is
+    /// sent under no topic, to the session it concerns and to nobody else.
+    pub const fn topic(&self) -> Option<Topic> {
         match self {
-            Self::SettingsChanged(_) | Self::ModeChanged(_) => Topic::Settings,
+            Self::SettingsChanged(_) | Self::ModeChanged(_) => Some(Topic::Settings),
             Self::DownloadAdded(_)
             | Self::DownloadUpdated(_)
             | Self::DownloadRemoved(_)
             | Self::AttentionRequired(_)
             // What is gone with a database that was moved aside is the list of the downloads.
-            | Self::DatabaseMovedAside(_) => Topic::Downloads,
-            Self::DownloadProgress(_) => Topic::Progress,
+            | Self::DatabaseMovedAside(_) => Some(Topic::Downloads),
+            Self::DownloadProgress(_) => Some(Topic::Progress),
+            Self::EventsLost(_) => None,
         }
     }
 
@@ -182,6 +206,7 @@ impl Event {
             Self::AttentionRequired(attention) => serde_json::to_value(attention),
             Self::ModeChanged(mode) => serde_json::to_value(mode),
             Self::DatabaseMovedAside(moved) => serde_json::to_value(moved),
+            Self::EventsLost(lost) => serde_json::to_value(lost),
         };
         EventEnvelope {
             v: PROTOCOL_VERSION,
@@ -199,48 +224,54 @@ pub struct EventSpec {
     pub name: &'static str,
     /// Name of the payload type.
     pub payload: &'static str,
-    pub topic: Topic,
+    /// The topic the event is sent under. `None`: under none, and to the session it concerns.
+    pub topic: Option<Topic>,
 }
 
 pub const EVENTS: &[EventSpec] = &[
     EventSpec {
         name: event::SETTINGS_CHANGED,
         payload: "Settings",
-        topic: Topic::Settings,
+        topic: Some(Topic::Settings),
     },
     EventSpec {
         name: event::DOWNLOAD_ADDED,
         payload: "DownloadSummary",
-        topic: Topic::Downloads,
+        topic: Some(Topic::Downloads),
     },
     EventSpec {
         name: event::DOWNLOAD_UPDATED,
         payload: "DownloadSummary",
-        topic: Topic::Downloads,
+        topic: Some(Topic::Downloads),
     },
     EventSpec {
         name: event::DOWNLOAD_REMOVED,
         payload: "DownloadSummary",
-        topic: Topic::Downloads,
+        topic: Some(Topic::Downloads),
     },
     EventSpec {
         name: event::DOWNLOAD_PROGRESS,
         payload: "ProgressData",
-        topic: Topic::Progress,
+        topic: Some(Topic::Progress),
     },
     EventSpec {
         name: event::ATTENTION_REQUIRED,
         payload: "AttentionRequired",
-        topic: Topic::Downloads,
+        topic: Some(Topic::Downloads),
     },
     EventSpec {
         name: event::ENGINE_MODE_CHANGED,
         payload: "ModeChanged",
-        topic: Topic::Settings,
+        topic: Some(Topic::Settings),
     },
     EventSpec {
         name: event::ENGINE_DATABASE_MOVED_ASIDE,
         payload: "DatabaseMovedAside",
-        topic: Topic::Downloads,
+        topic: Some(Topic::Downloads),
+    },
+    EventSpec {
+        name: event::EVENTS_LOST,
+        payload: "EventsLost",
+        topic: None,
     },
 ];

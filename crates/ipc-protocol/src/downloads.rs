@@ -221,8 +221,8 @@ vocabulary! {
 }
 
 vocabulary! {
-    /// What an entry of a download's history says happened. The table `events` lists the same
-    /// words (docs/database.md, section 3.4).
+    /// What an entry of a download's history says happened. The table `event_kinds` holds the
+    /// same words (docs/database.md, section 3.4).
     pub enum HistoryKind {
         /// The download was put on record.
         Added => "added",
@@ -238,6 +238,43 @@ vocabulary! {
         NewAddress => "new_address",
         /// Its finished file was checked.
         Verified => "verified",
+        /// The engine noted something about it, which changes nothing of its state: the entry
+        /// says what, in a word of [`NoteKind`].
+        Noted => "noted",
+    }
+}
+
+vocabulary! {
+    /// What the engine noted about a download, for the user to read in its history
+    /// (docs/download-engine.md, section 21). A note says why something that could have been
+    /// expected was not done, or that something about the surroundings of the download is not
+    /// as usual. It changes nothing of the state of the download, and nothing waits for it.
+    ///
+    /// A run of a download says each of them once, however often it comes across it. What the
+    /// engine only narrates, as what its controller decided, is in its log and not here.
+    pub enum NoteKind {
+        /// The server stated a digest of the file that is none the file can be compared with:
+        /// a value that cannot be read, one of another length than a digest of its algorithm
+        /// has, or two digests of one algorithm that differ. It was not used.
+        ServerDigestInvalid => "server_digest_invalid",
+        /// The server stated a digest of an algorithm the engine does not compute. It was not
+        /// used.
+        ServerDigestAlgorithm => "server_digest_algorithm",
+        /// The server stated a digest with a part of the file, in a header of which it is not
+        /// known whether it covers the part or the file. It was not used.
+        ServerDigestOfAPart => "server_digest_of_a_part",
+        /// The server stated a digest of other bytes than the file holds: of the file in
+        /// another coding than it is stored in, or of the parts of an upload. It was not used.
+        ServerDigestOfOtherBytes => "server_digest_of_other_bytes",
+        /// The finished file could not be marked as one that was downloaded, for the system
+        /// to tell where it came from. It is complete all the same.
+        NotMarkedAsDownloaded => "not_marked_as_downloaded",
+        /// The volume cannot put a file on the disk on request: what is on record of the
+        /// download may not be there after a power cut.
+        VolumeCannotSync => "volume_cannot_sync",
+        /// The system is set to search for a proxy by itself. The engine does not search: it
+        /// went the way the rest of the system's setting says.
+        ProxySearchNotFollowed => "proxy_search_not_followed",
     }
 }
 
@@ -292,6 +329,34 @@ vocabulary! {
         #[default]
         Ascending => "ascending",
         Descending => "descending",
+    }
+}
+
+vocabulary! {
+    /// A column of the list of the downloads, as the interface shows one: what the settings
+    /// of the interface name when they remember which columns are shown, in which order and
+    /// how wide (`settings.rs`). The engine keeps the names and does nothing with them.
+    pub enum ListColumn {
+        /// The name of the file.
+        Name => "name",
+        /// The size of the file.
+        Size => "size",
+        /// How much of the file is there.
+        Progress => "progress",
+        /// The speed of a download at work.
+        Speed => "speed",
+        /// How long a download at work still takes at that speed.
+        TimeLeft => "time_left",
+        /// The state, and what a download waits for.
+        State => "state",
+        /// When the download was added.
+        Added => "added",
+        /// When it was completed.
+        Completed => "completed",
+        /// How many connections a download at work has.
+        Connections => "connections",
+        /// The address the file comes from.
+        Address => "address",
     }
 }
 
@@ -389,6 +454,51 @@ mod tests {
                 "{answer} answers nothing"
             );
         }
+    }
+
+    #[test]
+    fn a_note_is_a_kind_of_entry_and_every_word_of_one_fits_the_table_of_the_kinds() {
+        assert_eq!(HistoryKind::Noted.as_str(), "noted");
+        // The words that the history stores are short: the table of the kinds takes 64 bytes,
+        // and a note is written into the details of its row.
+        for kind in HistoryKind::ALL {
+            assert!(kind.as_str().len() <= 64, "{kind}");
+        }
+        let notes: Vec<&str> = NoteKind::ALL.iter().map(|note| note.as_str()).collect();
+        assert_eq!(
+            notes,
+            [
+                "server_digest_invalid",
+                "server_digest_algorithm",
+                "server_digest_of_a_part",
+                "server_digest_of_other_bytes",
+                "not_marked_as_downloaded",
+                "volume_cannot_sync",
+                "proxy_search_not_followed",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_columns_of_the_list_have_their_names() {
+        let columns: Vec<&str> = ListColumn::ALL.iter().map(|column| column.as_str()).collect();
+        assert_eq!(
+            columns,
+            [
+                "name",
+                "size",
+                "progress",
+                "speed",
+                "time_left",
+                "state",
+                "added",
+                "completed",
+                "connections",
+                "address",
+            ]
+        );
+        // What the settings of the interface can hold is more than there are columns today.
+        assert!(ListColumn::ALL.len() <= crate::limits::INTERFACE_COLUMNS);
     }
 
     #[test]

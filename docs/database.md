@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Phase | 2 — Architecture (`settings` in Phase 3; `downloads` and `segments` in Phase 4C; the rest in Phase 5A) |
-| Status | Approved by the project owner on 2026-12-01. Amended on 2026-12-03 with the owner's decision on the plan of Phase 4C (`roadmap.md`, D36): what that phase changes in `downloads` (section 3.2), and which write has which durability (section 5). Built in Phase 4C as the second migration, `crates/storage/migrations/0002_downloads.sql`, with one column more than was decided (section 3.2). Amended on 2026-12-04 with the third migration, which Phase 4D needed for one word (section 3.3; `roadmap.md`, D48), and with what the plan of Phase 5A decided for the fourth (section 3.4; D50, D56), built in step 2 of that phase as `crates/storage/migrations/0004_history_and_secrets.sql` |
+| Status | Approved by the project owner on 2026-12-01. Amended on 2026-12-03 with the owner's decision on the plan of Phase 4C (`roadmap.md`, D36): what that phase changes in `downloads` (section 3.2), and which write has which durability (section 5). Built in Phase 4C as the second migration, `crates/storage/migrations/0002_downloads.sql`, with one column more than was decided (section 3.2). Amended on 2026-12-04 with the third migration, which Phase 4D needed for one word (section 3.3; `roadmap.md`, D48), and with what the plan of Phase 5A decided for the fourth (section 3.4; D50, D56), built in step 2 of that phase as `crates/storage/migrations/0004_history_and_secrets.sql`. Amended on 2026-12-11 with the sixth migration, which the plan of Phase 5B decided (section 3.5; `roadmap.md`, D85), built in step 1 of that phase as `crates/storage/migrations/0006_noted_events.sql`, and with the counts by state (section 6.5) |
 | Crate | `storage` |
 | Engine | SQLite, bundled with the application through `rusqlite` |
 
@@ -275,13 +275,13 @@ Every column that receives outside input has a length limit in bytes, enforced b
 | JSON fields (`events.details`, actions, options, extension lists) | 16 KiB |
 | `settings.value`, `media_metadata.chapters`, `media_jobs.input_paths` | 64 KiB |
 | `nonce` and `ciphertext` of `download_secrets` and of `engine_secrets` (section 3.4) | 32 bytes, 64 KiB |
-| `engine_secrets.name`, `attention_kinds.word` | 128 bytes, 64 bytes |
+| `engine_secrets.name`, `attention_kinds.word`, `event_kinds.word` (section 3.5) | 128 bytes, 64 bytes, 64 bytes |
 
 No column is larger than 64 KiB, and the only binary columns are the nonce and the sealed bytes of the two tables of secrets.
 
 Three tests hold this in place:
 
-1. A schema test fails if any table but the two of secrets gains a binary column, if a binary column has no limit, or if a column that takes text has neither a limit nor a short list of words it takes.
+1. A schema test fails if any table but the two of secrets gains a binary column, if a binary column has no limit, or if a column that takes text has neither a limit nor a short list of words it takes. A column that refers to one of the two tables of words, `attention_kinds` and `event_kinds`, takes the words of that table, each of which has its limit there.
 2. After each test download, byte sequences sampled from the downloaded file are searched for in the database file and its journal. None may be found.
 3. Completing a 256 MiB test download may grow the database by no more than 64 KiB.
 
@@ -472,6 +472,42 @@ As built in step 10 of Phase 5A, for the snapshots (`phase-5a-plan.md` §4.3 and
 - **A snapshot is no table and no row.** It is a file beside the database, and what it holds is what the tables hold: nothing says in the database that a snapshot was made, when, or where. Which snapshots there are is read from their folder, and how old one is from its name.
 - **What a snapshot holds of the secrets** is the rows of `download_secrets` and `engine_secrets` as they are: a nonce and sealed bytes. The key is in no table, so it is in no snapshot. A database that is made of a snapshot opens them under the key they were sealed with and under no other, and removes what does not open, as every database does (step 7, above).
 
+### 3.5 What Phase 5B changes
+
+Decided on 2026-12-11 with the plan of Phase 5B (`phase-5b-plan.md` §2.7 and §4.9; `roadmap.md`, D85) and built in step 1 of that phase as the sixth migration, `crates/storage/migrations/0006_noted_events.sql`.
+
+```sql
+-- The words `event_type` may hold, as rows.
+CREATE TABLE event_kinds (
+  word TEXT PRIMARY KEY CHECK (octet_length(word) <= 64)
+) STRICT, WITHOUT ROWID;
+-- added, state, taken_up, started_over, answered, new_address, verified, and new: noted
+
+-- In `events`: the list of words gives way to a reference. No column is new.
+event_type  TEXT    NOT NULL REFERENCES event_kinds(word),
+```
+
+- **Words in a table, a second time.** `events` is made anew once, as `downloads` was by the fourth migration, and every row is copied with every value it had, under the number it had. Its two indexes go with the old table and are made again as they were written. No other table is touched. From now on `event_type` refers to `event_kinds` instead of listing its words in a `CHECK`, so the next kind of entry is a row and not a table made anew (section 7). The reference holds where foreign keys are enforced, which they are on the one connection that writes (section 2); a test writes an entry of a kind that is no row through that connection, and it is refused. Another test holds the table to the kinds the code names, all of them and no other.
+- **One word is new: `noted`.** The engine noted something about the download, which changes nothing of its state (`download-engine.md` §21). What was noted is a word of the vocabulary of `ipc-protocol` as well (`NoteKind`), and stands in `details`, where every kind says what it has to say:
+
+| `event_type` | `details` | Written by |
+|---|---|---|
+| `noted` | `{"note":"proxy_search_not_followed"}`: one of seven words | The engine, with the next write its download makes for another reason, in the transaction of that write, before the row of a change of state that the same write names |
+
+- **No text reaches the history,** as before (section 3.4): `storage` takes a note as a typed value and makes the JSON itself. A row that names a note this build does not know, as a later build may write one, is read as an entry of the kind `noted` that says no more than that: nothing is made up for it.
+- **What a note costs.** Measured in this step by the size of the file, with nothing left in its log, for a history of 20,000 downloads and 117,196 entries (`reports/data/phase-5b/notes-in-the-history.txt`): the database is 881 bytes for each download; a note in the history of each adds 95 bytes for each note where it is written among the entries of its run, and 89 where it is written later, with its two entries in the indexes of `events`. A note is an entry like any other where the history is cut to a count (section 8).
+- **The counts by state** are read without a change to the schema: section 6.5.
+- **Three rows more of `settings`,** for what the interface remembers of its list (`api.md` §1.11). No table and no column is added for them.
+
+| `key` | `value` |
+|---|---|
+| `interface.columns` | `[{"id":"name","width":320,"shown":true},{"id":"size","width":96,"shown":false}]`: the columns in their order, at most 16, none of them twice, each 40 to 2,000 wide |
+| `interface.sort` | `"added"`, `"name"`, `"size"`, `"state"` or `"completed"` |
+| `interface.order` | `"ascending"` or `"descending"` |
+
+  They are written and read like the rows of the engine's settings (section 3.4, step 8), in the one transaction of their request, synced. The engine does nothing with what they hold. **There is no default:** without a row nothing is said of that part, and the interface shows its own. A request that names no columns takes the row away. A row that cannot be read, or holds what no request could have set, counts as none: more columns than sixteen, a column twice, a width outside its range, a list of none.
+- **Shown by test** (`crates/storage/src/migrations.rs`, `event_tests.rs`, `events.rs`, `connection.rs`, `settings_tests.rs`, `download_tests.rs`): the migration from a database of each earlier version, with every table it had filled and with an entry of every kind where it had a history, compared row by row, with the numbers of the entries as they were; that it changes no other table, no column of `events` and no index, and what `events` refers to afterwards; the new table by its form, by its eight words and by what it refuses; each note as it is stored and read back; the rows of the interface to the character, and each way in which a row counts as none.
+
 ## 4. Why the additions exist
 
 | Addition | Reason |
@@ -568,6 +604,23 @@ A window of 500 rows, in milliseconds, the middle one of five readings:
 - **`name_folded`.** A list by name is read in an index, and an index is in the order of what it holds; and a name has to be found whatever the case of its letters. Both need the name in one form, on record.
 - **Two smaller things** came from readings of the same day that were made before they were changed and are not in the file. A row is read by the places of its columns and not by their names: looking each name up among the names of 37 columns took most of the time of a window, about 6 ms for 500 rows where it is 1.5 now. And a group with the complete downloads is counted by what it leaves out: 0.4 ms where counting it entry by entry took about 5.
 
+### 6.5 The counts by state, as built in step 1 of Phase 5B
+
+`Database::count_downloads` says how many downloads are on record in each state, and how many there are (`downloads.counts`, `api.md` §1.11): what the groups beside a list show. It reads no record.
+
+- **How.** All downloads are counted as SQLite counts a table, a page of an index at a time. Those of each state but one are counted in the index of the states (`idx_downloads_status`), where the downloads of a state lie together, an entry at a time. The one is `completed`: nearly all of a long history is complete, so it is what the others leave of all, as a group that holds the complete downloads is counted for a list (section 6.2). That rests on every download being in one state of the vocabulary, which the table holds its rows to.
+- **One moment.** One transaction of reading, on the connection that cannot write: the numbers add up, whatever is written meanwhile.
+- **What it costs** with 100,000 downloads on record, in milliseconds: the middle one of 41 readings, and the longest in brackets (`reports/data/phase-5b/counts-100k.txt`; a release build on the development machine, which was in use, with the database in the system's memory).
+
+| The history | As built | One statement that groups the index of the states |
+|---|---:|---:|
+| As most are: 95,018 complete, 4,982 in the nine other states that have any | 0.29 (2.5) | 7.4 (11.4) |
+| Every download complete | 0.07 (2.0) | 10.6 (16.7) |
+| Every download paused | 9.7 (15.4) | 9.1 (15.8) |
+
+  The right column is the way this one was chosen over: `SELECT status, count(*) … GROUP BY status`, which passes every entry of the index whatever the history holds. As built, the cost follows the downloads that are not complete. In a history in which none is complete it is what the plain way costs, and in the history the design expects it is a twenty-fifth of that.
+- **Shown by test** (`crates/storage/src/list_tests.rs`): the counts against a count that reads every record, for an empty database, for one with downloads in every state, for one in which nothing is complete and one in which everything is, and for histories that are generated; that they follow every write that goes through the crate; and the measurement above, which compares each of its three histories with such a count before it times it.
+
 ## 7. Migrations
 
 - Numbered, forward-only SQL files embedded in the binary; the version is tracked in `PRAGMA user_version`; each migration runs in a transaction.
@@ -578,6 +631,7 @@ A window of 500 rows, in milliseconds, the middle one of five readings:
 - The fourth migration has a test for each earlier version: a database as a build of versions 1, 2 and 3 left it, with every table it had filled and every column in use, is migrated and compared row by row.
 - A migration can have a part that is code, for what SQL cannot say. It runs after the SQL, in the same transaction. The fourth has one: it writes `name_folded` for the letters SQLite's `lower()` does not know (section 3.4).
 - The fifth migration (step 6 of Phase 5A; section 3.4) adds one table and changes no other. Its tests: a database as a build of each earlier version left it, filled in every column, is migrated, and every row of every table it had is compared and found as it was; the new table starts at the highest number on record, and at nothing where no download is; it has the two columns it is to have and takes no other word and no number below nothing; and a download that is added after its number's neighbour was removed, in the same run or after the database was closed and opened again, gets a number nobody had.
+- The sixth migration (step 1 of Phase 5B; section 3.5) makes `events` anew and adds one table of words. Since it, the kinds of an entry of the history are rows of `event_kinds`, as the words of `attention_kind` are rows since the fourth: a further kind is a migration of one row, and the version still has to move, for the reason given above. Its tests: a database as a build of each of the five earlier versions left it, with every table it had filled, and that of the fifth with an entry of every kind it knew, is migrated, and every row of every table it had is compared and found as it was, the entries under the numbers they had; no other table, no column of `events` and no index is written differently afterwards; `events` refers to the downloads as before and to the kinds, and takes no kind that is no row; and the new table holds the eight words the code names, each once, and takes no longer word and no bytes.
 
 ## 8. Recovery and maintenance
 

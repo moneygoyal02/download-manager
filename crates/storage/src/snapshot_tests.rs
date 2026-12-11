@@ -121,6 +121,7 @@ async fn fill(database: &Database) {
             changed_source: Some(ChangedSource::Ask),
             ..EngineSettingsPatch::default()
         }),
+        interface: None,
     };
     database.update_settings(settings).await.unwrap();
 }
@@ -225,6 +226,7 @@ async fn a_snapshot_opens_and_holds_what_the_database_holds() {
         "settings",
         "numbers_given",
         "attention_kinds",
+        "event_kinds",
     ] {
         assert!(!held[table].is_empty(), "the test put nothing into {table}");
     }

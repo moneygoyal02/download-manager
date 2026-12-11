@@ -202,7 +202,13 @@ fn start_logging(folders: &AppPaths) -> Option<LogGuard> {
 }
 
 fn start_engine(folders: AppPaths) -> Option<ServiceHost> {
-    match ServiceHost::start(HostConfig::new(folders)) {
+    let mut config = HostConfig::new(folders);
+    // The folder this system names for what its user downloads. The program the user looks at
+    // asks for it, and hands it to the engine to be said back to the interface, which
+    // proposes it (docs/phase-5b-plan.md, section 4.5). The engine puts nothing there unless
+    // the user names the folder for a download or in the settings.
+    config.downloads_dir = platform_services::user_downloads_dir();
+    match ServiceHost::start(config) {
         Ok(engine) => Some(engine),
         Err(error) => {
             tracing::error!(%error, "the engine could not start");
@@ -232,18 +238,33 @@ fn follow_settings<R: Runtime>(app: &AppHandle<R>) {
     tauri::async_runtime::spawn(async move {
         // The session lasts as long as this task. The task ends when the engine stops, because the
         // engine then closes the stream.
-        let _session = client;
+        let session = client;
+        // The numbers of this session's requests: three were made before this task began.
+        let mut asked = 3;
         while let Some(announcement) = events.recv().await {
-            if announcement.event != event::SETTINGS_CHANGED {
-                continue;
-            }
-            match serde_json::from_value::<Settings>(announcement.data) {
-                Ok(settings) => {
-                    let state = app.state::<ShellState>();
-                    state.remember(settings.general);
-                    app.set_theme(state.native_theme());
+            let settings = match announcement.event.as_str() {
+                event::SETTINGS_CHANGED => match serde_json::from_value::<Settings>(announcement.data) {
+                    Ok(settings) => Some(settings),
+                    Err(error) => {
+                        tracing::warn!(%error, "a settings event could not be read");
+                        None
+                    }
+                },
+                // The shell did not read its events as fast as they came, and some were
+                // dropped: what it holds of the settings may be out of date, so it reads them
+                // again (docs/api.md, section 1.7).
+                event::EVENTS_LOST => {
+                    asked += 1;
+                    ask(&session, asked, method::SETTINGS_GET, &Value::Null)
+                        .await
+                        .and_then(|settings| serde_json::from_value::<Settings>(settings).ok())
                 }
-                Err(error) => tracing::warn!(%error, "a settings event could not be read"),
+                _ => None,
+            };
+            if let Some(settings) = settings {
+                let state = app.state::<ShellState>();
+                state.remember(settings.general);
+                app.set_theme(state.native_theme());
             }
         }
     });

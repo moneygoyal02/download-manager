@@ -657,6 +657,7 @@ fn every_column_that_takes_text_or_bytes_has_a_limit_or_takes_one_of_a_few_words
             "download_secrets",
             "downloads",
             "engine_secrets",
+            "event_kinds",
             "events",
             "numbers_given",
             "segments",
@@ -687,10 +688,16 @@ fn every_column_that_takes_text_or_bytes_has_a_limit_or_takes_one_of_a_few_words
             }
             if kind == "TEXT" {
                 let one_of_a_few_words = sql.contains(&format!("{column} IN ("));
-                // The words a download can wait under are rows of a table of their own.
+                // The words a download can wait under are rows of a table of their own, and so
+                // are the kinds of an entry of the history. Each of the two tables holds words
+                // of a limited length, which this loop holds them to like any other column.
                 let spaced_once = sql.split_whitespace().collect::<Vec<_>>().join(" ");
-                let a_word_of_the_table =
-                    spaced_once.contains(&format!("{column} TEXT REFERENCES attention_kinds(word)"));
+                let a_word_of_the_table = [
+                    format!("{column} TEXT REFERENCES attention_kinds(word)"),
+                    format!("{column} TEXT NOT NULL REFERENCES event_kinds(word)"),
+                ]
+                .iter()
+                .any(|reference| spaced_once.contains(reference));
                 assert!(
                     limited || one_of_a_few_words || a_word_of_the_table,
                     "{table}.{column} takes text without a limit"
@@ -792,9 +799,10 @@ async fn a_database_of_the_first_version_gains_the_tables_and_keeps_its_settings
     let database = Database::open(&path).unwrap();
     assert_eq!(database.schema_version().await.unwrap(), LATEST_SCHEMA_VERSION);
     // The tables of Phase 4C, the word Phase 4D added to one of their lists, and what Phase 5A
-    // added: the history, the tables of secrets and the table of words; and, with the fifth
-    // version, numbers of downloads that are given once.
-    assert_eq!(LATEST_SCHEMA_VERSION, 5);
+    // added: the history, the tables of secrets and the table of words; with the fifth
+    // version, numbers of downloads that are given once; and with the sixth, of Phase 5B, the
+    // kinds of an entry of the history as a table of words, with the word for a note.
+    assert_eq!(LATEST_SCHEMA_VERSION, 6);
     assert_eq!(database.load_settings().await.unwrap().general.theme, Theme::Dark);
     let id = database
         .add_download(plain("http://example.org/a"))
@@ -859,6 +867,7 @@ async fn a_database_that_fails_its_check_is_moved_aside_and_a_new_one_is_made() 
                 close_button: None,
             }),
             engine: None,
+            interface: None,
         })
         .await
         .unwrap();

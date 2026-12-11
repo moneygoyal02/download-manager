@@ -703,6 +703,7 @@ impl Service {
             // These wait for a server or read many rows: they are answered beside this task.
             Command::DownloadsProbe(params) => self.probe(role, params, respond),
             Command::DownloadsList(params) => self.list(params, respond),
+            Command::DownloadsCounts => self.counts(respond),
             Command::DownloadsGet(params) => self.get(params, respond),
 
             Command::DownloadsAdd(params) => {
@@ -792,6 +793,7 @@ impl Service {
                     mode: Some(mode),
                     ..EngineSettingsPatch::default()
                 }),
+                interface: None,
             };
             self.set_settings(of_the_mode).await?;
         }

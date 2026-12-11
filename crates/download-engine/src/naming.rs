@@ -207,7 +207,8 @@ pub fn extension_for(media_type: &str) -> Option<&'static str> {
     })
 }
 
-/// File types that run when they are opened.
+/// File types that run when they are opened: programs, scripts, installers and shortcuts. The
+/// one list of the engine for it; [`runs_when_opened`] and [`hides_an_executable`] read it.
 const RUNS_WHEN_OPENED: &[&str] = &[
     "exe", "scr", "com", "pif", "bat", "cmd", "msi", "msp", "ps1", "vbs", "vbe", "js", "jse", "wsf", "wsh",
     "hta", "cpl", "lnk", "jar", "reg", "sh", "command", "app", "desktop",
@@ -218,6 +219,17 @@ const LOOKS_HARMLESS: &[&str] = &[
     "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "txt", "rtf", "csv", "htm", "html", "jpg", "jpeg",
     "png", "gif", "bmp", "mp3", "mp4", "avi", "mkv", "mov", "wav", "zip", "rar", "7z",
 ];
+
+/// Whether opening a file of this name runs it, or runs what it holds: its ending is one of
+/// the list, in either case. A name without an ending does not. Whoever opens a file for the
+/// user asks before it opens one of these (docs/security.md, section 10).
+pub fn runs_when_opened(name: &str) -> bool {
+    // A system that passes over dots and spaces at the end of a name opens `setup.exe.` as
+    // `setup.exe`. No name the engine gives a file ends that way; a name is judged as if one did.
+    let name = name.trim_end_matches(['.', ' ']);
+    name.rsplit_once('.')
+        .is_some_and(|(_, ending)| RUNS_WHEN_OPENED.contains(&ending.trim().to_ascii_lowercase().as_str()))
+}
 
 /// Whether a name ends in two extensions of which the last one runs and the one before it looks
 /// harmless: `report.pdf.exe`. The interface warns about such a file before it is opened.
@@ -534,6 +546,54 @@ mod tests {
         ] {
             assert!(!hides_an_executable(name), "{name}");
         }
+    }
+
+    #[test]
+    fn a_file_that_runs_when_it_is_opened_is_known_by_its_ending() {
+        for name in [
+            "setup.exe",
+            "SETUP.EXE",
+            "install.msi",
+            "run.bat",
+            "script.ps1",
+            "shortcut.lnk",
+            "tool.jar",
+            "start.sh",
+            "Program.app",
+            "launcher.desktop",
+            "report.pdf.exe",
+            "archive.tar.cmd",
+            // An ending by itself is an ending, and what stands behind the name on a system
+            // that passes over it does not hide one.
+            ".exe",
+            "setup.exe.",
+            "setup.exe ",
+            "setup.exe. .",
+            "setup. exe",
+        ] {
+            assert!(runs_when_opened(name), "{name:?}");
+        }
+        for name in [
+            "report.pdf",
+            "film.mkv",
+            "archive.tar.gz",
+            "ubuntu.iso",
+            "notes.exe.txt",
+            "exe",
+            "plain",
+            "",
+            ".",
+            "setup.exe.part",
+            "setup.exe_",
+            "setup.exé",
+        ] {
+            assert!(!runs_when_opened(name), "{name:?}");
+        }
+        // Every name that hides a program is one that runs; the other way round it is not so.
+        for name in ["report.pdf.exe", "photo.jpg.scr", "x.zip.lnk"] {
+            assert!(hides_an_executable(name) && runs_when_opened(name), "{name}");
+        }
+        assert!(runs_when_opened("setup.exe") && !hides_an_executable("setup.exe"));
     }
 
     #[test]

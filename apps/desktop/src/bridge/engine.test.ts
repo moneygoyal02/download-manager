@@ -104,6 +104,18 @@ describe("EngineConnection", () => {
     expect(second).toHaveBeenCalledTimes(2);
   });
 
+  it("hears that events were lost without subscribing to anything, as that is sent under no topic", async () => {
+    const engine = new FakeEngine();
+    const connection = connect(engine);
+    const lost = vi.fn();
+
+    await connection.on("events.lost", lost);
+    engine.announceLost(904);
+
+    expect(lost).toHaveBeenCalledExactlyOnceWith({ count: 904 });
+    expect(engine.count("events.subscribe")).toBe(0);
+  });
+
   it("ignores messages on the event channel that are not events", async () => {
     const engine = new FakeEngine();
     const connection = connect(engine);

@@ -6,9 +6,11 @@ import type { AttentionRequired } from "./generated/AttentionRequired";
 import type { ComputeDigestParams } from "./generated/ComputeDigestParams";
 import type { ComputedDigest } from "./generated/ComputedDigest";
 import type { DatabaseMovedAside } from "./generated/DatabaseMovedAside";
+import type { DownloadCounts } from "./generated/DownloadCounts";
 import type { DownloadDetail } from "./generated/DownloadDetail";
 import type { DownloadSummary } from "./generated/DownloadSummary";
 import type { EngineInfo } from "./generated/EngineInfo";
+import type { EventsLost } from "./generated/EventsLost";
 import type { GetParams } from "./generated/GetParams";
 import type { HelloParams } from "./generated/HelloParams";
 import type { HelloResult } from "./generated/HelloResult";
@@ -69,6 +71,12 @@ export const LIMITS = {
   historyDays: 3650,
   /** The most entries of the history of the downloads that are kept. */
   historyKept: 1000000,
+  /** The most columns of the list that the settings of the interface remember. */
+  interfaceColumns: 16,
+  /** The narrowest a column of the list is remembered as, in pixels. */
+  columnWidthLeast: 40,
+  /** The widest a column of the list is remembered as, in pixels. */
+  columnWidthMost: 2000,
 } as const;
 
 /** Parameters and result of every method the engine understands. */
@@ -83,6 +91,7 @@ export interface MethodMap {
   "downloads.add": { params: AddParams; result: DownloadSummary };
   "downloads.add_batch": { params: AddBatchParams; result: AddBatchResult };
   "downloads.list": { params: ListParams; result: ListResult };
+  "downloads.counts": { params: null; result: DownloadCounts };
   "downloads.get": { params: GetParams; result: DownloadDetail };
   "downloads.start": { params: IdsParams; result: IdsResult };
   "downloads.pause": { params: IdsParams; result: IdsResult };
@@ -107,10 +116,14 @@ export interface EventMap {
   "attention.required": AttentionRequired;
   "engine.mode_changed": ModeChanged;
   "engine.database_moved_aside": DatabaseMovedAside;
+  "events.lost": EventsLost;
 }
 
-/** The topic a client subscribes to in order to receive each event. */
-export const EVENT_TOPICS: { readonly [E in keyof EventMap]: Topic } = {
+/**
+ * The topic a client subscribes to in order to receive each event. `null`: the event is sent
+ * under no topic, to the session it concerns, and there is nothing to subscribe to.
+ */
+export const EVENT_TOPICS: { readonly [E in keyof EventMap]: Topic | null } = {
   "settings.changed": "settings",
   "download.added": "downloads",
   "download.updated": "downloads",
@@ -119,4 +132,5 @@ export const EVENT_TOPICS: { readonly [E in keyof EventMap]: Topic } = {
   "attention.required": "downloads",
   "engine.mode_changed": "settings",
   "engine.database_moved_aside": "downloads",
+  "events.lost": null,
 };

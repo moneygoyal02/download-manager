@@ -45,6 +45,13 @@ pub struct HostConfig {
     /// nobody keeps it ([`crate::keeping::NoStore`], and every system but Windows in this
     /// phase), they are held in memory until the engine ends and are stored nowhere.
     pub keeper: Arc<dyn crate::keeping::KeyKeeper>,
+    /// The folder the system names for what its user downloads, where whoever hosts the
+    /// engine has asked the system for it (`platform_services::user_downloads_dir`). The
+    /// engine says it in `engine.info`, for an interface to propose, and does nothing else
+    /// with it: no download goes there unless a request or a setting names the folder. `None`
+    /// unless the host sets it: a host that serves no interface has nobody to propose it to,
+    /// and asks the system for nothing of the user's.
+    pub downloads_dir: Option<PathBuf>,
 }
 
 impl HostConfig {
@@ -60,6 +67,7 @@ impl HostConfig {
             cloud_sync_roots: cloud::cloud_sync_roots(),
             engine: download_engine::EngineConfig::default(),
             keeper,
+            downloads_dir: None,
         }
     }
 }
@@ -168,6 +176,9 @@ impl ServiceHost {
             database,
             engine_version: config.engine_version,
             paths: config.paths,
+            downloads_dir: config.downloads_dir,
+            // Whoever waits for room in the queue of a session says so here.
+            inbox: router.downgrade(),
             service,
         };
         runtime.spawn(router::run(inbox, context));

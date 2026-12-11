@@ -20,12 +20,13 @@ use std::time::{Duration, Instant};
 use download_engine::{Hasher, ProxySetting, SpanLimits};
 use ipc_protocol::{
     AddBatchResult, AnswerKind, AttentionKind, AttentionRequired, BatchItem, Capability, ChangedSource,
-    CloseButton, ComputedDigest, ConflictPolicy, DatabaseMovedAside, Digest, DigestAlgorithm, DigestOrigin,
-    DownloadDetail, DownloadState, DownloadSummary, EngineInfo, EngineSettings, EngineSettingsPatch,
-    ErrorBody, ErrorCode, EventEnvelope, FilePart, GeneralSettings, HelloResult, HistoryEntry, HistoryKind,
-    HistoryRetention, IdsResult, IntegrityLevel, ListResult, ModeChanged, Priority, ProbeResult,
-    ProgressData, ProxyChoice, RangeSupport, RequestEnvelope, ResourceMode, ResponseEnvelope, Settings,
-    SettingsPatch, ShutdownMode, ShutdownResult, Theme, TopicsResult, method,
+    CloseButton, ColumnSetting, ComputedDigest, ConflictPolicy, DatabaseMovedAside, Digest, DigestAlgorithm,
+    DigestOrigin, DownloadCounts, DownloadDetail, DownloadState, DownloadSummary, EngineInfo, EngineSettings,
+    EngineSettingsPatch, ErrorBody, ErrorCode, EventEnvelope, EventsLost, FilePart, GeneralSettings,
+    HelloResult, HistoryEntry, HistoryKind, HistoryRetention, IdsResult, IntegrityLevel, InterfaceSettings,
+    ListColumn, ListOrder, ListResult, ListSort, ModeChanged, NoteKind, Priority, ProbeResult, ProgressData,
+    ProxyChoice, RangeSupport, RequestEnvelope, ResourceMode, ResponseEnvelope, Settings, SettingsPatch,
+    ShutdownMode, ShutdownResult, Theme, TopicsResult, method,
 };
 use platform_services::keys::{KeptKey, KeyFile};
 use platform_services::{AppIdentity, AppPaths, LockError, paths};
@@ -200,6 +201,8 @@ enum Heard {
     Settings(Settings),
     /// The database of the run before was moved aside: where it is now.
     MovedAside(String),
+    /// Events for this session were dropped: how many.
+    Lost(u64),
 }
 
 impl Heard {
@@ -216,6 +219,7 @@ impl Heard {
             "engine.database_moved_aside" => {
                 Self::MovedAside(serde_json::from_value::<DatabaseMovedAside>(data).unwrap().path)
             }
+            "events.lost" => Self::Lost(serde_json::from_value::<EventsLost>(data).unwrap().count),
             other => panic!("an event this test does not know: {other}"),
         }
     }
@@ -228,7 +232,8 @@ impl Heard {
             | Self::Attention(_)
             | Self::Mode(_)
             | Self::Settings(_)
-            | Self::MovedAside(_) => None,
+            | Self::MovedAside(_)
+            | Self::Lost(_) => None,
         }
     }
 
@@ -297,7 +302,8 @@ fn places_given(heard: &[Heard]) -> (usize, Vec<u64>) {
             | Heard::Attention(_)
             | Heard::Mode(_)
             | Heard::Settings(_)
-            | Heard::MovedAside(_) => {}
+            | Heard::MovedAside(_)
+            | Heard::Lost(_) => {}
         }
         most = most.max(at_work.len());
     }
@@ -736,6 +742,7 @@ fn a_download_that_is_added_runs_to_its_end_and_its_file_is_the_servers() {
                 answer: None,
                 integrity: Some(IntegrityLevel::SizeVerified),
                 bytes: None,
+                note: None,
             }
         );
         // The address the file came from is on record without its query: that it had one is
@@ -2731,6 +2738,7 @@ fn the_next_run_is_balanced_again(lab: &Lab) {
                 mode: Some(ResourceMode::Balanced),
                 ..EngineSettingsPatch::default()
             }),
+            interface: None,
         };
         database.update_settings(balanced).await.unwrap();
     });
@@ -3243,9 +3251,9 @@ fn a_data_folder_has_one_engine_at_a_time() {
 }
 
 #[test]
-fn a_client_that_does_not_read_its_events_loses_events_and_nothing_else() {
+fn a_client_that_does_not_read_its_events_is_told_how_many_it_lost_and_loses_nothing_else() {
     /// How many events the engine keeps for a client that does not read them.
-    const KEPT: usize = 4096;
+    const KEPT: u64 = 4096;
     let lab = Lab::new();
     let host = lab.start();
 
@@ -3289,11 +3297,29 @@ fn a_client_that_does_not_read_its_events_loses_events_and_nothing_else() {
         assert_eq!(ids, (1..=5000).collect::<Vec<u64>>());
 
         // The other one read nothing all the while. It has what the engine keeps for a
-        // client, the oldest first, and the rest it was not told.
-        let kept = sleeper.told_so_far();
-        assert_eq!(kept.len(), KEPT);
-        let ids: Vec<u64> = kept.iter().map(|event| event.row().unwrap().id).collect();
-        assert_eq!(ids, (1..=u64::try_from(KEPT).unwrap()).collect::<Vec<u64>>());
+        // client, the oldest first: 4,096 events as they happened, each the download of its
+        // number.
+        for expected in 1..=KEPT {
+            match sleeper.hear_within(PATIENCE).await {
+                Some(Heard::Added(row)) => assert_eq!(row.id, expected),
+                other => panic!("in the place of download {expected}: {other:?}"),
+            }
+        }
+        // The rest it was not sent, and since Phase 5B it is told so: in the place where they
+        // would have stood, how many they were (docs/api.md, section 1.7). Every event that
+        // was made for it is accounted for: 4,096 and 904 are 5,000.
+        assert_eq!(
+            sleeper.hear_within(PATIENCE).await,
+            Some(Heard::Lost(5000 - KEPT))
+        );
+        assert_eq!(sleeper.hear_for(Duration::from_millis(300)).await, []);
+        // The one that read lost nothing, and was told of no loss.
+        assert_eq!(reader.told_so_far(), []);
+
+        // What the client shows is out of date from that place on, so it reads again: the
+        // counts say what is on record, the downloads it was not told of among it.
+        let counts: DownloadCounts = sleeper.ok(method::DOWNLOADS_COUNTS, Value::Null).await;
+        assert_eq!((counts.all, counts.paused), (5000, 5000));
 
         // It has lost events and nothing else: it is answered, and told what happens next.
         let list: ListResult = sleeper
@@ -5739,6 +5765,7 @@ fn settings_at_first() -> Settings {
             },
             snapshots: true,
         }),
+        interface: None,
     }
 }
 
@@ -5817,6 +5844,7 @@ fn the_settings_of_the_engine_are_said_changed_and_kept_for_the_next_run() {
                 },
                 snapshots: false,
             }),
+            interface: None,
         };
         assert_eq!(changed, expected);
         // Whoever follows the settings is told the mode, as `engine.set_mode` tells it, and
@@ -8517,6 +8545,7 @@ fn where_the_settings_say_none_no_snapshot_is_made_and_those_that_are_there_stay
                 snapshots: Some(false),
                 ..EngineSettingsPatch::default()
             }),
+            interface: None,
         };
         database.update_settings(none).await.unwrap();
     });
@@ -8989,4 +9018,366 @@ fn a_damaged_database_is_moved_aside_with_its_snapshots_and_the_engine_says_so()
     host.shutdown();
     assert!(aside.is_file());
     assert_eq!(names_in(&snapshots_aside), snapshots_of_the_old);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 5B, step 1: the words the interface needs (docs/phase-5b-plan.md, section 4.9)
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn the_counts_of_the_downloads_are_those_of_the_list_state_by_state() {
+    let content = Content::new(9101, 200 * KIB);
+    let files = FileResource::new(content);
+    // A server that has every file but one.
+    let server = TestServer::start(move |request| {
+        if request.path() == "/gone.bin" {
+            Reply::web_page(404, "No such file.")
+        } else {
+            files.respond(request)
+        }
+    });
+    let lab = Lab::new();
+    let host = lab.start();
+
+    run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        // Nothing on record: every state is said, and each holds nothing.
+        let none: DownloadCounts = session.ok(method::DOWNLOADS_COUNTS, Value::Null).await;
+        assert_eq!(none, DownloadCounts::default());
+
+        // Two that complete, one that fails, three that wait paused, one that was stopped.
+        let first = session.add(&lab, &server.url("/a.bin"), json!({})).await;
+        let second = session.add(&lab, &server.url("/b.bin"), json!({})).await;
+        session
+            .until_all(&[first.id, second.id], DownloadState::Completed)
+            .await;
+        let gone = session.add(&lab, &server.url("/gone.bin"), json!({})).await;
+        session.until_state(gone.id, DownloadState::Failed).await;
+        for name in ["p1", "p2", "p3"] {
+            session
+                .add(
+                    &lab,
+                    &server.url(&format!("/{name}.bin")),
+                    json!({ "start_paused": true }),
+                )
+                .await;
+        }
+        let stopped = session
+            .add(&lab, &server.url("/s.bin"), json!({ "start_paused": true }))
+            .await;
+        let _: IdsResult = session
+            .ok(method::DOWNLOADS_STOP, json!({ "ids": [stopped.id] }))
+            .await;
+
+        let counts: DownloadCounts = session.ok(method::DOWNLOADS_COUNTS, Value::Null).await;
+        assert_eq!(
+            counts,
+            DownloadCounts {
+                all: 7,
+                completed: 2,
+                failed: 1,
+                paused: 3,
+                stopped: 1,
+                ..DownloadCounts::default()
+            }
+        );
+        // They are the counts of the list: state by state, and in all.
+        let listed = session.states().await;
+        assert_eq!(listed.len() as u64, counts.all);
+        for state in DownloadState::ALL {
+            let in_the_list = listed.values().filter(|listed| *listed == state).count() as u64;
+            assert_eq!(counts.of(*state), in_the_list, "{state}");
+        }
+        // And of a list that asks for the count of one group alone.
+        let paused: ListResult = session
+            .ok(
+                method::DOWNLOADS_LIST,
+                json!({ "length": 0, "states": ["paused"] }),
+            )
+            .await;
+        assert_eq!(paused.matching, counts.paused);
+
+        // A download that is removed is counted no more.
+        let _: IdsResult = session
+            .ok(
+                method::DOWNLOADS_REMOVE,
+                json!({ "ids": [gone.id], "delete_file": false }),
+            )
+            .await;
+        let counts: DownloadCounts = session.ok(method::DOWNLOADS_COUNTS, Value::Null).await;
+        assert_eq!((counts.all, counts.failed), (6, 0));
+
+        // The method takes no parameters, and asking changes nothing and tells nobody.
+        let refused = session
+            .refused(method::DOWNLOADS_COUNTS, json!({ "states": ["paused"] }))
+            .await;
+        assert_eq!(refused.code, ErrorCode::BadRequest);
+        assert_eq!(refused.message, "this method takes no parameters");
+        session.told_so_far();
+        let _: DownloadCounts = session.ok(method::DOWNLOADS_COUNTS, Value::Null).await;
+        assert_eq!(session.hear_for(Duration::from_millis(200)).await, []);
+    });
+    host.shutdown();
+}
+
+#[test]
+fn what_the_engine_noted_of_a_download_is_in_its_history_and_still_there_after_a_restart() {
+    let content = Content::new(9102, 300 * KIB);
+    let files = FileResource::new(content);
+    // A server that states, with every answer, a digest that is none, and one of an
+    // algorithm the engine does not compute.
+    let server = TestServer::start(move |request| {
+        let reply = files.respond(request);
+        if matches!(reply.status, 200 | 206) {
+            reply
+                .with_header("Repr-Digest", "sha-256=:AAAA:")
+                .with_header("Digest", "sha-384=AAAA")
+        } else {
+            reply
+        }
+    });
+    let lab = Lab::new();
+    let host = lab.start();
+    // The notes of a history, each with the kind of the entry behind it.
+    let notes_of = |detail: &DownloadDetail| -> Vec<(NoteKind, Option<DownloadState>)> {
+        detail
+            .history
+            .windows(2)
+            .filter_map(|pair| pair[0].note.map(|note| (note, pair[1].state)))
+            .collect()
+    };
+
+    let (id, before) = run(async {
+        let mut session = Session::connect(&host, &["downloads"]).await;
+        let added = session.add(&lab, &server.url("/noted.bin"), json!({})).await;
+        let heard = session.until_state(added.id, DownloadState::Completed).await;
+        assert_file_is(&lab.downloads().join("noted.bin"), content);
+
+        let detail = session.get(added.id).await;
+        // The file is as without what was stated: its size was checked, and nothing else.
+        assert_eq!(detail.download.integrity, IntegrityLevel::SizeVerified);
+        assert_eq!(detail.reference_digest, None);
+        // The history says why no digest of the server's was used: two entries of the kind
+        // `noted`, each with its word and with nothing else, in front of the state the first
+        // answer led to. The second stands in front of the first's neighbour, the state.
+        let noted: Vec<&HistoryEntry> = detail
+            .history
+            .iter()
+            .filter(|entry| entry.kind == HistoryKind::Noted)
+            .collect();
+        assert_eq!(
+            noted.iter().map(|entry| entry.note).collect::<Vec<_>>(),
+            [
+                Some(NoteKind::ServerDigestInvalid),
+                Some(NoteKind::ServerDigestAlgorithm)
+            ]
+        );
+        for entry in &noted {
+            assert_eq!(
+                (
+                    entry.state,
+                    entry.error,
+                    entry.attention,
+                    entry.answer,
+                    entry.integrity,
+                    entry.bytes
+                ),
+                (None, None, None, None, None, None)
+            );
+        }
+        assert_eq!(
+            notes_of(&detail).last(),
+            Some(&(NoteKind::ServerDigestAlgorithm, Some(DownloadState::Downloading)))
+        );
+        // Every other entry is one of another kind, and has no note.
+        assert!(
+            detail
+                .history
+                .iter()
+                .all(|entry| (entry.kind == HistoryKind::Noted) == entry.note.is_some())
+        );
+        // A note is no event: the session was told of the states of the download, each once,
+        // as it is of a download that notes nothing.
+        assert_eq!(
+            states_of(&heard, added.id),
+            [
+                DownloadState::Connecting,
+                DownloadState::Downloading,
+                DownloadState::Verifying,
+                DownloadState::Completed
+            ]
+        );
+        (added.id, detail)
+    });
+    host.shutdown();
+
+    // The next run of the engine reads the same history from the database.
+    let host = lab.start();
+    run(async {
+        let session = Session::connect(&host, &[]).await;
+        let after = session.get(id).await;
+        assert_eq!(after.history, before.history);
+        assert_eq!(notes_of(&after).len(), 2);
+        // As the wire carries it: the kind, and the word of the note beside it.
+        let as_sent = session
+            .call(method::DOWNLOADS_GET, json!({ "id": id, "history": 200 }))
+            .await
+            .result
+            .unwrap();
+        let sent: Vec<&Value> = as_sent["history"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["kind"] == "noted")
+            .collect();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["note"], "server_digest_invalid");
+        assert_eq!(sent[1]["note"], "server_digest_algorithm");
+        assert_eq!(sent[0].as_object().unwrap().len(), 3, "{}", sent[0]);
+    });
+    host.shutdown();
+}
+
+#[test]
+fn the_detail_of_a_download_says_whether_opening_its_file_runs_it() {
+    let lab = Lab::new();
+    let host = lab.start();
+
+    run(async {
+        let session = Session::connect(&host, &[]).await;
+        for (name, runs, hides) in [
+            ("film.mkv", false, false),
+            ("setup.exe", true, false),
+            ("invoice.pdf.exe", true, true),
+        ] {
+            let added = session
+                .add(
+                    &lab,
+                    &format!("http://127.0.0.1:9/{name}"),
+                    json!({ "start_paused": true, "file_name": name }),
+                )
+                .await;
+            let detail = session.get(added.id).await;
+            assert_eq!(detail.download.file_name.as_deref(), Some(name));
+            assert_eq!(
+                (detail.runs_when_opened, detail.hides_an_executable),
+                (runs, hides),
+                "{name}"
+            );
+        }
+        // A download whose file has no name yet says nothing of it.
+        let unnamed = session
+            .add(
+                &lab,
+                "http://127.0.0.1:9/get?id=7",
+                json!({ "start_paused": true }),
+            )
+            .await;
+        let detail = session.get(unnamed.id).await;
+        assert_eq!(detail.download.file_name, None);
+        assert!(!detail.runs_when_opened && !detail.hides_an_executable);
+    });
+    host.shutdown();
+}
+
+#[test]
+fn what_the_interface_remembers_is_kept_by_the_engine_and_told_like_any_setting() {
+    let lab = Lab::new();
+    let host = lab.start();
+    let columns = vec![
+        ColumnSetting {
+            id: ListColumn::Name,
+            width: 320,
+            shown: true,
+        },
+        ColumnSetting {
+            id: ListColumn::Speed,
+            width: 90,
+            shown: false,
+        },
+    ];
+    let remembered = InterfaceSettings {
+        columns: Some(columns.clone()),
+        sort: Some(ListSort::Completed),
+        order: Some(ListOrder::Descending),
+    };
+
+    run(async {
+        let mut session = Session::connect(&host, &["settings"]).await;
+        let other = Session::connect(&host, &[]).await;
+        // Nothing is remembered at first, and the settings say nothing of it.
+        let first: Settings = session.ok(method::SETTINGS_GET, Value::Null).await;
+        assert_eq!(first.interface, None);
+        assert_eq!(first, settings_at_first());
+
+        let written: Settings = session
+            .ok(
+                method::SETTINGS_SET,
+                json!({ "interface": {
+                    "columns": [
+                        { "id": "name", "width": 320, "shown": true },
+                        { "id": "speed", "width": 90, "shown": false }
+                    ],
+                    "sort": "completed",
+                    "order": "descending"
+                } }),
+            )
+            .await;
+        assert_eq!(written.interface, Some(remembered.clone()));
+        // Nothing of the engine changed by it, and nothing of the window.
+        assert_eq!(written.engine, first.engine);
+        assert_eq!(written.general, first.general);
+        // Whoever follows the settings is told, with all of them; and whoever asks is
+        // answered the same, in this session or in another.
+        assert_eq!(
+            session.hear_within(PATIENCE).await,
+            Some(Heard::Settings(written.clone()))
+        );
+        let asked: Settings = other.ok(method::SETTINGS_GET, Value::Null).await;
+        assert_eq!(asked, written);
+
+        // What a request cannot set is refused, and changes nothing.
+        for (interface, said) in [
+            (
+                json!({ "columns": [
+                    { "id": "name", "width": 100, "shown": true },
+                    { "id": "name", "width": 120, "shown": true }
+                ] }),
+                "interface.columns names the column `name` more than once",
+            ),
+            (
+                json!({ "columns": [{ "id": "size", "width": 39, "shown": true }] }),
+                "the width of the column `size` must be between 40 and 2000",
+            ),
+        ] {
+            let refused = session
+                .refused(method::SETTINGS_SET, json!({ "interface": interface }))
+                .await;
+            assert_eq!(refused.code, ErrorCode::BadRequest);
+            assert_eq!(refused.message, said);
+        }
+        let asked: Settings = session.ok(method::SETTINGS_GET, Value::Null).await;
+        assert_eq!(asked, written);
+        assert_eq!(session.hear_for(Duration::from_millis(200)).await, []);
+    });
+    host.shutdown();
+
+    // It is there after a restart of the engine, and a list of no columns forgets the columns.
+    let host = lab.start();
+    run(async {
+        let session = Session::connect(&host, &[]).await;
+        let after: Settings = session.ok(method::SETTINGS_GET, Value::Null).await;
+        assert_eq!(after.interface, Some(remembered.clone()));
+        let forgotten: Settings = session
+            .ok(method::SETTINGS_SET, json!({ "interface": { "columns": [] } }))
+            .await;
+        assert_eq!(
+            forgotten.interface,
+            Some(InterfaceSettings {
+                columns: None,
+                ..remembered.clone()
+            })
+        );
+    });
+    host.shutdown();
 }

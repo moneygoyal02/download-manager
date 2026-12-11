@@ -296,6 +296,21 @@ fn render_methods() -> String {
             "historyKept",
             u64::from(limits::HISTORY_KEPT),
         ),
+        (
+            "The most columns of the list that the settings of the interface remember.",
+            "interfaceColumns",
+            limits::INTERFACE_COLUMNS as u64,
+        ),
+        (
+            "The narrowest a column of the list is remembered as, in pixels.",
+            "columnWidthLeast",
+            u64::from(limits::COLUMN_WIDTH_LEAST),
+        ),
+        (
+            "The widest a column of the list is remembered as, in pixels.",
+            "columnWidthMost",
+            u64::from(limits::COLUMN_WIDTH_MOST),
+        ),
     ] {
         let _ = writeln!(text, "  /** {comment} */\n  {name}: {value},");
     }
@@ -320,10 +335,14 @@ fn render_methods() -> String {
     }
     text.push_str("}\n");
 
-    text.push_str("\n/** The topic a client subscribes to in order to receive each event. */\n");
-    text.push_str("export const EVENT_TOPICS: { readonly [E in keyof EventMap]: Topic } = {\n");
+    text.push_str(
+        "\n/**\n * The topic a client subscribes to in order to receive each event. `null`: the event is sent\n \
+         * under no topic, to the session it concerns, and there is nothing to subscribe to.\n */\n",
+    );
+    text.push_str("export const EVENT_TOPICS: { readonly [E in keyof EventMap]: Topic | null } = {\n");
     for spec in EVENTS {
-        let topic = serde_json::to_string(&spec.topic).unwrap_or_else(|_| "\"\"".to_owned());
+        // `null` for an event without a topic: a value of the table, and no field of a message.
+        let topic = serde_json::to_string(&spec.topic).unwrap_or_else(|_| "null".to_owned());
         let _ = writeln!(text, "  \"{}\": {topic},", spec.name);
     }
     text.push_str("};\n");
@@ -416,15 +435,27 @@ mod tests {
                 "{}",
                 spec.name
             );
+            let topic = match spec.topic {
+                Some(topic) => format!("\"{}\"", topic.as_str()),
+                // An event without a topic says so, and is not left out of the table.
+                None => "null".to_owned(),
+            };
             assert!(
-                rendered.contains(&format!("  \"{}\": \"{}\",", spec.name, spec.topic.as_str())),
+                rendered.contains(&format!("  \"{}\": {topic},", spec.name)),
                 "{}",
                 spec.name
             );
         }
+        // The one event that is sent under no topic, and the type that lets the table say so.
+        assert!(rendered.contains("  \"events.lost\": null,"));
+        assert!(rendered.contains("[E in keyof EventMap]: Topic | null }"));
         assert!(rendered.contains("  listWindow: 500,"));
         assert!(rendered.contains("  many: 1000,"));
         assert!(rendered.contains("  checksumTextBytes: 65536,"));
+        // What the settings of the interface are held to (docs/api.md, section 1.11).
+        assert!(rendered.contains("  interfaceColumns: 16,"));
+        assert!(rendered.contains("  columnWidthLeast: 40,"));
+        assert!(rendered.contains("  columnWidthMost: 2000,"));
         assert!(!rendered.contains("bigint"));
     }
 }

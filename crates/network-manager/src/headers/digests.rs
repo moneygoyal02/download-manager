@@ -80,6 +80,25 @@ const AMZ_CHECKSUMS: [(HeaderName, &str, DigestAlgorithm); 4] = [
     ),
 ];
 
+/// Why a digest that an answer states is not taken. The sentences of
+/// [`StatedDigests::left_out`] say it in words, for a log; this says it as one of four reasons,
+/// for whoever keeps a history of the download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum NotTaken {
+    /// What is stated is no digest the file can be compared with: a value that cannot be
+    /// read, one of another length than a digest of its algorithm has, or two digests of one
+    /// algorithm that differ.
+    Invalid,
+    /// It is of an algorithm the engine does not compute.
+    Algorithm,
+    /// It came with a part of the file, in a header of which it is not known whether it
+    /// covers the part or the file.
+    OfAPart,
+    /// It is of other bytes than the answer carries: of an object that is kept in another
+    /// coding than it is sent in, or of the parts of an upload.
+    OfOtherBytes,
+}
+
 /// What an answer states of the digest of the whole file.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StatedDigests {
@@ -89,6 +108,8 @@ pub struct StatedDigests {
     /// What was stated and is not taken: a sentence each, for the notes of the download. None
     /// repeats a value.
     left_out: Vec<String>,
+    /// Why something was left out: each reason once, in the order in which it first came up.
+    why: Vec<NotTaken>,
 }
 
 impl StatedDigests {
@@ -124,6 +145,7 @@ impl StatedDigests {
                 }
             } else {
                 reading.note(
+                    NotTaken::OfOtherBytes,
                     "`x-goog-hash` is of an object that is kept in another coding than it is sent in; it is \
                      not used",
                 );
@@ -143,10 +165,13 @@ impl StatedDigests {
             for (name, shown, algorithm) in &AMZ_CHECKSUMS {
                 for line in lines(headers, name) {
                     if made_of_parts || names_parts(line) {
-                        reading.note(format!(
-                            "`{shown}` is made of the parts of an upload and is not the digest of the file; \
-                             it is not used"
-                        ));
+                        reading.note(
+                            NotTaken::OfOtherBytes,
+                            format!(
+                                "`{shown}` is made of the parts of an upload and is not the digest of the \
+                                 file; it is not used"
+                            ),
+                        );
                     } else {
                         reading.plain(shown, *algorithm, line);
                     }
@@ -155,16 +180,20 @@ impl StatedDigests {
         } else {
             if headers.contains_key(&CONTENT_MD5) {
                 reading.note(
+                    NotTaken::OfAPart,
                     "`Content-MD5` came with a part of the file, where it is not known what it covers; it \
                      is not used",
                 );
             }
             for (name, shown, _) in &AMZ_CHECKSUMS {
                 if headers.contains_key(name) {
-                    reading.note(format!(
-                        "`{shown}` came with a part of the file, where it is not known what it covers; it \
-                         is not used"
-                    ));
+                    reading.note(
+                        NotTaken::OfAPart,
+                        format!(
+                            "`{shown}` came with a part of the file, where it is not known what it covers; \
+                             it is not used"
+                        ),
+                    );
                 }
             }
         }
@@ -184,6 +213,12 @@ impl StatedDigests {
     /// What was stated and is not taken, a sentence each.
     pub fn left_out(&self) -> &[String] {
         &self.left_out
+    }
+
+    /// Why something that was stated is not taken: each reason once, in the order in which it
+    /// first came up. Nothing, where everything that was stated is taken.
+    pub fn why_left_out(&self) -> &[NotTaken] {
+        &self.why
     }
 
     /// Whether the answer states nothing of a digest, good or bad.
@@ -210,10 +245,16 @@ struct Reading {
     /// Every digest that was read, with the header it came in.
     stated: Vec<(Digest, &'static str)>,
     notes: Vec<String>,
+    /// Why something was left out, each reason once. The sentences are held to a number; the
+    /// reasons are not, and there are four of them.
+    why: Vec<NotTaken>,
 }
 
 impl Reading {
-    fn note(&mut self, sentence: impl Into<String>) {
+    fn note(&mut self, why: NotTaken, sentence: impl Into<String>) {
+        if !self.why.contains(&why) {
+            self.why.push(why);
+        }
         let sentence = sentence.into();
         if self.notes.len() < MOST_NOTES && !self.notes.contains(&sentence) {
             self.notes.push(sentence);
@@ -221,15 +262,20 @@ impl Reading {
     }
 
     fn unreadable(&mut self, header: &'static str) {
-        self.note(format!(
-            "`{header}` holds a value that cannot be read; it is not used"
-        ));
+        self.note(
+            NotTaken::Invalid,
+            format!("`{header}` holds a value that cannot be read; it is not used"),
+        );
     }
 
     fn unknown(&mut self, header: &'static str, name: &str) {
-        self.note(format!(
-            "`{header}` states a digest of an algorithm the engine does not compute ({name}); it is not used"
-        ));
+        self.note(
+            NotTaken::Algorithm,
+            format!(
+                "`{header}` states a digest of an algorithm the engine does not compute ({name}); it is not \
+                 used"
+            ),
+        );
     }
 
     /// A digest of `algorithm` in base64, as it stands in `header`.
@@ -241,12 +287,15 @@ impl Reading {
         };
         match Digest::new(algorithm, &bytes) {
             Some(digest) => self.stated.push((digest, header)),
-            None => self.note(format!(
-                "`{header}` holds {} bytes where a digest of {} has {}; it is not used",
-                bytes.len(),
-                algorithm.label(),
-                algorithm.length()
-            )),
+            None => self.note(
+                NotTaken::Invalid,
+                format!(
+                    "`{header}` holds {} bytes where a digest of {} has {}; it is not used",
+                    bytes.len(),
+                    algorithm.label(),
+                    algorithm.length()
+                ),
+            ),
         }
     }
 
@@ -331,16 +380,20 @@ impl Reading {
             if of_it.all(|(other, _)| other == first) {
                 taken.push(*first);
             } else {
-                self.note(format!(
-                    "the answer states two different {} digests of the file; neither is used",
-                    algorithm.label()
-                ));
+                self.note(
+                    NotTaken::Invalid,
+                    format!(
+                        "the answer states two different {} digests of the file; neither is used",
+                        algorithm.label()
+                    ),
+                );
             }
         }
         // `ALL` is in the order of strength, and so is what was taken.
         StatedDigests {
             taken,
             left_out: self.notes,
+            why: self.why,
         }
     }
 }
@@ -1005,5 +1058,105 @@ mod tests {
             assert!(!note.contains(secret) && !note.contains(&long), "{note}");
         }
         assert_eq!(stated.left_out().len(), 3);
+    }
+
+    #[test]
+    fn everything_that_is_left_out_has_one_of_four_reasons() {
+        let md5 = in_base64(DigestAlgorithm::Md5, MD5);
+        let another = encoded(&[0x11; 16]);
+        let sha256 = in_base64(DigestAlgorithm::Sha256, SHA_256);
+        let crc32 = in_base64(DigestAlgorithm::Crc32, CRC_32);
+        let crc32c = in_base64(DigestAlgorithm::Crc32c, CRC_32C);
+        let why = |status: u16, lines: &[(&str, &str)]| read(status, lines).why_left_out().to_vec();
+
+        // Nothing is left out: no reason.
+        assert_eq!(why(200, &[("content-md5", &md5)]), []);
+        assert_eq!(why(200, &[]), []);
+        assert_eq!(why(404, &[("content-md5", "****")]), []);
+
+        // No digest the file can be compared with: a value that cannot be read, one of
+        // another length than its algorithm has, two of one algorithm that differ.
+        assert_eq!(why(200, &[("content-md5", "****")]), [NotTaken::Invalid]);
+        assert_eq!(
+            why(200, &[("repr-digest", &format!("sha-256=:{md5}:"))]),
+            [NotTaken::Invalid]
+        );
+        assert_eq!(
+            why(200, &[("content-md5", &md5), ("content-md5", &another)]),
+            [NotTaken::Invalid]
+        );
+        // An algorithm the engine does not compute.
+        assert_eq!(
+            why(200, &[("repr-digest", &format!("sha-384=:{sha256}:"))]),
+            [NotTaken::Algorithm]
+        );
+        assert_eq!(
+            why(200, &[("x-goog-hash", &format!("sha256={sha256}"))]),
+            [NotTaken::Algorithm]
+        );
+        // A header of which it is not known what it covers, with a part of the file.
+        assert_eq!(why(206, &[("content-md5", &md5)]), [NotTaken::OfAPart]);
+        assert_eq!(
+            why(206, &[("x-amz-checksum-sha256", &sha256)]),
+            [NotTaken::OfAPart]
+        );
+        // Other bytes than the answer carries: an object kept in another coding, and a
+        // checksum made of the parts of an upload.
+        assert_eq!(
+            why(
+                200,
+                &[
+                    ("x-goog-hash", &format!("crc32c={crc32c}")),
+                    ("x-goog-stored-content-encoding", "gzip"),
+                ]
+            ),
+            [NotTaken::OfOtherBytes]
+        );
+        assert_eq!(
+            why(200, &[("x-amz-checksum-sha256", &format!("{sha256}-12"))]),
+            [NotTaken::OfOtherBytes]
+        );
+        assert_eq!(
+            why(
+                200,
+                &[
+                    ("x-amz-checksum-crc32", &crc32),
+                    ("x-amz-checksum-type", "COMPOSITE"),
+                ]
+            ),
+            [NotTaken::OfOtherBytes]
+        );
+
+        // Several reasons in one answer: each once, in the order in which it first came up,
+        // however many sentences say it; and what can be taken is taken beside them.
+        let mixed = read(
+            200,
+            &[
+                (
+                    "repr-digest",
+                    &format!("sha-384=:{sha256}:, sha-256=:{sha256}:, md5=?1"),
+                ),
+                ("digest", "whirlpool=AAAA, adler32=AAAA"),
+                ("x-amz-checksum-crc32", &format!("{crc32}-3")),
+                ("content-md5", "!!!!"),
+            ],
+        );
+        assert_eq!(mixed.taken(), [digest(DigestAlgorithm::Sha256, SHA_256)]);
+        assert_eq!(
+            mixed.why_left_out(),
+            [NotTaken::Algorithm, NotTaken::Invalid, NotTaken::OfOtherBytes]
+        );
+        assert!(mixed.left_out().len() > mixed.why_left_out().len());
+
+        // The sentences are held to a number, and the reasons are not lost with the ones that
+        // were not kept: the last thing this answer states is the only one of its kind.
+        let many: Vec<String> = (0..20).map(|number| format!("made-up-{number}=AAAA")).collect();
+        let crowded = read(200, &[("digest", &many.join(",")), ("content-md5", "!!!!")]);
+        assert_eq!(crowded.left_out().len(), MOST_NOTES);
+        assert!(crowded.left_out().iter().all(|note| note.contains("made-up-")));
+        assert_eq!(crowded.why_left_out(), [NotTaken::Algorithm, NotTaken::Invalid]);
+        // An answer that states nothing has no reason, and one with a reason is not empty.
+        assert!(StatedDigests::default().why_left_out().is_empty());
+        assert!(!crowded.is_empty());
     }
 }

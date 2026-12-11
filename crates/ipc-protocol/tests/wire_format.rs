@@ -5,11 +5,12 @@
 
 use ipc_protocol::{
     AnswerKind, AttentionKind, Capability, ChangedSource, ClientInfo, CloseButton, Command, ConflictPolicy,
-    DigestOrigin, DownloadState, EVENTS, EngineInfo, ErrorBody, ErrorCode, Event, EventEnvelope,
-    GeneralSettingsPatch, HelloParams, HelloResult, HistoryKind, IdentityStrength, IntegrityLevel, ListOrder,
-    ListSort, MAX_SAFE_INTEGER, METHODS, PROTOCOL_VERSION, PathsInfo, Priority, RangeSupport,
-    RequestEnvelope, ResourceMode, ResponseEnvelope, Role, Settings, SettingsClear, SettingsPatch,
-    ShutdownMode, Theme, Topic, TopicsParams, UpdateClear, method, negotiate, role_allows,
+    DigestOrigin, DownloadCounts, DownloadState, EVENTS, EngineInfo, ErrorBody, ErrorCode, Event,
+    EventEnvelope, EventsLost, GeneralSettingsPatch, HelloParams, HelloResult, HistoryKind, IdentityStrength,
+    IntegrityLevel, InterfaceSettingsPatch, ListColumn, ListOrder, ListSort, MAX_SAFE_INTEGER, METHODS,
+    NoteKind, PROTOCOL_VERSION, PathsInfo, Priority, RangeSupport, RequestEnvelope, ResourceMode,
+    ResponseEnvelope, Role, Settings, SettingsClear, SettingsPatch, ShutdownMode, Theme, Topic, TopicsParams,
+    UpdateClear, method, negotiate, role_allows,
 };
 use serde_json::{Value, json};
 
@@ -228,7 +229,38 @@ fn download_vocabulary_matches_the_names_in_the_design_documents() {
             "started_over",
             "answered",
             "new_address",
-            "verified"
+            "verified",
+            "noted"
+        ]
+    );
+    // What the engine noted about a download, as an entry of the kind `noted` says it
+    // (docs/phase-5b-plan.md, section 4.9).
+    assert_eq!(
+        names(NoteKind::ALL, NoteKind::as_str),
+        [
+            "server_digest_invalid",
+            "server_digest_algorithm",
+            "server_digest_of_a_part",
+            "server_digest_of_other_bytes",
+            "not_marked_as_downloaded",
+            "volume_cannot_sync",
+            "proxy_search_not_followed"
+        ]
+    );
+    // The columns the settings of the interface name.
+    assert_eq!(
+        names(ListColumn::ALL, ListColumn::as_str),
+        [
+            "name",
+            "size",
+            "progress",
+            "speed",
+            "time_left",
+            "state",
+            "added",
+            "completed",
+            "connections",
+            "address"
         ]
     );
     // The words of the requests of Phase 5A (docs/phase-5a-plan.md, sections 4.2 and 4.4).
@@ -366,6 +398,7 @@ fn settings_have_the_documented_shape_and_defaults() {
             close_button: None,
         }),
         engine: None,
+        interface: None,
     };
     assert_eq!(to_json(&patch), r#"{"general":{"theme":"dark"}}"#);
 
@@ -381,6 +414,7 @@ fn an_empty_patch_is_recognised() {
         SettingsPatch {
             general: Some(GeneralSettingsPatch::default()),
             engine: None,
+            interface: Some(InterfaceSettingsPatch::default()),
         }
         .is_empty()
     );
@@ -391,9 +425,32 @@ fn an_empty_patch_is_recognised() {
                 close_button: Some(CloseButton::Quit)
             }),
             engine: None,
+            interface: None,
         }
         .is_empty()
     );
+    // A patch that names something for the interface to remember is none that changes
+    // nothing: a list of no columns among them, which forgets the columns.
+    for interface in [
+        InterfaceSettingsPatch {
+            sort: Some(ListSort::Name),
+            ..InterfaceSettingsPatch::default()
+        },
+        InterfaceSettingsPatch {
+            order: Some(ListOrder::Descending),
+            ..InterfaceSettingsPatch::default()
+        },
+        InterfaceSettingsPatch {
+            columns: Some(Vec::new()),
+            ..InterfaceSettingsPatch::default()
+        },
+    ] {
+        let patch = SettingsPatch {
+            interface: Some(interface),
+            ..SettingsPatch::default()
+        };
+        assert!(!patch.is_empty(), "{patch:?}");
+    }
 }
 
 #[test]
@@ -408,6 +465,7 @@ fn engine_info_has_the_documented_shape() {
             logs_dir: "L".into(),
             cache_dir: "C".into(),
             database_file: "F".into(),
+            downloads_dir: None,
         },
         mode: None,
         credentials_kept: None,
@@ -470,6 +528,76 @@ fn engine_info_has_the_documented_shape() {
         serde_json::from_str::<EngineInfo>(&written).unwrap(),
         after_damage
     );
+
+    // An engine whose host asked the system for the folder of the user's downloads says it
+    // among its paths, behind the four that every engine says.
+    let with_the_folder = EngineInfo {
+        paths: PathsInfo {
+            downloads_dir: Some(r"U\Downloads".into()),
+            ..after_damage.paths.clone()
+        },
+        database_moved_aside: None,
+        ..after_damage
+    };
+    let written = to_json(&with_the_folder);
+    assert!(
+        written.contains(
+            r#""paths":{"data_dir":"D","logs_dir":"L","cache_dir":"C","database_file":"F","downloads_dir":"U\\Downloads"},"#
+        ),
+        "{written}"
+    );
+    assert_eq!(
+        serde_json::from_str::<EngineInfo>(&written).unwrap(),
+        with_the_folder
+    );
+}
+
+#[test]
+fn the_counts_of_the_downloads_name_every_state_and_all() {
+    let mut counts = DownloadCounts {
+        all: 66,
+        ..DownloadCounts::default()
+    };
+    for (place, state) in DownloadState::ALL.iter().enumerate() {
+        counts.set(*state, place as u64 + 1);
+    }
+    // The fields in the order of the states, behind the count of all of them.
+    assert_eq!(
+        to_json(&counts),
+        concat!(
+            r#"{"all":66,"queued":1,"connecting":2,"downloading":3,"waiting_retry":4,"needs_attention":5,"#,
+            r#""paused":6,"stopped":7,"verifying":8,"processing":9,"completed":10,"failed":11}"#
+        )
+    );
+    assert_eq!(
+        serde_json::from_str::<DownloadCounts>(&to_json(&counts)).unwrap(),
+        counts
+    );
+    // Each state has its field, under its own word, and no field is there that is no state.
+    let written = serde_json::to_value(counts).unwrap();
+    let fields = written.as_object().unwrap();
+    assert_eq!(fields.len(), DownloadState::ALL.len() + 1);
+    for state in DownloadState::ALL {
+        assert_eq!(fields[state.as_str()], json!(counts.of(*state)), "{state}");
+    }
+    assert_eq!(
+        DownloadState::ALL
+            .iter()
+            .map(|state| counts.of(*state))
+            .sum::<u64>(),
+        counts.all
+    );
+    // The method takes no parameters, like the two others that read a state of the engine.
+    assert_eq!(
+        Command::decode(method::DOWNLOADS_COUNTS, Value::Null).unwrap(),
+        Command::DownloadsCounts
+    );
+    assert_eq!(
+        Command::decode(method::DOWNLOADS_COUNTS, json!({ "states": ["queued"] }))
+            .unwrap_err()
+            .message,
+        "this method takes no parameters"
+    );
 }
 
 #[test]
@@ -491,8 +619,36 @@ fn events_have_the_documented_shape() {
     );
     assert_eq!(
         Event::SettingsChanged(Settings::default()).topic(),
-        Topic::Settings
+        Some(Topic::Settings)
     );
+}
+
+#[test]
+fn a_session_that_lost_events_is_told_how_many_under_no_topic() {
+    let lost = Event::EventsLost(EventsLost { count: 4096 });
+    assert_eq!(lost.name(), "events.lost");
+    // No topic: it is sent to the session it concerns, whatever that session follows.
+    assert_eq!(lost.topic(), None);
+    let envelope = lost.to_envelope();
+    assert_eq!(
+        to_json(&envelope),
+        r#"{"v":1,"event":"events.lost","data":{"count":4096}}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<EventEnvelope>(&to_json(&envelope)).unwrap(),
+        envelope
+    );
+    assert_eq!(
+        serde_json::from_value::<EventsLost>(envelope.data).unwrap(),
+        EventsLost { count: 4096 }
+    );
+    // Every other event has a topic, and every topic has an event.
+    for spec in EVENTS {
+        assert_eq!(spec.topic.is_none(), spec.name == "events.lost", "{}", spec.name);
+    }
+    for topic in Topic::ALL {
+        assert!(EVENTS.iter().any(|spec| spec.topic == Some(*topic)), "{topic:?}");
+    }
 }
 
 #[test]
@@ -580,6 +736,7 @@ fn the_tables_name_every_method_and_every_event_once() {
             "downloads.add",
             "downloads.add_batch",
             "downloads.list",
+            "downloads.counts",
             "downloads.get",
             "downloads.start",
             "downloads.pause",
@@ -595,25 +752,27 @@ fn the_tables_name_every_method_and_every_event_once() {
         ]
     );
     // Section 1.7, with the topic each event is sent under.
-    let events: Vec<(&str, &str, Topic)> = EVENTS
+    let events: Vec<(&str, &str, Option<Topic>)> = EVENTS
         .iter()
         .map(|spec| (spec.name, spec.payload, spec.topic))
         .collect();
     assert_eq!(
         events,
         [
-            ("settings.changed", "Settings", Topic::Settings),
-            ("download.added", "DownloadSummary", Topic::Downloads),
-            ("download.updated", "DownloadSummary", Topic::Downloads),
-            ("download.removed", "DownloadSummary", Topic::Downloads),
-            ("download.progress", "ProgressData", Topic::Progress),
-            ("attention.required", "AttentionRequired", Topic::Downloads),
-            ("engine.mode_changed", "ModeChanged", Topic::Settings),
+            ("settings.changed", "Settings", Some(Topic::Settings)),
+            ("download.added", "DownloadSummary", Some(Topic::Downloads)),
+            ("download.updated", "DownloadSummary", Some(Topic::Downloads)),
+            ("download.removed", "DownloadSummary", Some(Topic::Downloads)),
+            ("download.progress", "ProgressData", Some(Topic::Progress)),
+            ("attention.required", "AttentionRequired", Some(Topic::Downloads)),
+            ("engine.mode_changed", "ModeChanged", Some(Topic::Settings)),
             (
                 "engine.database_moved_aside",
                 "DatabaseMovedAside",
-                Topic::Downloads
-            )
+                Some(Topic::Downloads)
+            ),
+            // Sent under no topic, to the session that lost events.
+            ("events.lost", "EventsLost", None)
         ]
     );
 }

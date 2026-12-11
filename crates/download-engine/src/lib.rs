@@ -52,7 +52,7 @@ pub use files::{
 pub use inspect::Inspection;
 pub use ipc_protocol::{
     AttentionKind, ConflictPolicy, Digest, DigestAlgorithm, DigestOrigin, DownloadState, ErrorCode,
-    IdentityStrength, IntegrityLevel, RangeSupport,
+    IdentityStrength, IntegrityLevel, NoteKind, RangeSupport,
 };
 use network_manager::LimitHandle;
 pub use network_manager::{

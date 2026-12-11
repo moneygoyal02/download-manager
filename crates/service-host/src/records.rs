@@ -150,6 +150,7 @@ const fn occasion(happened: Happened) -> Occasion {
         Happened::TakenUp { held } => Occasion::TakenUp { held },
         Happened::StartedOver { reason } => Occasion::StartedOver { reason },
         Happened::Verified { integrity } => Occasion::Verified { integrity },
+        Happened::Noted(note) => Occasion::Noted { note },
     }
 }
 

@@ -133,6 +133,7 @@ fn settings_at_first() -> Settings {
     Settings {
         general: GeneralSettings::default(),
         engine: Some(of_the_engine),
+        interface: None,
     }
 }
 
@@ -237,6 +238,8 @@ fn parameters_of(method_name: &str) -> Value {
         method::DOWNLOADS_PROBE | method::DOWNLOADS_ADD => json!({ "url": "https://example.org/file.iso" }),
         method::DOWNLOADS_ADD_BATCH => json!({ "urls": ["https://example.org/a"] }),
         method::DOWNLOADS_LIST => json!({ "length": 50 }),
+        // The counts take no parameters.
+        method::DOWNLOADS_COUNTS => Value::Null,
         method::DOWNLOADS_GET | method::DOWNLOADS_COMPUTE_DIGEST => json!({ "id": 1 }),
         method::DOWNLOADS_START
         | method::DOWNLOADS_PAUSE
@@ -268,8 +271,9 @@ fn a_method_of_the_downloads_is_held_to_the_handshake_its_parameters_and_the_rol
         .map(|spec| spec.name)
         .filter(|name| !BEFORE_THE_DOWNLOADS.contains(name))
         .collect();
-    // Sixteen methods: fourteen of the downloads and two of the engine.
-    assert_eq!(of_the_downloads.len(), 16, "{of_the_downloads:?}");
+    // Seventeen methods: fifteen of the downloads, the counts of Phase 5B among them, and
+    // two of the engine.
+    assert_eq!(of_the_downloads.len(), 17, "{of_the_downloads:?}");
 
     run(async {
         // Before the handshake the answer is the one every request gets.
@@ -636,6 +640,45 @@ fn engine_info_reports_the_schema_and_folders_in_use() {
         expected.database_file().is_file(),
         "the database is where the engine says it is"
     );
+    // A host that was not told the folder the system names for downloads says none: the
+    // engine asks the system for nothing of the user's by itself.
+    assert_eq!(info.paths.downloads_dir, None);
+    assert_eq!(HostConfig::new(paths_in(folder.path())).downloads_dir, None);
+}
+
+#[test]
+fn a_host_that_was_told_the_folder_for_downloads_says_it_and_puts_nothing_there() {
+    let folder = test_support::scratch_dir();
+    // The folder is not there: the engine is to say it, and to do nothing else with it.
+    let named = folder.path().join("the-users").join("Downloads");
+    let mut config = config_in(folder.path());
+    config.downloads_dir = Some(named.clone());
+    let host = ServiceHost::start(config).unwrap();
+    let client = host.connect();
+
+    let (info, settings): (EngineInfo, Settings) = run(async {
+        hello_as(&client, "ui").await;
+        (
+            result_of(call(&client, 2, method::ENGINE_INFO, Value::Null).await),
+            result_of(call(&client, 3, method::SETTINGS_GET, Value::Null).await),
+        )
+    });
+    host.shutdown();
+
+    assert_eq!(
+        info.paths.downloads_dir.as_deref().map(Path::new),
+        Some(named.as_path())
+    );
+    // It is a proposal: it is not the folder of the settings, which stays the user's to
+    // name, and nothing was created where it points.
+    assert_eq!(settings, settings_at_first());
+    assert_eq!(settings.engine.unwrap().download_folder, None);
+    assert!(!named.exists() && !named.parent().unwrap().exists());
+    // The four folders of the application are said as before.
+    let expected = paths_in(folder.path());
+    assert_eq!(Path::new(&info.paths.data_dir), expected.data_dir);
+    assert_eq!(Path::new(&info.paths.logs_dir), expected.logs_dir);
+    assert_eq!(Path::new(&info.paths.cache_dir), expected.cache_dir);
 }
 
 #[test]

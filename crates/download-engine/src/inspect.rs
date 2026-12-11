@@ -71,7 +71,8 @@ pub(crate) async fn inspect(
     // A preflight is nobody's download: nothing was allowed for it.
     let (session, proxy_notes) =
         match new_session(config, environment, origin, false, connections.register(1)).await {
-            Ok(made) => made,
+            // A preflight has no history: what there is to say of its way is said in words.
+            Ok((session, way_notes)) => (session, way_notes.said),
             // A preflight waits for nobody: what a download would wait for is its failure.
             Err(Halt::Failed(failure) | Halt::Attention(_, failure)) => return Err(failure),
             Err(Halt::Completed(_) | Halt::Skipped { .. } | Halt::Stopped) => {

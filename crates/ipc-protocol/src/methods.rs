@@ -19,6 +19,7 @@ pub mod method {
     pub const DOWNLOADS_ADD: &str = "downloads.add";
     pub const DOWNLOADS_ADD_BATCH: &str = "downloads.add_batch";
     pub const DOWNLOADS_LIST: &str = "downloads.list";
+    pub const DOWNLOADS_COUNTS: &str = "downloads.counts";
     pub const DOWNLOADS_GET: &str = "downloads.get";
     pub const DOWNLOADS_START: &str = "downloads.start";
     pub const DOWNLOADS_PAUSE: &str = "downloads.pause";
@@ -78,6 +79,7 @@ pub const METHODS: &[MethodSpec] = &[
         "AddBatchResult",
     ),
     full_control(method::DOWNLOADS_LIST, Some("ListParams"), "ListResult"),
+    full_control(method::DOWNLOADS_COUNTS, None, "DownloadCounts"),
     full_control(method::DOWNLOADS_GET, Some("GetParams"), "DownloadDetail"),
     full_control(method::DOWNLOADS_START, Some("IdsParams"), "IdsResult"),
     full_control(method::DOWNLOADS_PAUSE, Some("IdsParams"), "IdsResult"),
@@ -127,6 +129,7 @@ pub enum Command {
     DownloadsAdd(AddParams),
     DownloadsAddBatch(AddBatchParams),
     DownloadsList(ListParams),
+    DownloadsCounts,
     DownloadsGet(GetParams),
     DownloadsStart(IdsParams),
     DownloadsPause(IdsParams),
@@ -158,6 +161,7 @@ impl Command {
                 checked(params, AddBatchParams::validate).map(Self::DownloadsAddBatch)
             }
             method::DOWNLOADS_LIST => checked(params, ListParams::validate).map(Self::DownloadsList),
+            method::DOWNLOADS_COUNTS => no_parameters(params).map(|()| Self::DownloadsCounts),
             method::DOWNLOADS_GET => checked(params, GetParams::validate).map(Self::DownloadsGet),
             method::DOWNLOADS_START => checked(params, IdsParams::validate).map(Self::DownloadsStart),
             method::DOWNLOADS_PAUSE => checked(params, IdsParams::validate).map(Self::DownloadsPause),
@@ -190,6 +194,7 @@ impl Command {
             Self::DownloadsAdd(_) => method::DOWNLOADS_ADD,
             Self::DownloadsAddBatch(_) => method::DOWNLOADS_ADD_BATCH,
             Self::DownloadsList(_) => method::DOWNLOADS_LIST,
+            Self::DownloadsCounts => method::DOWNLOADS_COUNTS,
             Self::DownloadsGet(_) => method::DOWNLOADS_GET,
             Self::DownloadsStart(_) => method::DOWNLOADS_START,
             Self::DownloadsPause(_) => method::DOWNLOADS_PAUSE,

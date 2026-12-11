@@ -20,7 +20,7 @@ use std::fmt;
 
 use ipc_protocol::{
     AttentionKind, ConflictPolicy, Digest, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel,
-    RangeSupport,
+    NoteKind, RangeSupport,
 };
 use network_manager::RequestOrigin;
 use segment_manager::StoredPart;
@@ -234,6 +234,10 @@ pub enum Happened {
     StartedOver { reason: Option<ErrorCode> },
     /// Its finished file was checked, and this is what the check came to.
     Verified { integrity: IntegrityLevel },
+    /// The engine noted something about it, which changes nothing of its state
+    /// (docs/download-engine.md, section 21): why a digest its server stated was not used, or
+    /// that something of its surroundings is not as usual.
+    Noted(NoteKind),
 }
 
 /// One thing a [`Change`] says.

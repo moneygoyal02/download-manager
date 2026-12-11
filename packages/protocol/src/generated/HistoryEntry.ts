@@ -5,6 +5,7 @@ import type { DownloadState } from "./DownloadState";
 import type { ErrorCode } from "./ErrorCode";
 import type { HistoryKind } from "./HistoryKind";
 import type { IntegrityLevel } from "./IntegrityLevel";
+import type { NoteKind } from "./NoteKind";
 
 /**
  * Something that happened to a download, as its history has it. The history holds words and
@@ -13,7 +14,8 @@ import type { IntegrityLevel } from "./IntegrityLevel";
  * Beside the moment and the kind, an entry says what its kind has to say: a change of state the
  * state, and why and what for where those were named; a file that was begun again why, in
  * `error`, where a failure was the reason; an answer what was answered, in `attention`, and
- * with what; a check what it came to; and a download that was taken up again how much it held.
+ * with what; a check what it came to; a download that was taken up again how much it held; and
+ * a note what was noted.
  */
 export type HistoryEntry = {
 /**
@@ -44,4 +46,8 @@ integrity?: IntegrityLevel,
 /**
  * How many bytes of its file the download held, where it was taken up again with them.
  */
-bytes?: number, };
+bytes?: number,
+/**
+ * What the engine noted, for a note.
+ */
+note?: NoteKind, };

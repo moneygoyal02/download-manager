@@ -1,9 +1,11 @@
 //! Settings, stored as one small JSON value per key.
 //!
-//! The settings of the window since Phase 3, and those of the download engine since step 8 of
-//! Phase 5A (docs/phase-5a-plan.md, section 4.8). A setting that was never set has no row:
-//! what holds for it then is what whoever reads says holds by default, because only the engine
-//! knows what it does when it is told nothing.
+//! The settings of the window since Phase 3, those of the download engine since step 8 of
+//! Phase 5A (docs/phase-5a-plan.md, section 4.8), and what the interface remembers of its list
+//! since step 1 of Phase 5B (docs/phase-5b-plan.md, section 4.9). A setting that was never set
+//! has no row: what holds for it then is what whoever reads says holds by default, because only
+//! the engine knows what it does when it is told nothing. What the interface remembers has no
+//! default at all: while it has no row, nothing is said of it.
 //!
 //! **No setting holds a secret.** The user and the password of the proxy arrive in the same
 //! patch as the proxy and go into `engine_secrets`, sealed, in the transaction that writes the
@@ -12,8 +14,8 @@
 //! that they are stored. They go when the proxy is changed or removed, in that transaction too.
 
 use ipc_protocol::{
-    EngineSettings, EngineSettingsPatch, ProxyChange, ProxyChoice, Settings, SettingsClear, SettingsPatch,
-    limits,
+    ColumnSetting, EngineSettings, EngineSettingsPatch, InterfaceSettings, InterfaceSettingsPatch,
+    ProxyChange, ProxyChoice, Settings, SettingsClear, SettingsPatch, limits,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::de::DeserializeOwned;
@@ -32,6 +34,9 @@ const KEY_MAX_ACTIVE_DOWNLOADS: &str = "engine.max_active_downloads";
 const KEY_MAX_CONNECTIONS_PER_DOWNLOAD: &str = "engine.max_connections_per_download";
 const KEY_HISTORY: &str = "engine.history";
 const KEY_SNAPSHOTS: &str = "engine.snapshots";
+const KEY_INTERFACE_COLUMNS: &str = "interface.columns";
+const KEY_INTERFACE_SORT: &str = "interface.sort";
+const KEY_INTERFACE_ORDER: &str = "interface.order";
 
 /// The longest value of a setting as it is written, in bytes (docs/database.md, section 3.1).
 pub(crate) const VALUE_LIMIT: usize = 64 * 1024;
@@ -65,9 +70,11 @@ enum SignIn<'a> {
 /// Reads every known setting. A setting that has no row, or whose row cannot be read or holds
 /// a value outside its range, is what `defaults` says; keys this build does not know (written
 /// by a newer one) are left alone. The settings of the engine are read where `defaults` has a
-/// part for them: whoever serves no downloads asks for none.
+/// part for them: whoever serves no downloads asks for none. What the interface remembers is
+/// said where a row holds something of it, and left out where none does.
 pub(crate) fn load(connection: &Connection, defaults: Settings) -> Result<Settings, StorageError> {
     let mut settings = defaults;
+    let mut interface = settings.interface.take().unwrap_or_default();
     let mut statement = connection.prepare_cached("SELECT key, value FROM settings")?;
     let rows = statement.query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))?;
 
@@ -76,6 +83,9 @@ pub(crate) fn load(connection: &Connection, defaults: Settings) -> Result<Settin
         match key.as_str() {
             KEY_THEME => read_into(&key, &value, &mut settings.general.theme),
             KEY_CLOSE_BUTTON => read_into(&key, &value, &mut settings.general.close_button),
+            KEY_INTERFACE_COLUMNS | KEY_INTERFACE_SORT | KEY_INTERFACE_ORDER => {
+                read_of_the_interface(&key, &value, &mut interface);
+            }
             _ => {
                 if let Some(engine) = settings.engine.as_mut() {
                     read_of_the_engine(&key, &value, engine);
@@ -83,6 +93,7 @@ pub(crate) fn load(connection: &Connection, defaults: Settings) -> Result<Settin
             }
         }
     }
+    settings.interface = (!interface.is_empty()).then_some(interface);
     // That a user and a password are stored for the proxy is said. What they are is not read.
     if let Some(EngineSettings {
         proxy: ProxyChoice::Named {
@@ -160,6 +171,22 @@ fn read_of_the_engine(key: &str, value: &str, engine: &mut EngineSettings) {
     }
 }
 
+/// One row of what the interface remembers, read into it. Columns that are not what a request
+/// could have set, more of them than the settings hold, one of them twice or a width outside
+/// its range, are not taken: the interface then shows its own.
+fn read_of_the_interface(key: &str, value: &str, interface: &mut InterfaceSettings) {
+    match key {
+        KEY_INTERFACE_COLUMNS => read_within(key, value, &mut interface.columns, |columns| {
+            columns
+                .as_deref()
+                .is_none_or(|columns| !columns.is_empty() && ColumnSetting::validate_all(columns).is_ok())
+        }),
+        KEY_INTERFACE_SORT => read_into(key, value, &mut interface.sort),
+        KEY_INTERFACE_ORDER => read_into(key, value, &mut interface.order),
+        _ => {}
+    }
+}
+
 /// Writes what `patch` says in a single transaction and returns the resulting settings, read as
 /// [`load`] reads them.
 ///
@@ -193,6 +220,9 @@ pub(crate) fn update(
     }
     if let Some(engine) = &patch.engine {
         sign_in = of_the_engine(engine, &mut changes)?;
+    }
+    if let Some(interface) = &patch.interface {
+        of_the_interface(interface, &mut changes)?;
     }
     for (key, value) in &changes {
         if let Some(value) = value
@@ -278,6 +308,29 @@ fn of_the_engine<'a>(
         }
     }
     Ok(sign_in)
+}
+
+/// The rows a patch for the interface writes and removes. A list of no columns remembers
+/// none: its row goes, and the interface shows its own again.
+fn of_the_interface(
+    interface: &InterfaceSettingsPatch,
+    changes: &mut Vec<(&'static str, Option<String>)>,
+) -> Result<(), StorageError> {
+    if let Some(columns) = &interface.columns {
+        let remembered = if columns.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(columns)?)
+        };
+        changes.push((KEY_INTERFACE_COLUMNS, remembered));
+    }
+    if let Some(sort) = interface.sort {
+        changes.push((KEY_INTERFACE_SORT, Some(serde_json::to_string(&sort)?)));
+    }
+    if let Some(order) = interface.order {
+        changes.push((KEY_INTERFACE_ORDER, Some(serde_json::to_string(&order)?)));
+    }
+    Ok(())
 }
 
 fn write(

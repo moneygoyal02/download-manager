@@ -22,28 +22,30 @@ pub use adding::{
     AddBatchParams, AddBatchResult, AddOptions, AddParams, BatchItem, Credentials, ProbeParams, ProbeResult,
 };
 pub use commands::{
-    Answer, ComputeDigestParams, ComputedDigest, GetParams, IdsParams, IdsResult, ListParams, ListResult,
-    ModeChanged, RefreshUrlParams, RefusedId, RemoveParams, ResolveParams, SetModeParams, ShutdownParams,
-    ShutdownResult, UpdateParams,
+    Answer, ComputeDigestParams, ComputedDigest, DownloadCounts, GetParams, IdsParams, IdsResult, ListParams,
+    ListResult, ModeChanged, RefreshUrlParams, RefusedId, RemoveParams, ResolveParams, SetModeParams,
+    ShutdownParams, ShutdownResult, UpdateParams,
 };
 pub use digest::{Digest, DigestAlgorithm};
 pub use downloads::{
     AnswerKind, AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, HistoryKind, IdentityStrength,
-    IntegrityLevel, ListOrder, ListSort, Priority, RangeSupport, ResourceMode, ShutdownMode, UpdateClear,
+    IntegrityLevel, ListColumn, ListOrder, ListSort, NoteKind, Priority, RangeSupport, ResourceMode,
+    ShutdownMode, UpdateClear,
 };
 pub use envelope::{EventEnvelope, RequestEnvelope, ResponseEnvelope};
 pub use error::{ErrorBody, ErrorCode};
 pub use events::{
-    AttentionRequired, DatabaseMovedAside, EVENTS, Event, EventSpec, ProgressData, ProgressRow, Topic,
-    TopicsParams, TopicsResult, event,
+    AttentionRequired, DatabaseMovedAside, EVENTS, Event, EventSpec, EventsLost, ProgressData, ProgressRow,
+    Topic, TopicsParams, TopicsResult, event,
 };
 pub use handshake::{Capability, ClientInfo, HelloParams, HelloResult, Role, negotiate};
 pub use info::{EngineInfo, PathsInfo};
 pub use methods::{Command, METHODS, MethodSpec, method, role_allows};
 pub use records::{DownloadDetail, DownloadSummary, FilePart, HistoryEntry, ReferenceDigest};
 pub use settings::{
-    ChangedSource, CloseButton, EngineSettings, EngineSettingsPatch, GeneralSettings, GeneralSettingsPatch,
-    HistoryRetention, NamedProxy, ProxyChange, ProxyChoice, Settings, SettingsClear, SettingsPatch, Theme,
+    ChangedSource, CloseButton, ColumnSetting, EngineSettings, EngineSettingsPatch, GeneralSettings,
+    GeneralSettingsPatch, HistoryRetention, InterfaceSettings, InterfaceSettingsPatch, NamedProxy,
+    ProxyChange, ProxyChoice, Settings, SettingsClear, SettingsPatch, Theme,
 };
 
 /// The protocol version this build speaks.

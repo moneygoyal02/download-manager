@@ -2,7 +2,8 @@
 //! against each other; what the statements are answered from; and a history of 100,000
 //! downloads, listed and timed, and once more with what happened to each download, where a
 //! start on it, the cut of that history and a snapshot are timed (docs/database.md, sections 6
-//! and 8; docs/phase-5a-plan.md, section 9, the engine's side of S12).
+//! and 8; docs/phase-5a-plan.md, section 9, the engine's side of S12). Last, what a note in the
+//! history of every download adds to the database (docs/database.md, section 3.4).
 
 use std::cmp::Ordering;
 use std::path::{Path, PathBuf};
@@ -10,7 +11,8 @@ use std::sync::mpsc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use ipc_protocol::{
-    ConflictPolicy, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, Priority, RangeSupport,
+    ConflictPolicy, DownloadState, ErrorCode, IdentityStrength, IntegrityLevel, NoteKind, Priority,
+    RangeSupport,
 };
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
@@ -22,7 +24,8 @@ use crate::events::{self, EventKind, EventRetention, Occasion, StateChange};
 use crate::lists::{self, Statement, Way};
 use crate::{
     Database, DownloadPatch, DownloadRow, Durability, LIST_TEXT_LIMIT, LIST_WINDOW_LIMIT, ListOrder,
-    ListQuery, ListSort, ListWindow, NewDownload, RequestedBy, SegmentRow, Snapshot, StorageError,
+    ListQuery, ListSort, ListWindow, NewDownload, RequestedBy, SegmentRow, Snapshot, StateCounts,
+    StorageError,
 };
 
 fn scratch_database() -> (test_support::TempDir, PathBuf) {
@@ -376,6 +379,171 @@ async fn a_group_with_the_complete_downloads_is_counted_by_what_it_leaves_out() 
             );
         }
     }
+}
+
+/// The counts as anyone would make them: every record read, and each put with its state.
+fn plainly_counted(connection: &Connection) -> StateCounts {
+    let mut statement = connection
+        .prepare("SELECT status, count(*) FROM downloads NOT INDEXED GROUP BY status")
+        .unwrap();
+    let found: Vec<(String, i64)> = statement
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    let of_each: Vec<(DownloadState, u64)> = DownloadState::ALL
+        .iter()
+        .map(|state| {
+            let in_it = found
+                .iter()
+                .find(|(word, _)| word == state.as_str())
+                .map_or(0, |(_, count)| u64::try_from(*count).unwrap());
+            (*state, in_it)
+        })
+        .collect();
+    // No download is in a state that is none of the vocabulary.
+    assert!(
+        found
+            .iter()
+            .all(|(word, _)| DownloadState::ALL.iter().any(|state| state.as_str() == word)),
+        "{found:?}"
+    );
+    let all: i64 = connection
+        .query_row("SELECT count(*) FROM downloads NOT INDEXED", [], |row| row.get(0))
+        .unwrap();
+    StateCounts {
+        all: u64::try_from(all).unwrap(),
+        of_each,
+    }
+}
+
+#[tokio::test]
+async fn the_downloads_of_each_state_are_counted_as_a_plain_count_counts_them() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    let fill = raw(&path);
+
+    // Nothing on record: no download in any state, and every state is named.
+    let none = database.count_downloads().await.unwrap();
+    assert_eq!(none.all, 0);
+    assert_eq!(
+        none.of_each,
+        DownloadState::ALL
+            .iter()
+            .map(|state| (*state, 0))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(none, plainly_counted(&fill));
+
+    // One in each state, as many more as its place in the vocabulary says, and three more
+    // that are complete.
+    let mut given: Vec<Given> = Vec::new();
+    for (place, state) in DownloadState::ALL.iter().enumerate() {
+        for number in 0..=place {
+            given.push(Given::new(&format!("{state}-{number}"), *state));
+        }
+    }
+    for number in 0..3 {
+        given.push(Given::new(&format!("more-{number}"), DownloadState::Completed));
+    }
+    put(&fill, &given);
+    let counted = database.count_downloads().await.unwrap();
+    assert_eq!(counted, plainly_counted(&fill));
+    assert_eq!(counted.all, given.len() as u64);
+    for (place, state) in DownloadState::ALL.iter().enumerate() {
+        let more = if *state == DownloadState::Completed { 3 } else { 0 };
+        assert_eq!(counted.of(*state), place as u64 + 1 + more, "{state}");
+    }
+    // Every state once, in the order of the vocabulary, and the numbers add up.
+    assert_eq!(
+        counted
+            .of_each
+            .iter()
+            .map(|(state, _)| *state)
+            .collect::<Vec<_>>(),
+        DownloadState::ALL
+    );
+    assert_eq!(
+        counted.of_each.iter().map(|(_, count)| count).sum::<u64>(),
+        counted.all
+    );
+
+    // A history in which nothing is complete, and one in which everything is: the state that
+    // is counted by what the others leave is right at both ends.
+    fill.execute("DELETE FROM downloads WHERE status = 'completed'", [])
+        .unwrap();
+    let without_the_complete = database.count_downloads().await.unwrap();
+    assert_eq!(without_the_complete, plainly_counted(&fill));
+    assert_eq!(without_the_complete.of(DownloadState::Completed), 0);
+    fill.execute("UPDATE downloads SET status = 'completed'", [])
+        .unwrap();
+    let all_complete = database.count_downloads().await.unwrap();
+    assert_eq!(all_complete, plainly_counted(&fill));
+    assert_eq!(all_complete.of(DownloadState::Completed), all_complete.all);
+    assert!(all_complete.all > 0);
+}
+
+#[tokio::test]
+async fn the_counts_follow_every_write_that_goes_through_the_crate() {
+    let (_folder, path) = scratch_database();
+    let database = Database::open(&path).unwrap();
+    let look = raw(&path);
+
+    let first = database
+        .add_download(wanted("http://example.org/a", None))
+        .await
+        .unwrap();
+    let second = database
+        .add_download(wanted("http://example.org/b", None))
+        .await
+        .unwrap();
+    let counted = database.count_downloads().await.unwrap();
+    assert_eq!((counted.all, counted.of(DownloadState::Queued)), (2, 2));
+
+    for (id, state) in [
+        (first, DownloadState::Downloading),
+        (second, DownloadState::Paused),
+        (first, DownloadState::Completed),
+    ] {
+        database
+            .update_download(id, DownloadPatch::new().status(state), Durability::Full)
+            .await
+            .unwrap();
+        assert_eq!(database.count_downloads().await.unwrap(), plainly_counted(&look));
+    }
+    let counted = database.count_downloads().await.unwrap();
+    assert_eq!(
+        (
+            counted.all,
+            counted.of(DownloadState::Completed),
+            counted.of(DownloadState::Paused),
+            counted.of(DownloadState::Queued)
+        ),
+        (2, 1, 1, 0)
+    );
+
+    database.remove_downloads(vec![first]).await.unwrap();
+    let counted = database.count_downloads().await.unwrap();
+    assert_eq!(counted, plainly_counted(&look));
+    assert_eq!((counted.all, counted.of(DownloadState::Completed)), (1, 0));
+}
+
+#[test]
+fn the_counts_of_any_history_are_those_of_a_plain_count() {
+    let runtime = one_thread();
+    let mut runner = TestRunner::new(without_files(32));
+    runner
+        .run(&proptest::collection::vec(any_download(), 0..60), |given| {
+            let (_folder, path) = scratch_database();
+            let database = Database::open(&path).unwrap();
+            let fill = raw(&path);
+            put(&fill, &given);
+            let counted = runtime.block_on(database.count_downloads()).unwrap();
+            prop_assert_eq!(&counted, &plainly_counted(&fill));
+            prop_assert_eq!(counted.all, given.len() as u64);
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[tokio::test]
@@ -1816,6 +1984,82 @@ async fn a_hundred_thousand_downloads_are_listed_as_the_model_lists_them() {
     list_a_history(100_000, true).await;
 }
 
+/// How often the counts are read to be timed.
+const COUNT_TIMES: usize = 41;
+
+/// The counts of a history of 100,000 downloads, compared with a plain count and timed: the
+/// middle one of [`COUNT_TIMES`] readings and the longest, in milliseconds, through the crate
+/// as the service asks for them; and beside them what one statement that groups the index of
+/// the states takes on a connection of its own, which is the way this one was chosen over.
+async fn count_a_history(label: &str, given: &[Given]) {
+    let (_folder, path) = scratch_database();
+    Database::open(&path).unwrap().close();
+    {
+        let fill = raw(&path);
+        put(&fill, given);
+        fill.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+    }
+    let database = Database::open(&path).unwrap();
+    let look = raw(&path);
+    let plain = plainly_counted(&look);
+
+    let mut times = Vec::with_capacity(COUNT_TIMES);
+    let mut counted = None;
+    for _ in 0..COUNT_TIMES {
+        let started = Instant::now();
+        let found = database.count_downloads().await.unwrap();
+        times.push(started.elapsed().as_secs_f64() * 1_000.0);
+        counted = Some(found);
+    }
+    let counted = counted.unwrap();
+    assert_eq!(counted, plain, "{label}");
+    let (middle, longest) = middle_and_longest(times);
+
+    let mut grouped = look
+        .prepare("SELECT status, count(*) FROM downloads INDEXED BY idx_downloads_status GROUP BY status")
+        .unwrap();
+    let mut times = Vec::with_capacity(COUNT_TIMES);
+    for _ in 0..COUNT_TIMES {
+        let started = Instant::now();
+        let rows = grouped.query_map([], |row| row.get::<_, i64>(1)).unwrap().count();
+        times.push(started.elapsed().as_secs_f64() * 1_000.0);
+        assert!(rows <= DownloadState::ALL.len());
+    }
+    let (grouped_middle, grouped_longest) = middle_and_longest(times);
+
+    let in_the_states: Vec<String> = counted
+        .of_each
+        .iter()
+        .filter(|(_, count)| *count > 0)
+        .map(|(state, count)| format!("{state} {count}"))
+        .collect();
+    println!(
+        "--- counts, {label}: {} downloads ({}); as built {middle:.3} ms, longest {longest:.3} ms; \
+         grouped in one statement {grouped_middle:.3} ms, longest {grouped_longest:.3} ms",
+        counted.all,
+        in_the_states.join(", ")
+    );
+    database.close();
+}
+
+#[tokio::test]
+#[ignore = "writes three databases of 100,000 downloads and times the counts of each; run it alone, with --release"]
+async fn the_states_of_a_hundred_thousand_downloads_are_counted() {
+    const DOWNLOADS: usize = 100_000;
+    // A long history as most will be: nearly all of it complete.
+    count_a_history("a history as most are", &history(DOWNLOADS, 2026)).await;
+    // The two ends of what this way of counting can meet: everything complete, which it
+    // counts by pages; and everything in one other state, where it passes every entry.
+    let all_in = |state: DownloadState| -> Vec<Given> {
+        history(DOWNLOADS, 2026)
+            .into_iter()
+            .map(|download| Given { state, ..download })
+            .collect()
+    };
+    count_a_history("every download complete", &all_in(DownloadState::Completed)).await;
+    count_a_history("every download paused", &all_in(DownloadState::Paused)).await;
+}
+
 // ---------------------------------------------------------------------------------------------
 // A long history at rest, with what happened to each download: what a start on it, the cut of
 // the history and a snapshot take (docs/phase-5a-plan.md, section 9, the engine's side of S12).
@@ -1860,8 +2104,10 @@ fn a_history_at_rest(count: usize, now: i64) -> Vec<Given> {
 /// as it is written for a download that goes that way: that it was added, every state it
 /// entered, and what the check of a finished file came to. The entries of a download are a
 /// second apart, and the last one of a complete download is at the moment of its completion.
+/// With `noted`, the history of every download that entered a state holds that note as well,
+/// written where a run writes one: with the first state the download enters.
 /// Returns how many entries that is.
-fn put_what_happened(connection: &mut Connection, given: &[Given]) -> usize {
+fn put_what_happened(connection: &mut Connection, given: &[Given], noted: Option<NoteKind>) -> usize {
     let transaction = connection.transaction().unwrap();
     let mut entries = 0;
     for (index, download) in given.iter().enumerate() {
@@ -1889,6 +2135,12 @@ fn put_what_happened(connection: &mut Connection, given: &[Given]) -> usize {
             let mut at = download.added + 1_000 * (i64::try_from(step).unwrap() + 1);
             if *state == DownloadState::Completed {
                 at = download.completed.unwrap_or(at);
+            }
+            if let Some(note) = noted.filter(|_| step == 0) {
+                let noted = Occasion::Noted { note };
+                let details = noted.details().unwrap();
+                events::insert(&transaction, Some(id), noted.kind(), details.as_deref(), at).unwrap();
+                entries += 1;
             }
             if *state == DownloadState::Verifying {
                 // A file without a digest to compare it with is checked by its size, in the
@@ -1975,7 +2227,7 @@ async fn a_long_history_at_rest_is_opened_cut_and_copied() {
         let mut fill = raw(&path);
         let started = Instant::now();
         put(&fill, &given);
-        let entries = put_what_happened(&mut fill, &given);
+        let entries = put_what_happened(&mut fill, &given, None);
         println!(
             "--- {count} downloads and {entries} entries of their history put on record in {:.1} s",
             started.elapsed().as_secs_f64()
@@ -2075,5 +2327,63 @@ async fn a_long_history_at_rest_is_opened_cut_and_copied() {
     println!(
         "--- {count}: the database is {} bytes after the cut, with the room of what went left in it",
         std::fs::metadata(&path).unwrap().len()
+    );
+}
+
+/// What a note in the history of every download adds to the database. The history of
+/// [`a_history_at_rest`] is put on record three times: as it is; with one note in the history
+/// of every download, written where a run writes it, among the entries of that run; and as it
+/// is, with the same notes written after everything else, as the runs of later days write
+/// theirs. The databases are compared by their size, with nothing left in their logs.
+#[tokio::test]
+#[ignore = "writes three databases of 20,000 downloads with their history and compares their sizes; run it alone"]
+async fn a_note_in_the_history_of_every_download_is_measured() {
+    const DOWNLOADS: usize = 20_000;
+    let now = i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap();
+    let given = a_history_at_rest(DOWNLOADS, now);
+    // The note a run writes on a system that is set to search for a proxy by itself, which is
+    // how Windows is set when it is installed: the one that is written most often.
+    let note = NoteKind::ProxySearchNotFollowed;
+    let written = |noted: Option<NoteKind>| -> (test_support::TempDir, PathBuf, usize) {
+        let (folder, path) = scratch_database();
+        Database::open(&path).unwrap().close();
+        let mut fill = raw(&path);
+        put(&fill, &given);
+        let entries = put_what_happened(&mut fill, &given, noted);
+        fill.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").unwrap();
+        (folder, path, entries)
+    };
+    let size_of = |path: &Path| std::fs::metadata(path).unwrap().len();
+
+    let (_without_folder, without, entries) = written(None);
+    let (_with_folder, with, entries_with) = written(Some(note));
+    let notes = entries_with - entries;
+    assert_eq!(notes, DOWNLOADS);
+    let plain = size_of(&without);
+    let in_their_runs = size_of(&with) - plain;
+
+    let later = {
+        let mut connection = raw(&without);
+        let transaction = connection.transaction().unwrap();
+        let noted = Occasion::Noted { note };
+        let details = noted.details().unwrap();
+        for index in 0..DOWNLOADS {
+            let id = i64::try_from(index).unwrap() + 1;
+            events::insert(&transaction, Some(id), noted.kind(), details.as_deref(), now).unwrap();
+        }
+        transaction.commit().unwrap();
+        connection
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+            .unwrap();
+        size_of(&without) - plain
+    };
+
+    println!(
+        "--- notes, {DOWNLOADS} downloads with {entries} entries of their history: the database is {plain} bytes, \
+         {} for each download; with a note in the history of each, written in its run, {in_their_runs} bytes more, \
+         {} for each note; with the same notes written later, {later} bytes more, {} for each note",
+        plain / DOWNLOADS as u64,
+        in_their_runs / notes as u64,
+        later / notes as u64,
     );
 }

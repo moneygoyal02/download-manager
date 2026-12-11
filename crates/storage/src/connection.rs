@@ -87,8 +87,9 @@ mod tests {
     }
 
     /// Since Phase 5A the words a download can wait under are held by a reference to a table of
-    /// words and no longer by a list in the column (docs/database.md, section 3.4). A reference
-    /// holds only on a connection that enforces references, so the one that writes has to.
+    /// words and no longer by a list in the column (docs/database.md, section 3.4), and since
+    /// Phase 5B the kinds of an entry of the history are held the same way. A reference holds
+    /// only on a connection that enforces references, so the one that writes has to.
     #[test]
     fn the_connection_that_writes_enforces_references() {
         let folder = test_support::scratch_dir();
@@ -108,5 +109,14 @@ mod tests {
         };
         assert!(insert("url_expired").is_ok());
         assert!(insert("a word no build knows").is_err());
+
+        let entry = |kind: &str| {
+            connection.execute(
+                "INSERT INTO events (download_id, event_type, timestamp) VALUES (NULL, ?1, 0)",
+                [kind],
+            )
+        };
+        assert!(entry("noted").is_ok());
+        assert!(entry("a kind no build knows").is_err());
     }
 }

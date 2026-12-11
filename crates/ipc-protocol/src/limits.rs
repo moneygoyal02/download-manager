@@ -68,6 +68,16 @@ pub const HISTORY_DAYS: u32 = 3_650;
 /// The most entries of the history of the downloads that are kept.
 pub const HISTORY_KEPT: u32 = 1_000_000;
 
+/// The most columns the settings of the interface remember (docs/phase-5b-plan.md, section
+/// 4.9): more than the list has, so that a column can be added without a limit being moved.
+pub const INTERFACE_COLUMNS: usize = 16;
+
+/// The narrowest a column is remembered as, in the pixels the interface measures in.
+pub const COLUMN_WIDTH_LEAST: u32 = 40;
+
+/// The widest a column is remembered as.
+pub const COLUMN_WIDTH_MOST: u32 = 2_000;
+
 /// A number on the wire is exact as a JavaScript number (docs/api.md, section 1.3).
 pub(crate) fn whole(field: &str, value: u64) -> Result<(), ErrorBody> {
     if value > MAX_SAFE_INTEGER {

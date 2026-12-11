@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AnswerKind, AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode, HistoryKind,
-    IdentityStrength, IntegrityLevel, Priority, RangeSupport,
+    IdentityStrength, IntegrityLevel, NoteKind, Priority, RangeSupport,
 };
 
 /// A download as a list shows it: a row of `downloads.list`, what `downloads.add`,
@@ -86,7 +86,8 @@ pub struct ReferenceDigest {
 /// Beside the moment and the kind, an entry says what its kind has to say: a change of state the
 /// state, and why and what for where those were named; a file that was begun again why, in
 /// `error`, where a failure was the reason; an answer what was answered, in `attention`, and
-/// with what; a check what it came to; and a download that was taken up again how much it held.
+/// with what; a check what it came to; a download that was taken up again how much it held; and
+/// a note what was noted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(export, optional_fields))]
 pub struct HistoryEntry {
@@ -112,6 +113,9 @@ pub struct HistoryEntry {
     /// How many bytes of its file the download held, where it was taken up again with them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bytes: Option<u64>,
+    /// What the engine noted, for a note.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<NoteKind>,
 }
 
 /// Everything that is on record of one download (`downloads.get`).
@@ -164,4 +168,14 @@ pub struct DownloadDetail {
     /// with them after the engine was started again. That they are stored is all that is said
     /// of them: no answer and no event carries a credential back.
     pub credentials_stored: bool,
+    /// Whether opening the file runs it, or runs what it holds: a program, a script, an
+    /// installer, a shortcut. The engine says it by the ending of the name of the file, from
+    /// the one list it keeps of such endings. Whoever opens files for the user asks before it
+    /// opens one of these (docs/security.md, section 10). `false` while the file has no name.
+    #[serde(default)]
+    pub runs_when_opened: bool,
+    /// Whether the name of the file shows another kind of file than it is: one that runs when
+    /// it is opened behind an ending that looks like a document's, as in `invoice.pdf.exe`.
+    #[serde(default)]
+    pub hides_an_executable: bool,
 }

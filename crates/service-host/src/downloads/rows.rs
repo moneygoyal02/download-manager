@@ -5,10 +5,12 @@
 //! the word on record. What a record does not hold, a credential or a byte of a file, has no
 //! field on either side.
 
+use download_engine::naming::{hides_an_executable, runs_when_opened};
 use ipc_protocol::{
-    DownloadDetail, DownloadSummary, FilePart, HistoryEntry, MAX_SAFE_INTEGER, ReferenceDigest,
+    DownloadCounts, DownloadDetail, DownloadSummary, FilePart, HistoryEntry, MAX_SAFE_INTEGER,
+    ReferenceDigest,
 };
-use storage::{DownloadRecord, DownloadRow, EventRow};
+use storage::{DownloadRecord, DownloadRow, EventRow, StateCounts};
 
 /// A number of a record as the protocol carries it. Every whole number of the protocol is
 /// exact as a JavaScript number; the engine takes no file whose size is not, so nothing on
@@ -46,6 +48,18 @@ pub(crate) fn summary(row: &DownloadRow) -> DownloadSummary {
     }
 }
 
+/// The counts of the downloads by state, as a client is told them.
+pub(crate) fn counts(counted: &StateCounts) -> DownloadCounts {
+    let mut said = DownloadCounts {
+        all: exact(counted.all),
+        ..DownloadCounts::default()
+    };
+    for (state, in_it) in &counted.of_each {
+        said.set(*state, exact(*in_it));
+    }
+    said
+}
+
 /// Everything that is on record of one download, with the newest entries of its history.
 pub(crate) fn detail(record: &DownloadRecord, history: &[EventRow]) -> DownloadDetail {
     let row = &record.row;
@@ -81,6 +95,11 @@ pub(crate) fn detail(record: &DownloadRecord, history: &[EventRow]) -> DownloadD
         private_allowed: row.private_allowed,
         // That a user and a password are stored, and nothing of them.
         credentials_stored: record.credentials_stored,
+        // What the engine's list of endings says of the name the file has, or is to have: the
+        // one place that knows which files run when they are opened. A file without a name
+        // yet is none of them.
+        runs_when_opened: runs_when_opened(&row.file_name),
+        hides_an_executable: hides_an_executable(&row.file_name),
     }
 }
 
@@ -98,6 +117,7 @@ fn entry(event: &EventRow) -> HistoryEntry {
         answer: said.answer,
         integrity: said.integrity,
         bytes: said.bytes.map(exact),
+        note: said.note,
     }
 }
 
@@ -105,7 +125,7 @@ fn entry(event: &EventRow) -> HistoryEntry {
 mod tests {
     use ipc_protocol::{
         AnswerKind, AttentionKind, ConflictPolicy, DigestOrigin, DownloadState, ErrorCode, HistoryKind,
-        IdentityStrength, IntegrityLevel, Priority, RangeSupport,
+        IdentityStrength, IntegrityLevel, NoteKind, Priority, RangeSupport,
     };
     use storage::{RequestedBy, SegmentRow};
 
@@ -424,6 +444,13 @@ mod tests {
                 HistoryKind::Answered,
                 Some(r#"{"attention":"file_exists","answer":"shrug"}"#),
             ),
+            // What the engine noted, and a note in a word of a build to come.
+            event(
+                9,
+                HistoryKind::Noted,
+                Some(r#"{"note":"server_digest_of_other_bytes"}"#),
+            ),
+            event(10, HistoryKind::Noted, Some(r#"{"note":"something_new"}"#)),
         ];
 
         let said = detail(&record, &history).history;
@@ -436,6 +463,7 @@ mod tests {
             answer: None,
             integrity: None,
             bytes: None,
+            note: None,
         };
         assert_eq!(
             said,
@@ -465,7 +493,98 @@ mod tests {
                 },
                 // An entry that cannot be read says when and what kind, and no half of the rest.
                 nothing(8, HistoryKind::Answered),
+                HistoryEntry {
+                    note: Some(NoteKind::ServerDigestOfOtherBytes),
+                    ..nothing(9, HistoryKind::Noted)
+                },
+                // A note this build cannot read is still a note, and says no more than that.
+                nothing(10, HistoryKind::Noted),
             ]
         );
+    }
+
+    #[test]
+    fn the_detail_says_what_the_name_of_the_file_says_about_opening_it() {
+        let named = |name: &str| {
+            let record = DownloadRecord {
+                row: DownloadRow {
+                    file_name: name.to_owned(),
+                    ..row()
+                },
+                segments: Vec::new(),
+                credentials_stored: false,
+            };
+            let said = detail(&record, &[]);
+            (said.runs_when_opened, said.hides_an_executable)
+        };
+        for (name, runs, hides) in [
+            ("film.mkv", false, false),
+            ("setup.exe", true, false),
+            ("Setup.MSI", true, false),
+            ("invoice.pdf.exe", true, true),
+            ("notes.exe.txt", false, false),
+            ("archive.tar.gz", false, false),
+            // A download whose file has no name yet has none that says anything.
+            ("", false, false),
+        ] {
+            assert_eq!(named(name), (runs, hides), "{name:?}");
+        }
+        // The two words are those of the engine's own list, and of no second one.
+        for name in ["setup.exe", "invoice.pdf.exe", "film.mkv", "run.ps1", "x.zip.lnk"] {
+            assert_eq!(
+                named(name),
+                (
+                    download_engine::naming::runs_when_opened(name),
+                    download_engine::naming::hides_an_executable(name)
+                ),
+                "{name}"
+            );
+        }
+        // And they are written, both, whatever they say.
+        let record = DownloadRecord {
+            row: row(),
+            segments: Vec::new(),
+            credentials_stored: false,
+        };
+        let written = serde_json::to_value(detail(&record, &[])).unwrap();
+        assert_eq!(written["runs_when_opened"], serde_json::json!(false));
+        assert_eq!(written["hides_an_executable"], serde_json::json!(false));
+    }
+
+    #[test]
+    fn the_counts_are_said_state_by_state_as_they_were_counted() {
+        let counted = StateCounts {
+            all: 66,
+            of_each: DownloadState::ALL
+                .iter()
+                .enumerate()
+                .map(|(place, state)| (*state, place as u64 + 1))
+                .collect(),
+        };
+        let said = counts(&counted);
+        assert_eq!(said.all, 66);
+        for (place, state) in DownloadState::ALL.iter().enumerate() {
+            assert_eq!(said.of(*state), place as u64 + 1, "{state}");
+        }
+        assert_eq!(
+            serde_json::to_value(said).unwrap(),
+            serde_json::json!({
+                "all": 66, "queued": 1, "connecting": 2, "downloading": 3, "waiting_retry": 4,
+                "needs_attention": 5, "paused": 6, "stopped": 7, "verifying": 8, "processing": 9,
+                "completed": 10, "failed": 11,
+            })
+        );
+        // Nothing on record, and a number no engine holds: said as what can be said.
+        let none = StateCounts {
+            all: 0,
+            of_each: Vec::new(),
+        };
+        assert_eq!(counts(&none), DownloadCounts::default());
+        let beyond = StateCounts {
+            all: u64::MAX,
+            of_each: vec![(DownloadState::Completed, u64::MAX)],
+        };
+        assert_eq!(counts(&beyond).all, MAX_SAFE_INTEGER);
+        assert_eq!(counts(&beyond).completed, MAX_SAFE_INTEGER);
     }
 }

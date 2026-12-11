@@ -3,4 +3,11 @@
 /**
  * Where the application keeps its own files. All of them are on this computer.
  */
-export type PathsInfo = { data_dir: string, logs_dir: string, cache_dir: string, database_file: string, };
+export type PathsInfo = { data_dir: string, logs_dir: string, cache_dir: string, database_file: string,
+/**
+ * The folder this system names for what its user downloads, where whoever hosts the
+ * engine has asked the system for it. It is a proposal for the interface to show: no
+ * download goes there unless a request or a setting names the folder. Left out where the
+ * system names none, or was not asked.
+ */
+downloads_dir?: string, };
