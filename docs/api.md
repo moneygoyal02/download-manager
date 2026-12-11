@@ -26,7 +26,7 @@ Both carry the same envelopes, defined once as Rust types in `ipc-protocol`. Typ
 
 Since step 12 of Phase 5A the envelopes have a third carrier, which belongs to neither stage: two streams of lines, the standard input and output of `dlm-engine serve` (section 1.10). It is for the program that starts the engine, a test or a script, and for nobody else: it has no endpoint, and nothing can connect to it.
 
-Stage A as built in Phase 3. The window may call five commands of the shell, and none of Tauri's own. The capability file grants exactly these, and `cargo xtask check-architecture` compares it with the list in the shell's build script.
+Stage A as built. The window may call six commands of the shell, and none of Tauri's own: the five of Phase 3 and, since step 2 of Phase 5B, one that loads its page again. The capability file grants exactly these, and `cargo xtask check-architecture` compares it with the list in the shell's build script; a test of the shell holds the commands that are handed to Tauri to the same list.
 
 | Command | Purpose |
 |---|---|
@@ -35,8 +35,9 @@ Stage A as built in Phase 3. The window may call five commands of the shell, and
 | `shell_frontend_ready` | The interface reports that it shows its first real state; used for the start-up timings |
 | `shell_diagnostics` | Says whether this run is an isolation self-test, and on which loopback port. In an ordinary run: no |
 | `shell_report_isolation` | Hands over the results of the isolation self-test. Refused in an ordinary run |
+| `shell_reload` | Has the shell load the page of this window again. It takes no argument. The engine is not told, and what it is doing goes on |
 
-Each window has its own session with the engine. The session ends when the page reloads or the window closes, so a reloaded page starts from a clean handshake.
+Each window has its own session with the engine. The session ends when the page reloads or the window closes, so a reloaded page starts from a clean handshake: it shakes hands, subscribes and reads everything anew, and holds no subscription the page before it made. A page that kept the session would be refused its handshake, since a session shakes hands once; the end-to-end script loads the page again in the built program and holds both (`scripts\desktop-e2e.ps1`).
 
 ### 1.2 Framing (Stage B)
 

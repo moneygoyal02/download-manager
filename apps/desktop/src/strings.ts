@@ -70,5 +70,10 @@ export const strings = {
       "The engine could not read its database when it started. It moved the file aside and runs on a new, empty one: the earlier list of downloads and the earlier settings are not in use. Downloaded files are where they were.",
     localOnly:
       "These are the application's own files. They stay on this computer. Downloaded files are separate and go to the folder you choose.",
+    reloadHeading: "This window",
+    reloadNote:
+      "If this window shows something that is out of date, its page can be loaded again. The engine is not stopped for it, and downloads go on.",
+    reload: "Load the interface again",
+    reloadFailed: (message: string) => `The interface could not be loaded again. ${message}`,
   },
 } as const;

@@ -26,6 +26,15 @@
     The raw numbers are written as CSV and JSON files. The window opens and closes several times.
     No elevation is needed. With the defaults the whole run takes about 40 minutes.
 
+    Every run of the program keeps to a folder of this script's own, below
+    target\tmp\desktop-runs (see scripts\smoke-test.ps1): the settings are the defaults of a new
+    data folder, whatever the user has set, and the application's folder of the user is not used.
+    The first start, which is not counted, is the one that makes the profile of the WebView; the
+    starts that are measured find it there, as every start after the first does on a user's
+    machine. With -CompareWith each build has a folder of its own, since two builds cannot be
+    expected to read each other's database; a build from before the argument that keeps a run to
+    its folder cannot be compared this way, and is not started.
+
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\measure.ps1
 
@@ -63,6 +72,9 @@ if ([Environment]::GetEnvironmentVariable($argumentsVariable)) {
     throw "$argumentsVariable is set. The WebView would not be the one the program starts on its own. Clear it first."
 }
 Assert-ProgramNotRunning
+# What the application's folder of the user looks like before anything is started.
+$ownBefore = Get-OwnFolderState
+$folders = New-RunFolders -Name "measure"
 
 $megabyte = 1024 * 1024
 $sampleEverySeconds = 30
@@ -332,6 +344,33 @@ function Stop-ProgramAndWait {
     }
 }
 
+# Stops with a complaint unless a run that has just started keeps its database in the folder it
+# was given: numbers of a run on other folders are not the numbers of this script.
+function Assert-RunKeepsToItsFolder {
+    param([Parameter(Mandatory)][string]$Folder)
+    if (-not (Test-Path -LiteralPath (Join-Path $Folder "data\dlm.sqlite3"))) {
+        Stop-ProgramQuietly
+        throw "The program did not make its database in the folder of the run: $(Hide-UserFolder $Folder)"
+    }
+}
+
+# What is said when the script is done: whether the application's folder of the user is as it
+# was, and the folder of the runs removed. Returns the exit code of the script.
+function Complete-Runs {
+    $ownAfter = Get-OwnFolderState
+    $null = Wait-WebViewEnded
+    if ($ownAfter -ne $ownBefore) {
+        Write-Host "FAIL  the application's folder of the user is not as it was before this run"
+        Write-Host "        before: $ownBefore"
+        Write-Host "        after:  $ownAfter"
+        Write-Host "the folder of this run is kept: $(Hide-UserFolder $folders)"
+        return 1
+    }
+    Write-Host "the application's folder of the user is as it was before this run"
+    Remove-RunFolders
+    return 0
+}
+
 # --- What is being measured, and on what -----------------------------------------------------------
 
 $programPath = Get-ProgramPath
@@ -369,6 +408,7 @@ $environment = [ordered]@{
     settle_seconds_before_idle   = $SettleSeconds
     idle_minutes_per_state       = $IdleMinutes
     network_log_minutes          = $NetworkLogMinutes
+    run_folders                  = "a folder of this run's own below target/tmp/desktop-runs; the settings are the defaults of a new data folder"
     note                         = "Other programs were running on this machine while it was measured."
 }
 
@@ -377,10 +417,18 @@ $environment = [ordered]@{
 if ($CompareWith) {
     $otherPath = (Resolve-Path -LiteralPath $CompareWith).Path
     $otherFile = Get-Item -LiteralPath $otherPath
+    # Said before anything is started: a build from before `--folders` would pass the argument
+    # over and run on the folders of the user. Start-Program refuses it as well.
+    if (-not (Test-ProgramKnowsFolders -Path $otherPath)) {
+        Remove-RunFolders
+        throw "The other build was made before the argument that keeps a run to a folder of its own (--folders). Started by this script it would run on the folders of the user, so it is not started, and cannot be compared this way."
+    }
     $builds = [ordered]@{
         "as built"        = $programPath
         "the other build" = $otherPath
     }
+    # Each build keeps to a folder of its own inside the folder of this run.
+    $below = @{ "as built" = "as-built"; "the other build" = "the-other-build" }
     $environment.other_build = $otherPath
     $environment.other_build_bytes = $otherFile.Length
     $environment.other_build_sha256 = (Get-FileHash -LiteralPath $otherPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -399,12 +447,13 @@ if ($CompareWith) {
             Remove-Item -LiteralPath $reportPath -ErrorAction SilentlyContinue
             $launched = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
             $watch = [Diagnostics.Stopwatch]::StartNew()
-            $program = Start-Program -Path $path -Diagnostics -Arguments @("--timing-report", $reportPath)
+            $program = Start-Program -Path $path -Below $below[$build] -Arguments @("--timing-report", $reportPath)
             $window = Wait-MainWindow -ProcessId $program.Id
             $windowSeen = $watch.ElapsedMilliseconds
             if ($null -eq $window) {
                 throw "The window of '$build' did not appear."
             }
+            Assert-RunKeepsToItsFolder -Folder (Join-Path $folders $below[$build])
             $written = Wait-Until -TimeoutMilliseconds 20000 -IntervalMilliseconds 25 -Condition { Test-Path -LiteralPath $reportPath }
             if (-not $written) {
                 throw "'$build' did not write its timings."
@@ -419,7 +468,7 @@ if ($CompareWith) {
                 }
             }
             # Each build is asked to quit by itself.
-            $request = Start-Program -Path $path -Arguments @("--quit")
+            $request = Start-Program -Path $path -Below $below[$build] -Arguments @("--quit")
             if (-not $request.WaitForExit(10000)) {
                 throw "The quit request to '$build' did not finish."
             }
@@ -459,7 +508,7 @@ if ($CompareWith) {
     }
     Write-Json -Value ([ordered]@{ environment = $environment; startup = $compared }) -Path (Join-Path $OutputFolder "startup-compared.json")
     Write-Host "written to $($OutputFolder | Hide-UserFolder)"
-    exit 0
+    exit (Complete-Runs)
 }
 
 # --- Start-up ---------------------------------------------------------------------------------------
@@ -471,12 +520,13 @@ for ($run = 0; $run -le $Starts; $run++) {
     Remove-Item -LiteralPath $reportPath -ErrorAction SilentlyContinue
     $launched = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
     $watch = [Diagnostics.Stopwatch]::StartNew()
-    $program = Start-Program -Diagnostics -Arguments @("--timing-report", $reportPath)
+    $program = Start-Program -Arguments @("--timing-report", $reportPath)
     $window = Wait-MainWindow -ProcessId $program.Id
     $windowSeen = $watch.ElapsedMilliseconds
     if ($null -eq $window) {
         throw "The window did not appear."
     }
+    Assert-RunKeepsToItsFolder -Folder $folders
     $written = Wait-Until -TimeoutMilliseconds 20000 -IntervalMilliseconds 25 -Condition { Test-Path -LiteralPath $reportPath }
     if (-not $written) {
         throw "The program did not write its timings."
@@ -538,7 +588,7 @@ try {
         throw "The WebView's processes did not end when the window was closed."
     }
     if (@(Get-RunningPrograms).Count -ne 1) {
-        throw "The program did not stay in the tray. Is the close button set to quit?"
+        throw "The program did not stay in the tray, as it does with the settings of a new data folder."
     }
     Start-Sleep -Seconds 15
     $idle.Add((Measure-Idle -State "closed to tray" -RootId $program.Id -Minutes $IdleMinutes -Samples $samples))
@@ -629,6 +679,7 @@ if ($null -ne $network) {
     }
 }
 Write-Host ""
-Write-Host "written: $(Join-Path $OutputFolder 'measurements.json')"
-Write-Host "written: $(Join-Path $OutputFolder 'startup.csv')"
-Write-Host "written: $(Join-Path $OutputFolder 'idle-samples.csv')"
+Write-Host "written: $(Join-Path $OutputFolder 'measurements.json' | Hide-UserFolder)"
+Write-Host "written: $(Join-Path $OutputFolder 'startup.csv' | Hide-UserFolder)"
+Write-Host "written: $(Join-Path $OutputFolder 'idle-samples.csv' | Hide-UserFolder)"
+exit (Complete-Runs)

@@ -78,18 +78,6 @@ function Remove-ScratchFolder {
     }
 }
 
-# One argument as Windows programs expect to find it on their command line.
-function ConvertTo-QuotedArgument {
-    param([Parameter(Mandatory)][AllowEmptyString()][string]$Argument)
-    if ($Argument -ne "" -and $Argument -notmatch '[\s"]') {
-        return $Argument
-    }
-    # Backslashes count double in front of a quotation mark, and in front of the closing one.
-    $escaped = $Argument -replace '(\\*)"', '$1$1\"'
-    $escaped = $escaped -replace '(\\+)$', '$1$1'
-    return '"' + $escaped + '"'
-}
-
 # Makes sure that a program this script starts finds on its standard input what the script
 # writes there, and nothing in front of it.
 #

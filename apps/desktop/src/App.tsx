@@ -13,7 +13,7 @@ const VIEWS: readonly View[] = ["downloads", "diagnostics"];
 
 export interface AppProps {
   store: AppStore;
-  shell: Pick<ShellBridge, "frontendReady">;
+  shell: Pick<ShellBridge, "frontendReady" | "reload">;
   interfaceVersion: string;
 }
 
@@ -84,7 +84,11 @@ export function App({ store, shell, interfaceVersion }: AppProps) {
               <p className="mt-2 text-content-muted">{strings.downloads.emptyBody}</p>
             </section>
           ) : (
-            <DiagnosticsPanel engine={engine} interfaceVersion={interfaceVersion} />
+            <DiagnosticsPanel
+              engine={engine}
+              interfaceVersion={interfaceVersion}
+              onReload={() => shell.reload()}
+            />
           )}
         </main>
       </div>

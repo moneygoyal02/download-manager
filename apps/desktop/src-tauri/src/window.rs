@@ -72,7 +72,17 @@ fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             let state = window.state::<ShellState>();
             match payload.event() {
                 // A page that loads again must not inherit the session of the page before it.
-                PageLoadEvent::Started => state.bridge.end_session(window.label()),
+                // The first page of a window finds no session to end; a later one does, and the
+                // log says so: it is how a test tells that the page it sees is a new one that
+                // had to shake hands again (`scripts/desktop-e2e.ps1`).
+                PageLoadEvent::Started => {
+                    if state.bridge.end_session(window.label()) {
+                        tracing::info!(
+                            window = window.label(),
+                            "a page was loaded over another one, whose session with the engine has ended"
+                        );
+                    }
+                }
                 PageLoadEvent::Finished => state.timeline.mark(Moment::PageLoaded),
             }
         });

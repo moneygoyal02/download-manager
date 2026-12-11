@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main",
-  "description": "What the main window may ask of the shell: the bridge to the engine and the shell's own diagnostics. It grants none of Tauri's own APIs: no window, file, shell, network or event access.",
+  "description": "What the main window may ask of the shell: the bridge to the engine, the shell's own diagnostics, and to have its page loaded again. It grants none of Tauri's own APIs: no window, file, shell, network or event access.",
   "local": true,
   "windows": ["main"],
   "permissions": [
@@ -9,6 +9,7 @@
     "allow-engine-subscribe",
     "allow-shell-frontend-ready",
     "allow-shell-diagnostics",
-    "allow-shell-report-isolation"
+    "allow-shell-report-isolation",
+    "allow-shell-reload"
   ]
 }

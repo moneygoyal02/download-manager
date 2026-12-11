@@ -1,0 +1,24 @@
+ok    the patience this run was told is the patience its waits have  (told: 1; a wait of one second lasts up to 1000 ms)
+ok    the test server listens on the loopback interface and says what it serves  (1048576 bytes at 127.0.0.1:64933)
+ok    the program starts and shows its window  (353 ms)
+ok    the interface connects to the engine  (Engine: connected, version 0.1.0, protocol 1, 947 ms after the start)
+ok    the engine names its database, its data, its log and its cache in the folder of this run  (target\tmp\desktop-runs\e2e-c0017f5e\data\dlm.sqlite3)
+ok    it names nothing in the application's folder of the user
+ok    the settings are at their defaults, as in every new data folder
+ok    a setting is changed through the window, and shown once the engine has confirmed it
+ok    before it is loaded again, the page shows its second view
+ok    loaded again, the page begins in its first view and connects to the engine again  (320 ms)
+ok    the program went on through it: the same process, and one of it
+ok    the new page shows the setting that was changed: it has read it from the engine
+ok    --quit ends the program within 10 s, with exit code 0  (69 ms)
+ok    no process is left behind
+ok    the program's log is in the folder of this run, and says that the run was given one  (lines in the log: 19)
+ok    it says once that a page was loaded over another one, whose session with the engine ended  (times it says so: 1)
+ok    the program wrote its delivery report when it ended
+ok    the report says that the page asked for its events twice: once each time it was loaded  (times it asked: 2)
+ok    and that the one event there was, the changed setting, was handed to the window  (handed over: 1; not handed over: 0)
+ok    nothing else was sent to the window: it follows no download yet
+ok    every event that was handed over has its second, within the time the program ran  (seconds with an event: 1)
+ok    the test server was asked for nothing: the program has no download on record  (0 requests on 0 connections)
+ok    the application's folder of the user is as it was before this run  (240 files in 74 folders: none was added and none written)
+end-to-end test: passed (23 checks)

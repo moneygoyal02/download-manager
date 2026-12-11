@@ -27,6 +27,11 @@
 
     The program's window opens once while this runs. No elevation is needed.
 
+    The run keeps to a folder of this test's own, below target\tmp\desktop-runs (see
+    scripts\smoke-test.ps1): the WebView that is tested starts with a profile it has never used,
+    as on a machine that runs the program for the first time. The application's folder of the
+    user is not used, and the test says at its end whether it is as it was.
+
     -Patience makes every wait that many times as long, for a machine that is slower than a
     developer's (see scripts\smoke-test.ps1). When the page does not report, the test says what it
     can find out from outside about the program, and prints what the program wrote to its own log.
@@ -146,7 +151,11 @@ function Write-Items {
 }
 
 $checks = New-CheckList
+Add-PatienceCheck $checks $PSBoundParameters
 Assert-ProgramNotRunning
+# What the application's folder of the user looks like before anything is started.
+$ownBefore = Get-OwnFolderState
+$folders = New-RunFolders -Name "isolation"
 # Named before anything can fail, for what is said about a run that stopped early.
 $program = $null
 $window = $null
@@ -187,7 +196,7 @@ try {
         [Environment]::SetEnvironmentVariable($argumentsVariable, ("$argumentsFromOutside $logArgument").Trim())
     }
     try {
-        $program = Start-Program -Diagnostics -Arguments @(
+        $program = Start-Program -Arguments @(
             "--isolation-test", "$port",
             "--isolation-report", $ReportPath
         )
@@ -196,6 +205,11 @@ try {
     }
     $window = Wait-MainWindow -ProcessId $program.Id
     Add-Check $checks "the program starts in its diagnostic mode" ($null -ne $window)
+    $kept = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+        (Test-Path -LiteralPath (Join-Path $folders "data\dlm.sqlite3")) -and
+        (Test-Path -LiteralPath (Join-Path $folders "cache\webview\EBWebView"))
+    }
+    Add-Check $checks "it keeps its database and the files of its WebView in the folder of this run" ([bool]$kept)
 
     # While the page works through its attempts, keep taking whatever reaches the listeners.
     $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -325,6 +339,8 @@ try {
     $udp.Close()
 }
 
+Add-OwnFolderCheck $checks $ownBefore
+
 Write-Host "report: $ReportPath"
 if ($NetworkLog) {
     Write-Host "network log: $networkLogPath"
@@ -332,5 +348,9 @@ if ($NetworkLog) {
 $exitCode = Complete-CheckList $checks "page isolation self-test"
 if ($exitCode -ne 0) {
     Write-ProgramLog -Since $startedAt
+    Write-Host "the folder of this run is kept: $(Hide-UserFolder $folders)"
+} else {
+    $null = Wait-WebViewEnded
+    Remove-RunFolders
 }
 exit $exitCode

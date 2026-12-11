@@ -6,11 +6,25 @@
 use ipc_protocol::EventEnvelope;
 use serde::Serialize;
 use serde_json::Value;
-use tauri::ipc::Channel;
+use tauri::ipc::{Channel, Invoke};
 use tauri::{Manager, Runtime, WebviewWindow};
 
 use crate::diagnostics::{Moment, ProbeResult};
 use crate::shell::ShellState;
+
+/// Every command, as Tauri is handed them: the same names as in `build.rs`, which a test below
+/// holds this list to. The program and the tests use this one list, so that a test asks for
+/// what the window would reach.
+pub fn handler<R: Runtime>() -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        engine_request,
+        engine_subscribe,
+        shell_frontend_ready,
+        shell_diagnostics,
+        shell_report_isolation,
+        shell_reload,
+    ]
+}
 
 /// Carries one request envelope to the engine and returns the response envelope.
 #[tauri::command]
@@ -67,6 +81,17 @@ pub fn shell_report_isolation<R: Runtime>(
         .map_err(|error| error.to_string())
 }
 
+/// Loads the page of this window again: a way out for a page that shows something stale, short
+/// of starting the program again (docs/phase-5b-plan.md, section 4.10).
+///
+/// The page that is loaded begins with nothing of the page before it. Its session with the engine
+/// ends as the load starts (`window`), and the new page shakes hands and reads everything anew.
+/// The engine, and every download in it, goes on as if nothing had happened: it is not told.
+#[tauri::command]
+pub fn shell_reload<R: Runtime>(window: WebviewWindow<R>) -> Result<(), String> {
+    window.reload().map_err(|error| error.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     //! The commands, called the way the page calls them: through Tauri's message layer, with the
@@ -96,13 +121,7 @@ mod tests {
     impl Program {
         fn started_with(folder: test_support::TempDir, launch: &Launch) -> Self {
             let app = mock_builder()
-                .invoke_handler(tauri::generate_handler![
-                    engine_request,
-                    engine_subscribe,
-                    shell_frontend_ready,
-                    shell_diagnostics,
-                    shell_report_isolation,
-                ])
+                .invoke_handler(handler())
                 .manage(ShellState::new(
                     None,
                     launch,
@@ -194,6 +213,7 @@ mod tests {
             ("engine_request", hello_request()),
             ("shell_diagnostics", json!({})),
             ("shell_frontend_ready", json!({})),
+            ("shell_reload", json!({})),
         ] {
             let refused = call(&other, BUNDLED_INTERFACE, command, arguments).unwrap_err();
             assert!(
@@ -297,6 +317,42 @@ mod tests {
         let written: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
         assert_eq!(written["port"], 49152);
         assert_eq!(written["results"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_main_window_may_have_its_page_loaded_again_and_no_other_page_may_ask() {
+        let program = Program::started();
+        let main = program.window(MAIN);
+
+        // The runtime of the tests has no page to load. What is held here is that the command
+        // exists, is granted to the page of the main window, and to that page alone;
+        // `scripts/desktop-e2e.ps1` presses the button in the built program and sees the new page.
+        let answer = call(&main, BUNDLED_INTERFACE, "shell_reload", json!({}));
+        assert_eq!(answer, Ok(Value::Null));
+
+        let refused = call(&main, "https://example.org", "shell_reload", json!({})).unwrap_err();
+        assert!(refused.to_string().contains("not allowed"), "{refused}");
+    }
+
+    #[test]
+    fn every_command_the_build_declares_is_one_the_window_can_reach() {
+        let program = Program::started();
+        let main = program.window(MAIN);
+
+        // A command that is declared and granted but not handed to Tauri would be refused as
+        // unknown; one that is handed over but not granted, as not allowed. Each is asked for
+        // with no arguments: an answer or a complaint about the arguments both show that the
+        // request got as far as the command.
+        let declared: Vec<&str> = env!("DLM_SHELL_COMMANDS").split(',').collect();
+        assert!(declared.contains(&"engine_request"), "{declared:?}");
+        for command in declared {
+            let answer = call(&main, BUNDLED_INTERFACE, command, json!({}));
+            let said = match &answer {
+                Ok(value) | Err(value) => value.to_string(),
+            };
+            assert!(!said.contains("not allowed"), "{command}: {said}");
+            assert!(!said.contains("not found"), "{command}: {said}");
+        }
     }
 
     #[test]

@@ -12,9 +12,13 @@ const COMMANDS: &[&str] = &[
     "shell_frontend_ready",
     "shell_diagnostics",
     "shell_report_isolation",
+    "shell_reload",
 ];
 
 fn main() {
+    // The list goes to the shell's own tests as well, which hold the commands that are handed to
+    // Tauri to it (`commands.rs`).
+    println!("cargo:rustc-env=DLM_SHELL_COMMANDS={}", COMMANDS.join(","));
     let manifest = tauri_build::AppManifest::new().commands(COMMANDS);
     let attributes = tauri_build::Attributes::new().app_manifest(manifest);
     tauri_build::try_build(attributes).expect("the Tauri build step failed");

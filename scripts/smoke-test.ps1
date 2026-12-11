@@ -12,7 +12,13 @@
     runs, and the test opens no connection and needs no network.
 
     The program's window opens and closes several times while this runs. Nothing is installed and
-    no elevation is needed. The test changes the two settings and puts them back.
+    no elevation is needed.
+
+    Every run of the program keeps to a folder of this test's own, below target\tmp\desktop-runs:
+    the program is started with its diagnostic argument --folders, and has its database, its log
+    and the files of its WebView there. The settings the test changes are those of that folder.
+    The application's folder of the user is not used, and the test says at its end whether it is
+    as it was. A test that passes removes its folder; one that fails keeps it and says where it is.
 
     What it cannot check: that the tray icon is visible, and how the themes look.
 
@@ -43,17 +49,15 @@ Set-Patience $Patience
 
 $startedAt = [DateTime]::UtcNow
 $checks = New-CheckList
+Add-PatienceCheck $checks $PSBoundParameters
 $configuration = Get-ShellConfiguration
-$databaseFile = Join-Path (Get-ApplicationFolder) "data\dlm.sqlite3"
+Assert-ProgramNotRunning
+# What the application's folder of the user looks like before anything is started.
+$ownBefore = Get-OwnFolderState
+$folders = New-RunFolders -Name "smoke"
+$databaseFile = Join-Path $folders "data\dlm.sqlite3"
 # The file that carries the lock of the data folder: one engine at a time works on it.
-$lockFile = Join-Path (Get-ApplicationFolder) "data\engine.lock"
-
-function Wait-EngineStatus {
-    param($Window)
-    return Wait-Until -TimeoutMilliseconds 15000 -IntervalMilliseconds 100 -Condition {
-        Get-PageTexts -Window $Window | Where-Object { $_ -like "Engine: connected*" } | Select-Object -First 1
-    }
-}
+$lockFile = Join-Path $folders "data\engine.lock"
 
 # Whether a program holds the lock of the data folder: the lock is the system's, on the file that
 # carries it, and a second attempt to take it fails at once while it is held. If nobody holds it the
@@ -75,31 +79,28 @@ function Test-DataFolderLocked {
     }
 }
 
-function Open-Settings {
-    param($Window)
-    Invoke-PageButton -Window $Window -Name "Settings"
-    $ready = Wait-PageElement -Window $Window -Name "Follow the system" -Kind "RadioButton"
-    if ($null -eq $ready) {
-        throw "The settings dialog did not open."
-    }
-}
-
-function Close-Settings {
-    param($Window)
-    Invoke-PageButton -Window $Window -Name "Close"
-    $closed = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
-        -not (Find-PageElement -Window $Window -Name "Follow the system" -Kind "RadioButton")
-    }
-    if (-not $closed) {
-        throw "The settings dialog did not close."
-    }
-}
-
-Assert-ProgramNotRunning
 # Named before anything can fail, for what is said about a run that stopped early.
 $program = $null
 $window = $null
 try {
+    # --- A run that is not told which folder to keep to --------------------------------------
+    # `--folders` twice: once as every run of this test has it, and once more without a folder
+    # that is named by its whole path. Such a launch must do nothing at all. If it went on, it
+    # would go on in the folders of the user, which is what the argument is there to prevent.
+    $refused = Start-Program -Arguments @("--folders", "not-a-whole-path")
+    $refusedExited = $refused.WaitForExit((Get-Patient 10000))
+    $refusedCode = "none: it was still running"
+    if ($refusedExited) {
+        $refusedCode = "$($refused.ExitCode)"
+    }
+    Add-Check $checks "told to keep to a folder, and not told which, the program does not start" (
+        $refusedExited -and $refused.ExitCode -eq 2 -and @(Get-RunningPrograms).Count -eq 0) "exit code $refusedCode"
+    Add-Check $checks "and it has made nothing in the folder of this run" (
+        @(Get-ChildItem -LiteralPath $folders -Force).Count -eq 0)
+    if (-not $refusedExited) {
+        throw "A launch that had to be refused is running."
+    }
+
     # --- Start -------------------------------------------------------------------------------
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $program = Start-Program
@@ -133,11 +134,18 @@ try {
     $reported = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
         Get-PageTexts -Window $window | Where-Object { $_ -like "*dlm.sqlite3" } | Select-Object -First 1
     }
-    Add-Check $checks "diagnostics report the database in the application's own folder" ($reported -eq $databaseFile) "$reported"
-    Add-Check $checks "that folder is not a roaming or synchronised one" ("$reported" -notmatch "Roaming|OneDrive")
+    Add-Check $checks "diagnostics report the database in the folder this run was given" ($reported -eq $databaseFile) "$reported"
     Add-Check $checks "the database file exists where the engine says it is" (Test-Path -LiteralPath $databaseFile)
     # What the engine with downloads says about itself, as the panel shows it.
     $said = Get-PageTexts -Window $window
+    $named = @("data", "logs", "cache" | Where-Object { $said -contains (Join-Path $folders $_) })
+    Add-Check $checks "the folders it names for its data, its log and its cache are in that folder too" (
+        $named.Count -eq 3) "named there: $($named -join ', ')"
+    $own = Get-ApplicationFolder
+    $ofTheUser = @($said | Where-Object { "$_".StartsWith($own, [StringComparison]::OrdinalIgnoreCase) })
+    Add-Check $checks "it names nothing in the application's folder of the user" ($ofTheUser.Count -eq 0)
+    Add-Check $checks "the WebView keeps its files in the folder of this run" (
+        Test-Path -LiteralPath (Join-Path $folders "cache\webview\EBWebView"))
     Add-Check $checks "diagnostics list the downloads among what the engine can do" ($said -contains "settings, downloads")
     Add-Check $checks "diagnostics report the download engine as part of the program" (
         ($said -contains "Download engine") -and ($said -contains "Part of this program"))
@@ -150,14 +158,14 @@ try {
     Add-Check $checks "the engine holds the lock of its data folder while the program runs" (Test-DataFolderLocked)
     Invoke-PageButton -Window $window -Name "Downloads"
 
-    # --- The settings must be at their defaults for the rest of the test ----------------------
+    # --- A new data folder begins with the default settings ----------------------------------
     Open-Settings -Window $window
     $atDefaults = (Test-PageOptionSelected -Window $window -Name "Follow the system") -and
         (Test-PageOptionSelected -Window $window -Name "Keep running in the tray")
-    Add-Check $checks "the settings are at their defaults" $atDefaults
+    Add-Check $checks "the settings are at their defaults, as in every new data folder" $atDefaults
     Close-Settings -Window $window
     if (-not $atDefaults) {
-        throw "Restore the default settings (or run scripts\clean-dev-data.ps1) and run this test again."
+        throw "The settings of a new data folder are not the defaults; the rest of the test depends on them."
     }
 
     # --- Close to the tray -------------------------------------------------------------------
@@ -216,12 +224,7 @@ try {
         (Test-PageOptionSelected -Window $window -Name "Quit the application")
     }
     Add-Check $checks "both settings are still in place after a restart" ([bool]$persisted)
-
-    Select-PageOption -Window $window -Name "Follow the system"
-    Select-PageOption -Window $window -Name "Keep running in the tray"
-    $restored = (Test-PageOptionSelected -Window $window -Name "Follow the system") -and
-        (Test-PageOptionSelected -Window $window -Name "Keep running in the tray")
-    Add-Check $checks "the default settings are restored" $restored
+    # Nothing is put back: the settings are those of this run's folder, which is removed.
     Close-Settings -Window $window
 
     # --- Quit --------------------------------------------------------------------------------
@@ -256,8 +259,16 @@ try {
     Stop-ProgramQuietly
 }
 
+# Everything above ran on the folder of this test. The application's folder of the user must be
+# what it was before: not made if it was not there, and no file in it written.
+Add-OwnFolderCheck $checks $ownBefore
+
 $exitCode = Complete-CheckList $checks "smoke test"
 if ($exitCode -ne 0) {
     Write-ProgramLog -Since $startedAt
+    Write-Host "the folder of this run is kept: $(Hide-UserFolder $folders)"
+} else {
+    $null = Wait-WebViewEnded
+    Remove-RunFolders
 }
 exit $exitCode

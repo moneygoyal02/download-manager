@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::report::Check;
 use crate::sources::{PLACEHOLDERS, rust_code_only};
-use crate::workspace::Workspace;
+use crate::workspace::{Workspace, line_of};
 
 const SHELL: &str = "dlm-desktop";
 const SOURCES: &str = "apps/desktop/src-tauri/src/";
@@ -21,6 +21,7 @@ const CAPABILITY: &str = "apps/desktop/src-tauri/capabilities/main.json";
 const BUILD_SCRIPT: &str = "apps/desktop/src-tauri/build.rs";
 const WINDOW: &str = "apps/desktop/src-tauri/src/window.rs";
 const PLATFORM: &str = "apps/desktop/src-tauri/src/platform.rs";
+const FOLDERS: &str = "apps/desktop/src-tauri/src/folders.rs";
 
 /// The one window, and the one capability that belongs to it.
 const MAIN: &str = "main";
@@ -56,6 +57,35 @@ const CREATORS: &[&str] = &[
 /// The call that starts the WebView with nowhere to go, and the setting it is made with.
 const ISOLATION: &str = "platform::isolate(";
 const WEBVIEW_ARGUMENTS: &str = "additional_browser_args";
+
+/// Names through which a program asks the system where its user keeps things: the two functions
+/// of `platform-services`, the types of the crate behind them, and Tauri's own answers. Only
+/// `folders.rs` may use one. The folders of an `AppPaths` that was handed on, such as `cache_dir`,
+/// are not among them: reading those asks nobody.
+const USER_FOLDER_NAMES: &[&str] = &[
+    "AppPaths::resolve",
+    "user_downloads_dir",
+    "BaseDirs",
+    "UserDirs",
+    "ProjectDirs",
+    "PathResolver",
+    "BaseDirectory",
+    "home_dir",
+    "download_dir",
+    "document_dir",
+    "desktop_dir",
+    "data_local_dir",
+    "local_data_dir",
+    "app_data_dir",
+    "app_local_data_dir",
+    "app_config_dir",
+    "app_cache_dir",
+    "app_log_dir",
+];
+
+/// The call through which Tauri's answers are reached: `Manager::path`. Outside the tests the
+/// shell calls nothing else by this name; if it ever has to, this rule is where that is said.
+const TAURI_PATHS: &str = ".path(";
 
 type Policy = BTreeMap<String, BTreeSet<String>>;
 
@@ -175,6 +205,75 @@ pub fn webview(workspace: &Workspace) -> Check {
     }
     check.note(format!("{files} source files of the shell"));
     check
+}
+
+/// The shell asks the system for the folders of its user in one file, `folders.rs`, where a run
+/// that was given a folder of its own asks for none of them (docs/phase-5b-plan.md, section
+/// 4.10). The tests of that file say so of its one function; this rule makes that hold for the
+/// whole shell, so that a test run cannot be answered with a folder of the user from anywhere
+/// else.
+pub fn folders(workspace: &Workspace) -> Check {
+    let mut check = Check::new("the shell asks the system for a folder of the user in one place");
+    let mut files = 0;
+    let mut in_place = 0;
+
+    for path in workspace.files_ending_with(&[".rs"]) {
+        if !path.starts_with(SOURCES) {
+            continue;
+        }
+        let Some(source) = workspace.read(path) else {
+            continue;
+        };
+        files += 1;
+        let code = without_test_modules(&rust_code_only(&source));
+        let questions = user_folder_questions(&code);
+        if path == FOLDERS {
+            in_place += questions.len();
+            continue;
+        }
+        for (line, name) in questions {
+            check.problem(format!(
+                "{path}:{line}: `{name}` asks the system for a folder of the user outside {FOLDERS}; a run \
+                 that was given a folder of its own would use the user's all the same"
+            ));
+        }
+    }
+
+    if in_place == 0 {
+        check.problem(format!(
+            "{FOLDERS} asks the system for no folder; if the questions have moved, this rule has to \
+             move with them"
+        ));
+    }
+    check.note(format!(
+        "{files} source files of the shell; the system is asked in {in_place} places, all in {FOLDERS}"
+    ));
+    check
+}
+
+/// Where `code` asks the system for a folder of the user: the line, and what it asks through.
+///
+/// `code` must already be free of comments, literals and test modules.
+fn user_folder_questions(code: &str) -> Vec<(usize, &'static str)> {
+    let mut found: Vec<(usize, &'static str)> = Vec::new();
+    for name in USER_FOLDER_NAMES {
+        for (position, _) in code.match_indices(name) {
+            let before = code[..position].chars().next_back();
+            let after = code[position + name.len()..].chars().next();
+            let part_of_a_longer_name = [before, after]
+                .into_iter()
+                .flatten()
+                .any(|character| character.is_alphanumeric() || character == '_');
+            if !part_of_a_longer_name {
+                found.push((line_of(code, position), name));
+            }
+        }
+    }
+    for (position, _) in code.match_indices(TAURI_PATHS) {
+        found.push((line_of(code, position), "path()"));
+    }
+    found.sort_unstable();
+    found
 }
 
 /// How often `name` occurs in `code` as a name of its own, not as the end of a longer one.
@@ -621,6 +720,37 @@ mod tests {
         let script = "/// Every command.\nconst COMMANDS: &[&str] = &[\n    \"engine_request\",\n    \"shell_diagnostics\",\n];\n\nfn main() {\n    println!(\"not a command\");\n}\n";
         assert_eq!(declared_commands(script), ["engine_request", "shell_diagnostics"]);
         assert!(declared_commands("fn main() {}").is_empty());
+    }
+
+    #[test]
+    fn every_way_of_asking_the_system_for_a_folder_of_the_user_is_found() {
+        let code = "fn start() {\n    let own = AppPaths::resolve(&identity);\n    \
+                    config.downloads_dir = platform_services::user_downloads_dir();\n    \
+                    let theirs = app.path().download_dir();\n    \
+                    let base = directories::BaseDirs::new();\n}\n";
+        assert_eq!(
+            user_folder_questions(code),
+            [
+                (2, "AppPaths::resolve"),
+                (3, "user_downloads_dir"),
+                (4, "download_dir"),
+                (4, "path()"),
+                (5, "BaseDirs"),
+            ]
+        );
+    }
+
+    #[test]
+    fn folders_that_were_handed_on_are_not_questions_to_the_system() {
+        let code = "use std::path::{Path, PathBuf};\n\nfn start(folders: RunFolders) {\n    \
+                    let scratch = folders.own.cache_dir.clone();\n    \
+                    config.downloads_dir = folders.downloads;\n    \
+                    let log = logging::init(&folders.own.logs_dir);\n    \
+                    let webview: Option<&Path> = state.webview_folder();\n    \
+                    let ours = my_user_downloads_dir_of_the_run();\n    \
+                    let other = SomeAppPaths::resolve_all();\n}\n";
+        let found = user_folder_questions(code);
+        assert!(found.is_empty(), "{found:?}");
     }
 
     #[test]

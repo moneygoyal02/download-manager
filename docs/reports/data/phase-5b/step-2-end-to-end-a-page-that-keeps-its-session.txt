@@ -1,0 +1,91 @@
+ok    the test server listens on the loopback interface and says what it serves  (1048576 bytes at 127.0.0.1:63208)
+ok    the program starts and shows its window  (1043 ms)
+ok    the interface connects to the engine  (Engine: connected, version 0.1.0, protocol 1, 1272 ms after the start)
+ok    the engine names its database, its data, its log and its cache in the folder of this run  (target\tmp\desktop-runs\e2e-ca3bfe9c\data\dlm.sqlite3)
+ok    it names nothing in the application's folder of the user
+ok    the settings are at their defaults, as in every new data folder
+ok    a setting is changed through the window, and shown once the engine has confirmed it
+ok    before it is loaded again, the page shows its second view
+FAIL  loaded again, the page begins in its first view and connects to the engine again  (15092 ms)
+        what is known from outside about a page that could not be read:
+          the program is running
+          the processes of its WebView: 1 x webview browser, 1 x webview crashpad-handler, 1 x webview gpu-process, 1 x webview utility (NetworkService), 1 x webview utility (StorageService), 1 x webview renderer
+          what UI Automation shows below its window:
+            Pane [WRY_WEBVIEW] ''
+            Pane [Chrome_WidgetWin_1] 'Downloads'
+            Pane [Intermediate D3D Window] ''
+            Pane [RootView] 'Downloads - Web content'
+            Pane [NonClientView] ''
+            Pane [EmbeddedBrowserTabRootView] ''
+            Pane [NativeFrameView] ''
+            Pane [ClientView] ''
+            Document [] 'Downloads'
+            Group [] ''
+            Group [flex items-center gap-2 border-b border-line px-3 py-2] ''
+            Text [text-base font-semibold] 'Downloads'
+            Button [ml-auto rounded border border-line px-3 py-1] 'Settings'
+            Group [w-44 shrink-0 border-r border-line p-2] 'Views'
+            List [flex flex-col gap-1] ''
+            ListItem [] 'Downloads'
+            Button [w-full rounded px-2 py-1 text-left aria-[current=page]:bg-surface-muted aria-[current=page]:font-semibold] 'Downloads'
+            ListItem [] 'Diagnostics'
+            Button [w-full rounded px-2 py-1 text-left aria-[current=page]:bg-surface-muted aria-[current=page]:font-semibold] 'Diagnostics'
+            Group [min-w-0 flex-1 overflow-auto p-4] ''
+            Group [max-w-xl] 'No downloads yet'
+            Text [text-lg font-semibold] 'No downloads yet'
+            Text [] 'The download engine is part of this program now, but this window cannot add or s...'
+            StatusBar [border-t border-line px-3 py-1 text-xs text-content-muted] ''
+            Text [] 'Engine: unavailable. the handshake has already been completed'
+            Pane [EmbeddedBrowserDownloadView] ''
+FAIL  the test ran to its end  (The page did not come back after it was loaded again.)
+        what is known from outside about a page that could not be read:
+          the program is running
+          the processes of its WebView: 1 x webview browser, 1 x webview crashpad-handler, 1 x webview gpu-process, 1 x webview utility (NetworkService), 1 x webview utility (StorageService), 1 x webview renderer
+          what UI Automation shows below its window:
+            Pane [WRY_WEBVIEW] ''
+            Pane [Chrome_WidgetWin_1] 'Downloads'
+            Pane [Intermediate D3D Window] ''
+            Pane [RootView] 'Downloads - Web content'
+            Pane [NonClientView] ''
+            Pane [EmbeddedBrowserTabRootView] ''
+            Pane [NativeFrameView] ''
+            Pane [ClientView] ''
+            Document [] 'Downloads'
+            Group [] ''
+            Group [flex items-center gap-2 border-b border-line px-3 py-2] ''
+            Text [text-base font-semibold] 'Downloads'
+            Button [ml-auto rounded border border-line px-3 py-1] 'Settings'
+            Group [w-44 shrink-0 border-r border-line p-2] 'Views'
+            List [flex flex-col gap-1] ''
+            ListItem [] 'Downloads'
+            Button [w-full rounded px-2 py-1 text-left aria-[current=page]:bg-surface-muted aria-[current=page]:font-semibold] 'Downloads'
+            ListItem [] 'Diagnostics'
+            Button [w-full rounded px-2 py-1 text-left aria-[current=page]:bg-surface-muted aria-[current=page]:font-semibold] 'Diagnostics'
+            Group [min-w-0 flex-1 overflow-auto p-4] ''
+            Group [max-w-xl] 'No downloads yet'
+            Text [text-lg font-semibold] 'No downloads yet'
+            Text [] 'The download engine is part of this program now, but this window cannot add or s...'
+            StatusBar [border-t border-line px-3 py-1 text-xs text-content-muted] ''
+            Text [] 'Engine: unavailable. the handshake has already been completed'
+            Pane [EmbeddedBrowserDownloadView] ''
+ok    the application's folder of the user is as it was before this run  (240 files, and none of them was written)
+end-to-end test: 2 of 11 checks failed
+what the program wrote to its own log during this run:
+    2026-12-11T18:55:31.417220Z  INFO dlm_desktop::shell: this run was given a folder and keeps everything it writes below it
+    2026-12-11T18:55:31.428453Z  INFO storage::migrations: database schema migrated version=1
+    2026-12-11T18:55:31.429480Z  INFO storage::migrations: database schema migrated version=2
+    2026-12-11T18:55:31.432970Z  INFO storage::migrations: database schema migrated version=3
+    2026-12-11T18:55:31.436840Z  INFO storage::migrations: database schema migrated version=4
+    2026-12-11T18:55:31.437082Z  INFO storage::migrations: database schema migrated version=5
+    2026-12-11T18:55:31.438897Z  INFO storage::migrations: database schema migrated version=6
+    2026-12-11T18:55:31.458696Z  INFO service_host::host: engine started
+    2026-12-11T18:55:31.458719Z  INFO dlm_desktop::diagnostics: start-up moment=EngineReady milliseconds=56.933499999999995
+    2026-12-11T18:55:31.459531Z  INFO service_host::router: client connected session=1 role=Ui client=dlm-desktop
+    2026-12-11T18:55:31.469138Z  INFO service_host::downloads: a snapshot of the database was made snapshot=target\tmp\desktop-runs\e2e-ca3bfe9c\data\snapshots\snapshot-1797015331.sqlite3 bytes=94208 removed=0
+    2026-12-11T18:55:31.878690Z  INFO dlm_desktop::diagnostics: start-up moment=WindowCreated milliseconds=476.9043
+    2026-12-11T18:55:31.914855Z  INFO dlm_desktop::diagnostics: start-up moment=PageLoaded milliseconds=513.0684
+    2026-12-11T18:55:31.934909Z  INFO service_host::router: client connected session=2 role=Ui client=dlm-desktop-ui
+    2026-12-11T18:55:31.956593Z  INFO dlm_desktop::diagnostics: start-up moment=InterfaceReady milliseconds=554.8063
+    2026-12-11T18:55:48.413788Z  INFO service_host::downloads: the download service has ended
+    2026-12-11T18:55:48.414093Z  INFO service_host::host: engine stopped
+the folder of this run is kept: target\tmp\desktop-runs\e2e-ca3bfe9c

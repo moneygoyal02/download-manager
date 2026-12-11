@@ -95,7 +95,16 @@ pub fn user_downloads_dir() -> Option<PathBuf> {
 /// The roaming folder is deliberately not used: a database must not follow the user between machines
 /// or be synchronised.
 pub fn layout_windows(local_app_data: &Path, identity: &AppIdentity) -> AppPaths {
-    let root = local_app_data.join(identity.as_str());
+    layout_below(&local_app_data.join(identity.as_str()))
+}
+
+/// Everything below one folder, on every system: the data, the log and the cache, each in a
+/// folder of its own by the names they have on Windows.
+///
+/// For a run of the program that was given a folder to keep to: a test or a measurement, which
+/// must leave the folders of the user as they are. Whoever lays the folders out this way asks
+/// the system for nothing: the folder is named by the caller, by its whole path.
+pub fn layout_below(root: &Path) -> AppPaths {
     AppPaths {
         data_dir: root.join("data"),
         logs_dir: root.join("logs"),
@@ -183,6 +192,29 @@ mod tests {
         // The key of the stored credentials lies beside the database, in the same folder.
         assert_eq!(paths.key_file(), root.join("data").join("secrets.key"));
         assert!(!paths.data_dir.to_string_lossy().contains("Roaming"));
+    }
+
+    #[test]
+    fn a_folder_that_was_given_holds_all_three_and_everything_in_them() {
+        let scratch = test_support::scratch_dir();
+        let root = scratch.path().join("a run");
+
+        let paths = layout_below(&root);
+
+        assert_eq!(paths.data_dir, root.join("data"));
+        assert_eq!(paths.logs_dir, root.join("logs"));
+        assert_eq!(paths.cache_dir, root.join("cache"));
+        // What the application keeps in its folders lies below the same one.
+        for inside in [paths.database_file(), paths.key_file(), paths.partials_dir()] {
+            assert!(inside.starts_with(&root), "{inside:?}");
+        }
+        // Naming the folders makes none of them.
+        assert!(!root.exists());
+        // It is how the folders of Windows are laid out, below the folder named after the application.
+        assert_eq!(
+            layout_windows(scratch.path(), &AppIdentity::new("a.run").unwrap()),
+            layout_below(&scratch.path().join("a.run"))
+        );
     }
 
     #[test]

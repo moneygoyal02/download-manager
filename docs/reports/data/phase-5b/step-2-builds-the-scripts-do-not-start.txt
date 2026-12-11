@@ -1,0 +1,7 @@
+the build of this step knows --folders: True
+the build of Phase 5A (2026-12-08) knows --folders: False
+without a folder for its runs: This script has not named the folder its runs keep to (New-RunFolders). The program is not started on the folders of the user.
+the old build: target\tmp\keep\dlm-desktop-without-the-engine.exe is not a build that refuses a launch whose --folders names no folder: it was made before the argument existed, or it no longer refuses. It is not started, because it could run on the folders of the user. Build the program again (pnpm build).
+programs running afterwards: 0
+made in the folder of the run: 0 entries
+the folder of the run is removed: True

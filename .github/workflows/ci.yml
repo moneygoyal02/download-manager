@@ -159,11 +159,14 @@ jobs:
         if: ${{ !cancelled() }}
         shell: powershell
         run: scripts\engine-network.ps1 -Profile release
-      # The two scripts that open the program's window wait eight times as long for everything as
-      # they do on a developer's machine: a runner starts the system WebView for the first time in
-      # its life, and showed the window after eight seconds where that machine takes half of one.
-      # If a page cannot be read all the same, they print what the program wrote to its log and
-      # what UI Automation shows of its window.
+      # The three scripts that open the program's window wait eight times as long for everything
+      # as they do on a developer's machine: a runner starts the system WebView for the first time
+      # in its life, and showed the window after eight seconds where that machine takes half of
+      # one. If a page cannot be read all the same, they print what the program wrote to its log
+      # and what UI Automation shows of its window. Since step 2 of Phase 5B every run of the
+      # program they start keeps to a folder of its own below `target\tmp\desktop-runs`, and each
+      # script checks at its end that the application's folder of the user is as it was: on a
+      # runner, that it is not there.
       - name: Smoke test
         if: ${{ !cancelled() }}
         shell: powershell
@@ -173,6 +176,15 @@ jobs:
         if: ${{ !cancelled() }}
         shell: powershell
         run: scripts\isolation-test.ps1 -NetworkLog -Patience 8
+      # The end-to-end tests of the interface (docs/phase-5b-plan.md, Decision A): the program is
+      # driven through its window, beside the test server of the engine, which the harness step
+      # above has built. So far it is the frame: the folder of the run, a setting changed, the
+      # page loaded again, the quit, and what the program says it handed to its window. Written
+      # for step 2 of Phase 5B; not yet tried on a runner.
+      - name: End to end, through the window
+        if: ${{ !cancelled() }}
+        shell: powershell
+        run: scripts\desktop-e2e.ps1 -Patience 8
       # The summary page of a run shows, without the log, which tests failed and what they said:
       # what each test program printed between its line `failures:` and its result, without the
       # colours the log is printed in.

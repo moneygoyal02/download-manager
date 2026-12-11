@@ -12,6 +12,13 @@ export interface ShellBridge {
 
   /** Hands the results of the isolation self-test back to the shell. */
   reportIsolation(results: ProbeResult[]): Promise<void>;
+
+  /**
+   * Has the shell load this page again. The page that follows starts from nothing: it shakes
+   * hands with the engine anew and reads everything again. The engine is not told, and what it
+   * is doing goes on.
+   */
+  reload(): Promise<void>;
 }
 
 export interface ShellDiagnostics {
@@ -24,5 +31,6 @@ export function createTauriShell(): ShellBridge {
     frontendReady: () => invoke("shell_frontend_ready"),
     diagnostics: () => invoke<ShellDiagnostics>("shell_diagnostics"),
     reportIsolation: (results) => invoke("shell_report_isolation", { results }),
+    reload: () => invoke("shell_reload"),
   };
 }

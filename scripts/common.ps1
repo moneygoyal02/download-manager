@@ -3,6 +3,11 @@
 # The scripts start the built program, watch it from outside and ask it to quit. They need no
 # elevation and install nothing. They read the window through UI Automation, the interface that
 # screen readers use, so they see what the window says without taking pictures of the screen.
+#
+# Every run of the program that a script starts keeps to a folder of its own below `target\tmp`
+# (New-RunFolders): its database, its log and the files of its WebView are there, and the
+# application's folder of the user is neither read nor written. `clean-dev-data.ps1` is the one
+# script that works on that folder, and it starts nothing.
 
 # A function that returns an empty list hands back nothing at all in PowerShell, so callers that
 # count results wrap the call: @(Get-RunningPrograms).Count.
@@ -59,8 +64,122 @@ function Get-ShellConfiguration {
     return Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
 }
 
+# The application's own folder of the user: where a run keeps its files that was not given a
+# folder. No script starts such a run. The folder is named here for `clean-dev-data.ps1`, and for
+# Get-OwnFolderState, which looks at it from outside.
 function Get-ApplicationFolder {
     return Join-Path $env:LOCALAPPDATA (Get-ShellConfiguration).identifier
+}
+
+# --- The folder of a script's runs ------------------------------------------------------------------
+#
+# A script names one folder, and every run of the program it starts keeps to it: the program is
+# started with `--folders`, a diagnostic argument, and puts its data, its log and its cache with
+# the files of the WebView below the folder it is given (docs/phase-5b-plan.md, section 4.10).
+
+$script:RunFoldersRoot = Join-Path $script:RepositoryRoot "target\tmp\desktop-runs"
+$script:RunFolders = $null
+
+# Makes a new, empty folder for the runs of this script and returns it. `Name` says which script
+# it belongs to; the rest of its name is made up, so that no run finds what another one left.
+function New-RunFolders {
+    param([Parameter(Mandatory)][ValidatePattern('^[a-z0-9-]+$')][string]$Name)
+    $folder = Join-Path $script:RunFoldersRoot ("{0}-{1}" -f $Name, [Guid]::NewGuid().ToString("N").Substring(0, 8))
+    $null = New-Item -ItemType Directory -Force -Path $folder
+    $script:RunFolders = $folder
+    return $folder
+}
+
+# The folder of this script's runs. A script that has named none starts nothing: the program
+# would otherwise run on the folders of the user.
+function Get-RunFolders {
+    if (-not $script:RunFolders) {
+        throw "This script has not named the folder its runs keep to (New-RunFolders). The program is not started on the folders of the user."
+    }
+    return $script:RunFolders
+}
+
+# Removes the folder of this script's runs, and refuses anything that is not below the folder
+# for such folders. What the WebView's processes still hold for a moment after they were told to
+# end is waited for.
+function Remove-RunFolders {
+    if (-not $script:RunFolders) {
+        return
+    }
+    $full = [IO.Path]::GetFullPath($script:RunFolders)
+    $root = [IO.Path]::GetFullPath($script:RunFoldersRoot).TrimEnd("\") + "\"
+    if (-not $full.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Refusing to remove '$full': it is not below $root"
+    }
+    $removed = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 250 -Condition {
+        if (Test-Path -LiteralPath $full) {
+            Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        -not (Test-Path -LiteralPath $full)
+    }
+    if (-not $removed) {
+        Write-Warning "The folder of this run could not be removed: $(Hide-UserFolder $full)"
+    }
+    $script:RunFolders = $null
+}
+
+# What the application's own folder of the user looks like from outside: whether it is there, and
+# if it is, how many files and folders it holds, how many bytes, and when the newest of the
+# files was written. A script takes this before its runs and after them: the two must be the
+# same, because its runs keep to a folder of their own. Nothing in the folder is opened.
+function Get-OwnFolderState {
+    $folder = Get-ApplicationFolder
+    if (-not (Test-Path -LiteralPath $folder)) {
+        return "it is not there"
+    }
+    $files = 0
+    $folders = 0
+    $bytes = [long]0
+    $newest = [DateTime]::MinValue
+    foreach ($entry in @(Get-ChildItem -LiteralPath $folder -Recurse -Force -ErrorAction SilentlyContinue)) {
+        if ($entry.PSIsContainer) {
+            $folders += 1
+            continue
+        }
+        $files += 1
+        $bytes += $entry.Length
+        if ($entry.LastWriteTimeUtc -gt $newest) {
+            $newest = $entry.LastWriteTimeUtc
+        }
+    }
+    return "{0} files in {1} folders, {2} bytes, the newest written at {3:yyyy-MM-ddTHH:mm:ss.fffZ}" -f $files, $folders, $bytes, $newest
+}
+
+# Adds the check that the application's folder of the user is what it was when `Before` was taken
+# (Get-OwnFolderState), before the script started anything.
+function Add-OwnFolderCheck {
+    param(
+        [Parameter(Mandatory)]$List,
+        [Parameter(Mandatory)][string]$Before,
+        [string]$Name = "the application's folder of the user is as it was before this run"
+    )
+    $after = Get-OwnFolderState
+    $detail = "before: $Before; after: $after"
+    if ($after -eq $Before) {
+        # How many files it holds is all that is said of a folder that did not change.
+        $detail = ($after -split ",", 2)[0] + ": none was added and none written"
+        if ($after -notmatch "^\d+ files") {
+            $detail = $after
+        }
+    }
+    Add-Check $List $Name ($after -eq $Before) $detail
+}
+
+# One argument as Windows programs expect to find it on their command line.
+function ConvertTo-QuotedArgument {
+    param([Parameter(Mandatory)][AllowEmptyString()][string]$Argument)
+    if ($Argument -ne "" -and $Argument -notmatch '[\s"]') {
+        return $Argument
+    }
+    # Backslashes count double in front of a quotation mark, and in front of the closing one.
+    $escaped = $Argument -replace '(\\*)"', '$1$1\"'
+    $escaped = $escaped -replace '(\\+)$', '$1$1'
+    return '"' + $escaped + '"'
 }
 
 function Get-ProgramPath {
@@ -81,29 +200,63 @@ function Assert-ProgramNotRunning {
     }
 }
 
-# Starts the program and returns its process. With -Diagnostics the diagnostic arguments are honoured.
-# With -Path another build of the program is started than the one in `target\release`.
+# Builds of the program that were looked at, and whether they know the argument `--folders`.
+$script:KnowsFolders = @{}
+
+# Whether a build of the program knows the argument that keeps a run to a folder of its own. A
+# build from before that argument would pass it over, as it passes over every argument it does
+# not know, and run on the folders of the user. So the file is looked at before it is started.
+# Nothing is run for this.
+#
+# What is looked for is the beginning of what the program says when it refuses a launch whose
+# `--folders` names no folder (apps\desktop\src-tauri\src\arguments.rs, where a test holds the
+# sentence to these words). The names of the arguments themselves are not in a built program as
+# they are written: the compiler compares them piece by piece.
+$script:WordsOfABuildThatKnowsFolders = "--folders needs a folder"
+
+function Test-ProgramKnowsFolders {
+    param([Parameter(Mandatory)][string]$Path)
+    $file = Get-Item -LiteralPath $Path
+    $key = "{0}|{1}|{2}" -f $file.FullName, $file.Length, $file.LastWriteTimeUtc.Ticks
+    if (-not $script:KnowsFolders.ContainsKey($key)) {
+        # Read as Latin-1, every byte is one character and none is lost, so the text can be searched.
+        $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($file.FullName))
+        $script:KnowsFolders[$key] = $text.Contains($script:WordsOfABuildThatKnowsFolders)
+    }
+    return $script:KnowsFolders[$key]
+}
+
+# Starts the program and returns its process. The run keeps to the folder of this script's runs
+# (New-RunFolders): it is started with `--folders`, and with the switch of the environment that
+# makes the program honour its diagnostic arguments, of which that is one.
+#
+# With -Path another build of the program is started than the one in `target\release`. With
+# -Below the run keeps to a folder of that name inside the folder of the script's runs, for a
+# script that starts runs which must not share their files.
+#
+# A build that does not know `--folders`, or does not refuse a launch that names no folder with
+# it, is not started at all (Test-ProgramKnowsFolders).
 function Start-Program {
     param(
         [string[]]$Arguments = @(),
-        [switch]$Diagnostics,
-        [string]$Path
+        [string]$Path,
+        [ValidatePattern('^[a-z0-9-]*$')][string]$Below = ""
     )
     if (-not $Path) {
         $Path = Get-ProgramPath
     }
-    $previous = $env:DLM_DIAGNOSTICS
-    if ($Diagnostics) {
-        $env:DLM_DIAGNOSTICS = "1"
-    } else {
-        Remove-Item Env:DLM_DIAGNOSTICS -ErrorAction SilentlyContinue
+    $folders = Get-RunFolders
+    if ($Below) {
+        $folders = Join-Path $folders $Below
     }
+    if (-not (Test-ProgramKnowsFolders -Path $Path)) {
+        throw "$(Hide-UserFolder $Path) is not a build that refuses a launch whose --folders names no folder: it was made before the argument existed, or it no longer refuses. It is not started, because it could run on the folders of the user. Build the program again (pnpm build)."
+    }
+    $line = (@(@("--folders", $folders) + $Arguments | ForEach-Object { ConvertTo-QuotedArgument $_ })) -join " "
+    $previous = $env:DLM_DIAGNOSTICS
+    $env:DLM_DIAGNOSTICS = "1"
     try {
-        $options = @{ FilePath = $Path; PassThru = $true }
-        if ($Arguments.Count -gt 0) {
-            $options.ArgumentList = $Arguments
-        }
-        $process = Start-Process @options
+        $process = Start-Process -FilePath $Path -ArgumentList $line -PassThru
         # Reading the handle now is what makes the exit code readable after the process has ended.
         $null = $process.Handle
         return $process
@@ -120,20 +273,45 @@ function Start-Program {
 # were chosen on such a machine, where the program shows its page half a second after it was
 # started. A runner of the workflow needs many times that, most of all the first time it starts
 # the system WebView, so a script takes the factor from its -Patience parameter (Set-Patience).
-$script:Patience = 1.0
+#
+# The factor is not kept under the name of that parameter. This file is read into the scope of
+# the script that uses it, where a variable of the script's scope and a parameter of the script
+# are one and the same: until step 2 of Phase 5B the line below was `$script:Patience = 1.0`, and
+# reading this file put the script's -Patience back to 1 before the script had looked at it.
+# Every run waited as on a developer's machine, whatever it was told. No name of this file's
+# scope may be the name of a parameter of a script that reads it; the smoke test checks that
+# the patience it was given is in force.
+$script:PatienceFactor = 1.0
 
 function Set-Patience {
     param([Parameter(Mandatory)][double]$Factor)
     if ($Factor -lt 1 -or $Factor -gt 60) {
         throw "-Patience is a number from 1 to 60: how many times as long every wait may last."
     }
-    $script:Patience = $Factor
+    $script:PatienceFactor = $Factor
 }
 
 # A number of milliseconds as this run waits them: that many times the patience of the run.
 function Get-Patient {
     param([Parameter(Mandatory)][int]$Milliseconds)
-    return [int][Math]::Ceiling($Milliseconds * $script:Patience)
+    return [int][Math]::Ceiling($Milliseconds * $script:PatienceFactor)
+}
+
+# Adds the check that the patience a script was started with is the patience its waits have.
+# `Bound` is the script's $PSBoundParameters: what it was told on its command line, which no
+# assignment to a variable changes.
+function Add-PatienceCheck {
+    param(
+        [Parameter(Mandatory)]$List,
+        [Parameter(Mandatory)]$Bound
+    )
+    $told = 1.0
+    if ($Bound.ContainsKey("Patience")) {
+        $told = [double]$Bound["Patience"]
+    }
+    $second = Get-Patient 1000
+    Add-Check $List "the patience this run was told is the patience its waits have" (
+        $second -eq [int][Math]::Ceiling(1000 * $told)) "told: $told; a wait of one second lasts up to $second ms"
 }
 
 # Repeats a check until it returns something, or the time runs out. Returns the result or $null.
@@ -194,9 +372,23 @@ function Get-PageElements {
     return @($document.FindAll([System.Windows.Automation.TreeScope]::Descendants, $all))
 }
 
+# The texts of the page: the name of every element that has one. An element that went away
+# while the page was being read, as happens while a dialog closes, has none.
 function Get-PageTexts {
     param([Parameter(Mandatory)]$Window)
-    return @(Get-PageElements -Window $Window | ForEach-Object { $_.Current.Name } | Where-Object { $_ })
+    $texts = New-Object System.Collections.Generic.List[string]
+    foreach ($element in (Get-PageElements -Window $Window)) {
+        $name = $null
+        try {
+            $name = $element.Current.Name
+        } catch {
+            continue
+        }
+        if ($name) {
+            $texts.Add($name)
+        }
+    }
+    return $texts.ToArray()
 }
 
 # The first element of the page with this name and, if given, this kind (Button, RadioButton, ...).
@@ -275,6 +467,39 @@ function Select-PageOption {
     }
 }
 
+# Waits until the page says in its status bar that it has connected to the engine, and returns
+# what it says there, or $null if it never does.
+function Wait-EngineStatus {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [int]$TimeoutMilliseconds = 15000
+    )
+    return Wait-Until -TimeoutMilliseconds $TimeoutMilliseconds -IntervalMilliseconds 100 -Condition {
+        Get-PageTexts -Window $Window | Where-Object { $_ -like "Engine: connected*" } | Select-Object -First 1
+    }
+}
+
+# Opens the dialog of the settings, and waits until its options are there.
+function Open-Settings {
+    param([Parameter(Mandatory)]$Window)
+    Invoke-PageButton -Window $Window -Name "Settings"
+    $ready = Wait-PageElement -Window $Window -Name "Follow the system" -Kind "RadioButton"
+    if ($null -eq $ready) {
+        throw "The settings dialog did not open."
+    }
+}
+
+function Close-Settings {
+    param([Parameter(Mandatory)]$Window)
+    Invoke-PageButton -Window $Window -Name "Close"
+    $closed = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        -not (Find-PageElement -Window $Window -Name "Follow the system" -Kind "RadioButton")
+    }
+    if (-not $closed) {
+        throw "The settings dialog did not close."
+    }
+}
+
 function Close-Window {
     param([Parameter(Mandatory)]$Window)
     $Window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
@@ -337,11 +562,18 @@ function Get-ProcessKind {
     return "webview browser"
 }
 
-# The system WebView's processes that belong to this application, wherever they sit in the tree.
+# The system WebView's processes that belong to the runs of this script, wherever they sit in the
+# tree: those that were started with a folder below the folder of the script's runs for their
+# files. A script that starts nothing, and has named no folder, is told of those that keep their
+# files in the application's own folder of the user (`clean-dev-data.ps1`).
 function Get-WebViewProcesses {
-    $identifier = [regex]::Escape((Get-ShellConfiguration).identifier)
+    $theirs = (Get-ShellConfiguration).identifier
+    if ($script:RunFolders) {
+        $theirs = $script:RunFolders
+    }
+    $pattern = [regex]::Escape($theirs)
     return @(Get-CimInstance -ClassName Win32_Process -Filter "Name='$script:WebViewProcessName'" |
-        Where-Object { $_.CommandLine -match $identifier })
+        Where-Object { $_.CommandLine -match $pattern })
 }
 
 # Waits until the system WebView's processes for this application have ended.
@@ -575,7 +807,10 @@ function Get-ProgramLogSince {
         [Parameter(Mandatory)][DateTime]$Since,
         [int]$Most = 60
     )
-    $file = Join-Path (Get-ApplicationFolder) "logs\dlm.log"
+    if (-not $script:RunFolders) {
+        return @("(the script named no folder for its runs, so there is no log of them)")
+    }
+    $file = Join-Path $script:RunFolders "logs\dlm.log"
     if (-not (Test-Path -LiteralPath $file)) {
         return @("(the program wrote no log: $file is not there)")
     }

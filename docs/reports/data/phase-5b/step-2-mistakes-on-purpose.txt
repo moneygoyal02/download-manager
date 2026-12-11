@@ -1,0 +1,62 @@
+Step 2 of Phase 5B: mistakes made on purpose, 2026-12-11 and 2026-12-12.
+
+Each was put into the tree, seen to fail what is named beside it, and taken out again; after
+each, no line of the tree carried the mark of a mistake. The two that need a built program were
+in the tree for half a minute, while the compiler read them, and the program was built again
+without them afterwards. The names in brackets are the runs, as written.csv has them.
+
+ 1. The argument --folders is honoured without the switch of the environment.
+    Found by: arguments::tests::diagnostic_arguments_need_the_switch and
+    arguments::tests::a_run_told_to_keep_to_a_folder_that_is_not_named_is_refused.
+    [s2-mistakes-desktop-1]
+ 2. A --folders that names no folder is passed over, and the launch goes on.
+    Found by: arguments::tests::a_run_told_to_keep_to_a_folder_that_is_not_named_is_refused.
+    [s2-mistakes-desktop-2]
+ 3. A run that was given a folder still asks the system for the folder for downloads.
+    Found by: folders::tests::a_run_that_was_given_a_folder_asks_the_system_for_none_of_the_users
+    (asked once where never) and folders::tests::on_this_system_a_run_that_was_given_a_folder_keeps_to_it.
+    [s2-mistakes-desktop-1]
+ 4. The shell asks the system for that folder itself, past the one file that may.
+    Found by: cargo xtask check-architecture, "the shell asks the system for a folder of the user
+    in one place": shell.rs, `user_downloads_dir`.
+    [s2-mistakes-rules]
+ 5. An event that could not be handed to the window is counted as handed over.
+    Found by: bridge::tests::a_run_that_counts_is_told_what_was_handed_to_a_window_and_what_could_not_be.
+    [s2-mistakes-desktop-1]
+ 6. A run that was not asked for a delivery report counts all the same.
+    Found by: diagnostics::tests::a_run_that_was_not_asked_counts_nothing_and_writes_nothing.
+    [s2-mistakes-desktop-2]
+ 7. The command shell_reload is declared and granted, and not handed to Tauri.
+    Found by: commands::tests::every_command_the_build_declares_is_one_the_window_can_reach
+    ("Command shell_reload not found") and
+    commands::tests::the_main_window_may_have_its_page_loaded_again_and_no_other_page_may_ask.
+    [s2-mistakes-desktop-1]
+ 8. The capability file does not grant shell_reload.
+    Found by: the same two tests ("shell_reload not allowed"), and by cargo xtask
+    check-architecture: "`allow-shell-reload` is not granted, although build.rs declares the command".
+    [s2-mistakes-desktop-2, s2-mistakes-rules]
+ 9. The button "Load the interface again" asks nobody.
+    Found by: two tests of App.test.tsx (the shell was asked 0 times where once).
+    [s2-mistake-interface]
+10. In the built program, a launch that had to be refused goes on.
+    Found by: every script that starts the program. The words with which the program refuses
+    are gone from such a build, and the scripts start no build without them: the smoke test and
+    the end-to-end script each stopped before anything was started.
+    [s2-mistakes-build, s2-mistake-e2e-page-keeps-its-session, s2-mistake-smoke-refusal-not-honoured]
+11. In the built program, a page that is loaded again keeps the session of the page before it.
+    Found by: scripts\desktop-e2e.ps1. The new page says "Engine: unavailable. the handshake has
+    already been completed", and the check that it connects again fails
+    (step-2-end-to-end-a-page-that-keeps-its-session.txt).
+    [s2-mistake-build-page-session, s2-mistake-e2e-page-keeps-its-session-2]
+12. The scripts give the program another folder than the one they believe it has.
+    Found by: five checks of scripts\smoke-test.ps1: the database, its file, the three folders
+    the engine names, the files of the WebView, and the lock of the data folder.
+    [s2-mistakes-smoke-folders]
+13. The folder that stands for the application's folder of the user is one the run writes into.
+    Found by: two checks of scripts\smoke-test.ps1: that the engine names nothing there, and that
+    the folder is as it was (0 files before, 163 after).
+    [s2-mistakes-smoke-folders]
+14. The helpers of the scripts put a script's -Patience back to one, as they did until this step.
+    Found by: the check that the patience a run was told is the patience its waits have
+    ("told: 2; a wait of one second lasts up to 1000 ms").
+    [s2-mistake-patience]

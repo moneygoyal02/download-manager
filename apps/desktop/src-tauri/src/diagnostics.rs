@@ -1,11 +1,13 @@
-//! Start-up timings and the page isolation self-test.
+//! Start-up timings, the page isolation self-test, and the count of what was handed to the window.
 //!
 //! The timings are always logged. The report files are written only when a test script asked for
-//! them on the command line (see `arguments`).
+//! them on the command line (see `arguments`), and nothing is counted for a report that nobody
+//! asked for.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -14,6 +16,16 @@ use serde::{Deserialize, Serialize};
 /// program's own, but what it can make the shell write to disk is bounded all the same.
 const MAX_RESULTS: usize = 64;
 const MAX_TEXT_CHARS: usize = 512;
+
+/// The most names of events the delivery report tells apart. The engine has nine today; what
+/// comes after the last name that has a row of its own is counted together, under
+/// [`OTHER_EVENTS`].
+const MAX_EVENT_NAMES: usize = 32;
+const OTHER_EVENTS: &str = "(other)";
+/// The most rows the delivery report has for single seconds: one for each second and each name
+/// in which something was handed over. With two names every second that is five hours; what
+/// comes after that is still in the totals, and the report says how much it was.
+const MAX_SECOND_ROWS: usize = 36_000;
 
 /// When this program started.
 #[derive(Debug, Clone, Copy)]
@@ -35,8 +47,7 @@ impl Clock {
     }
 
     fn started_unix_milliseconds(&self) -> u64 {
-        let since_epoch = self.started_at.duration_since(UNIX_EPOCH).unwrap_or_default();
-        u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX)
+        unix_milliseconds(self.started_at)
     }
 }
 
@@ -193,6 +204,188 @@ impl IsolationTest {
     }
 }
 
+/// How often events of one name were handed to a window, and how often they could not be.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Handed {
+    delivered: u64,
+    not_delivered: u64,
+}
+
+#[derive(Debug, Default)]
+struct DeliveryCounts {
+    subscriptions: u64,
+    by_name: BTreeMap<String, Handed>,
+    /// For each second, by the clock of the system, what was handed over in it.
+    by_second: BTreeMap<u64, BTreeMap<String, u64>>,
+    second_rows: usize,
+    beyond_the_rows: u64,
+}
+
+impl DeliveryCounts {
+    /// The name an event is counted under: its own while there is room for one more name.
+    fn row_name<'name>(&self, name: &'name str) -> &'name str {
+        if self.by_name.contains_key(name) || self.by_name.len() < MAX_EVENT_NAMES {
+            name
+        } else {
+            OTHER_EVENTS
+        }
+    }
+
+    fn count(&mut self, name: &str, delivered: bool, unix_seconds: u64) {
+        let name = self.row_name(name);
+        let handed = match self.by_name.get_mut(name) {
+            Some(handed) => handed,
+            None => self.by_name.entry(name.to_owned()).or_default(),
+        };
+        if !delivered {
+            handed.not_delivered += 1;
+            return;
+        }
+        handed.delivered += 1;
+
+        let known = self
+            .by_second
+            .get(&unix_seconds)
+            .is_some_and(|second| second.contains_key(name));
+        if !known {
+            if self.second_rows >= MAX_SECOND_ROWS {
+                self.beyond_the_rows += 1;
+                return;
+            }
+            self.second_rows += 1;
+        }
+        let second = self.by_second.entry(unix_seconds).or_default();
+        match second.get_mut(name) {
+            Some(count) => *count += 1,
+            None => {
+                second.insert(name.to_owned(), 1);
+            }
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct EventRow<'name> {
+    event: &'name str,
+    delivered: u64,
+    not_delivered: u64,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct SecondRow<'name> {
+    unix_s: u64,
+    event: &'name str,
+    delivered: u64,
+}
+
+#[derive(Debug, Serialize)]
+struct DeliveryReport<'counts> {
+    /// When the program's own code began to run, and when this report was written.
+    process_started_unix_ms: u64,
+    written_unix_ms: u64,
+    /// How often a page asked for the events of its window: once for every time it was loaded.
+    subscriptions: u64,
+    /// One row for each name of an event: how often it was handed to a window, and how often
+    /// it could not be, because the window was gone or did not take it.
+    events: Vec<EventRow<'counts>>,
+    /// One row for each second and each name in which something was handed over.
+    seconds: Vec<SecondRow<'counts>>,
+    /// Events that were handed over and have no row in `seconds`, because the list was full.
+    /// They are counted in `events`.
+    delivered_beyond_the_seconds: u64,
+}
+
+/// Counts what the shell hands to its windows of the engine's events, for a test script that
+/// asked for the count (`--delivery-report`): the script reads from it what a window was sent
+/// while it was open, minimised or closed.
+///
+/// A run that was not asked counts nothing and writes nothing.
+pub struct Deliveries {
+    clock: Clock,
+    report: Option<PathBuf>,
+    counts: Mutex<DeliveryCounts>,
+}
+
+impl Deliveries {
+    pub fn new(clock: Clock, report: Option<PathBuf>) -> Self {
+        Self {
+            clock,
+            report,
+            counts: Mutex::new(DeliveryCounts::default()),
+        }
+    }
+
+    /// Whether this run counts at all.
+    pub fn is_counting(&self) -> bool {
+        self.report.is_some()
+    }
+
+    /// A page asked for the events of its window.
+    pub fn subscribed(&self) {
+        if self.is_counting() {
+            self.counts().subscriptions += 1;
+        }
+    }
+
+    /// An event of this name was handed to a window, or could not be.
+    pub fn count(&self, name: &str, delivered: bool) {
+        if self.is_counting() {
+            self.count_at(name, delivered, unix_milliseconds(SystemTime::now()) / 1000);
+        }
+    }
+
+    fn count_at(&self, name: &str, delivered: bool, unix_seconds: u64) {
+        self.counts().count(name, delivered, unix_seconds);
+    }
+
+    /// Writes the report, if this run was asked for one. Called when the program ends.
+    pub fn write(&self) {
+        let Some(path) = &self.report else {
+            return;
+        };
+        let counts = self.counts();
+        let report = DeliveryReport {
+            process_started_unix_ms: self.clock.started_unix_milliseconds(),
+            written_unix_ms: unix_milliseconds(SystemTime::now()),
+            subscriptions: counts.subscriptions,
+            events: counts
+                .by_name
+                .iter()
+                .map(|(name, handed)| EventRow {
+                    event: name,
+                    delivered: handed.delivered,
+                    not_delivered: handed.not_delivered,
+                })
+                .collect(),
+            seconds: counts
+                .by_second
+                .iter()
+                .flat_map(|(unix_s, names)| {
+                    names.iter().map(|(name, delivered)| SecondRow {
+                        unix_s: *unix_s,
+                        event: name,
+                        delivered: *delivered,
+                    })
+                })
+                .collect(),
+            delivered_beyond_the_seconds: counts.beyond_the_rows,
+        };
+        if let Err(error) = write_json(path, &report) {
+            tracing::warn!(%error, "the delivery report could not be written");
+        }
+    }
+
+    fn counts(&self) -> MutexGuard<'_, DeliveryCounts> {
+        // The counts stay valid even if another thread panicked while holding them.
+        self.counts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+fn unix_milliseconds(moment: SystemTime) -> u64 {
+    let since_epoch = moment.duration_since(UNIX_EPOCH).unwrap_or_default();
+    u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX)
+}
+
 /// Writes the file under a temporary name and renames it, so that a script waiting for the file
 /// never reads half of it.
 fn write_json<T: Serialize>(path: &Path, value: &T) -> io::Result<()> {
@@ -298,6 +491,153 @@ mod tests {
         too_long.detail = "x".repeat(MAX_TEXT_CHARS + 1);
         assert!(test.record(&[too_long]).is_err());
         assert!(!folder.path().join("isolation.json").exists());
+    }
+
+    fn delivery_report(path: &Path) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_delivery_report_says_how_many_events_of_each_name_were_handed_over_and_when() {
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("delivery.json");
+        let deliveries = Deliveries::new(Clock::start(), Some(path.clone()));
+        assert!(deliveries.is_counting());
+
+        deliveries.subscribed();
+        deliveries.count_at("settings.changed", true, 1_796_150_000);
+        deliveries.count_at("download.progress", true, 1_796_150_000);
+        deliveries.count_at("download.progress", true, 1_796_150_000);
+        deliveries.count_at("download.progress", true, 1_796_150_002);
+        deliveries.subscribed();
+        assert!(!path.exists(), "the report is written when the program ends");
+        deliveries.write();
+
+        let report = delivery_report(&path);
+        assert_eq!(report["subscriptions"], 2);
+        assert_eq!(
+            report["events"],
+            serde_json::json!([
+                { "event": "download.progress", "delivered": 3, "not_delivered": 0 },
+                { "event": "settings.changed", "delivered": 1, "not_delivered": 0 },
+            ])
+        );
+        assert_eq!(
+            report["seconds"],
+            serde_json::json!([
+                { "unix_s": 1_796_150_000_u64, "event": "download.progress", "delivered": 2 },
+                { "unix_s": 1_796_150_000_u64, "event": "settings.changed", "delivered": 1 },
+                { "unix_s": 1_796_150_002_u64, "event": "download.progress", "delivered": 1 },
+            ])
+        );
+        assert_eq!(report["delivered_beyond_the_seconds"], 0);
+        let started = report["process_started_unix_ms"].as_u64().unwrap();
+        assert!(started > 1_600_000_000_000);
+        assert!(report["written_unix_ms"].as_u64().unwrap() >= started);
+        assert!(!folder.path().join("delivery.json.partial").exists());
+    }
+
+    #[test]
+    fn an_event_that_could_not_be_handed_over_is_counted_apart_and_in_no_second() {
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("delivery.json");
+        let deliveries = Deliveries::new(Clock::start(), Some(path.clone()));
+
+        deliveries.count_at("download.updated", false, 1_796_150_000);
+        deliveries.count_at("download.updated", false, 1_796_150_001);
+        deliveries.count_at("download.updated", true, 1_796_150_001);
+        deliveries.write();
+
+        let report = delivery_report(&path);
+        assert_eq!(
+            report["events"],
+            serde_json::json!([{ "event": "download.updated", "delivered": 1, "not_delivered": 2 }])
+        );
+        assert_eq!(
+            report["seconds"],
+            serde_json::json!([{ "unix_s": 1_796_150_001_u64, "event": "download.updated", "delivered": 1 }])
+        );
+    }
+
+    #[test]
+    fn the_count_of_now_goes_into_the_second_of_the_systems_clock() {
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("delivery.json");
+        let deliveries = Deliveries::new(Clock::start(), Some(path.clone()));
+        let before = unix_milliseconds(SystemTime::now()) / 1000;
+
+        deliveries.count("settings.changed", true);
+        deliveries.write();
+
+        let after = unix_milliseconds(SystemTime::now()) / 1000;
+        let report = delivery_report(&path);
+        let second = report["seconds"][0]["unix_s"].as_u64().unwrap();
+        assert!((before..=after).contains(&second), "{before} {second} {after}");
+    }
+
+    #[test]
+    fn a_run_that_was_not_asked_counts_nothing_and_writes_nothing() {
+        let deliveries = Deliveries::new(Clock::start(), None);
+        assert!(!deliveries.is_counting());
+
+        deliveries.subscribed();
+        deliveries.count("settings.changed", true);
+        deliveries.count("settings.changed", false);
+        deliveries.write();
+
+        let counts = deliveries.counts();
+        assert_eq!(counts.subscriptions, 0);
+        assert!(counts.by_name.is_empty());
+        assert!(counts.by_second.is_empty());
+    }
+
+    #[test]
+    fn more_names_than_the_report_tells_apart_are_counted_together() {
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("delivery.json");
+        let deliveries = Deliveries::new(Clock::start(), Some(path.clone()));
+
+        for number in 0..MAX_EVENT_NAMES + 3 {
+            deliveries.count_at(&format!("event.{number:03}"), true, 1_796_150_000);
+        }
+        // A name that has a row keeps it, also when the others have filled the list.
+        deliveries.count_at("event.000", true, 1_796_150_000);
+        deliveries.write();
+
+        let report = delivery_report(&path);
+        let rows = report["events"].as_array().unwrap();
+        assert_eq!(rows.len(), MAX_EVENT_NAMES + 1);
+        let of = |name: &str| {
+            rows.iter()
+                .find(|row| row["event"] == name)
+                .map(|row| row["delivered"].as_u64().unwrap())
+        };
+        assert_eq!(of(OTHER_EVENTS), Some(3));
+        assert_eq!(of("event.000"), Some(2));
+        assert_eq!(of(&format!("event.{:03}", MAX_EVENT_NAMES)), None);
+        let all: u64 = rows.iter().map(|row| row["delivered"].as_u64().unwrap()).sum();
+        assert_eq!(all, u64::try_from(MAX_EVENT_NAMES).unwrap() + 4);
+    }
+
+    #[test]
+    fn seconds_beyond_the_rows_of_the_report_stay_in_the_totals() {
+        let folder = test_support::scratch_dir();
+        let path = folder.path().join("delivery.json");
+        let deliveries = Deliveries::new(Clock::start(), Some(path.clone()));
+        let rows = u64::try_from(MAX_SECOND_ROWS).unwrap();
+
+        for second in 0..rows + 5 {
+            deliveries.count_at("download.progress", true, 1_796_150_000 + second);
+        }
+        // A second that has its row is still counted in it.
+        deliveries.count_at("download.progress", true, 1_796_150_000);
+        deliveries.write();
+
+        let report = delivery_report(&path);
+        assert_eq!(report["seconds"].as_array().unwrap().len(), MAX_SECOND_ROWS);
+        assert_eq!(report["seconds"][0]["delivered"], 2);
+        assert_eq!(report["delivered_beyond_the_seconds"], 5);
+        assert_eq!(report["events"][0]["delivered"], rows + 6);
     }
 
     #[test]

@@ -10,7 +10,10 @@ import { resolveTheme } from "./theme";
 
 function renderApp(engine = new FakeEngine()) {
   const store = createAppStore(new EngineConnection(engine, { name: "test", version: "1" }));
-  const shell = { frontendReady: vi.fn(() => Promise.resolve()) };
+  const shell = {
+    frontendReady: vi.fn(() => Promise.resolve()),
+    reload: vi.fn(() => Promise.resolve()),
+  };
   render(<App store={store} shell={shell} interfaceVersion="0.1.0" />);
   return { engine, store, shell };
 }
@@ -146,6 +149,41 @@ describe("App", () => {
     expect(within(panel).getByRole("note")).toHaveTextContent(
       /could not read its database when it started.*Downloaded files are where they were/,
     );
+  });
+
+  it("offers to load the interface again, and asks the shell for it and nobody else", async () => {
+    const { engine, shell } = renderApp();
+    await screen.findByText(/Engine: connected/);
+    await userEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
+    const asked = engine.requests.length;
+
+    await userEvent.click(screen.getByRole("button", { name: "Load the interface again" }));
+
+    expect(shell.reload).toHaveBeenCalledTimes(1);
+    // The engine is not told: what it is doing goes on.
+    expect(engine.requests.length).toBe(asked);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("offers it also when the engine could not be reached, and says why it failed if it does", async () => {
+    const engine = new FakeEngine();
+    engine.unreachable = true;
+    const { shell } = renderApp(engine);
+    shell.reload.mockRejectedValueOnce(new Error("the window is gone"));
+    await screen.findByText(/Engine: unavailable/);
+    await userEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Load the interface again" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The interface could not be loaded again. the window is gone",
+    );
+    // A second try that works takes the complaint away.
+    await userEvent.click(screen.getByRole("button", { name: "Load the interface again" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    });
+    expect(shell.reload).toHaveBeenCalledTimes(2);
   });
 
   it("changes the theme through the engine and applies what the engine confirmed", async () => {

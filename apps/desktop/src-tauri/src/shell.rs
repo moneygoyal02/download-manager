@@ -7,28 +7,31 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use ipc_protocol::{
     ClientInfo, CloseButton, GeneralSettings, HelloParams, PROTOCOL_VERSION, RequestEnvelope, Role, Settings,
     Theme, Topic, TopicsParams, event, method,
 };
-use platform_services::{AppIdentity, AppPaths};
+use platform_services::AppPaths;
 use serde::Serialize;
 use serde_json::Value;
 use service_host::logging::{self, LogGuard};
 use service_host::{EngineClient, HostConfig, InProcessClient, ServiceHost};
 use tauri::{App, AppHandle, Manager, RunEvent, Runtime, WindowEvent};
 
-use crate::arguments::{Action, Launch};
+use crate::arguments::{Action, Launch, REFUSED_EXIT_CODE};
 use crate::bridge::Bridge;
-use crate::diagnostics::{Clock, IsolationTest, Moment, Timeline};
+use crate::diagnostics::{Clock, Deliveries, IsolationTest, Moment, Timeline};
+use crate::folders::{self, RunFolders};
 use crate::{commands, tray, window};
 
 pub struct ShellState {
     pub bridge: Bridge,
     pub timeline: Timeline,
     pub isolation: IsolationTest,
+    /// What the bridge hands to the windows, counted in a run that was asked for the count.
+    deliveries: Arc<Deliveries>,
     /// The folder the system WebView keeps its own files in.
     webview_folder: Option<PathBuf>,
     /// The settings the shell itself acts on, as the engine last reported them.
@@ -47,10 +50,12 @@ impl ShellState {
         log_guard: Option<LogGuard>,
         webview_folder: Option<PathBuf>,
     ) -> Self {
+        let deliveries = Arc::new(Deliveries::new(clock, launch.delivery_report.clone()));
         Self {
-            bridge: Bridge::new(engine),
+            bridge: Bridge::new(engine, Arc::clone(&deliveries)),
             timeline: Timeline::new(clock, launch.timing_report.clone()),
             isolation: IsolationTest::new(launch.isolation_test_port, launch.isolation_report.clone()),
+            deliveries,
             webview_folder,
             preferences: Mutex::new(GeneralSettings::default()),
             tray_is_present: AtomicBool::new(false),
@@ -87,6 +92,8 @@ impl ShellState {
     /// Stops the engine, then the log writer. Blocks until the database is closed.
     fn shut_down(&self) {
         self.bridge.shut_down();
+        // After the engine has stopped, which has nothing more for a window: the count is whole.
+        self.deliveries.write();
         drop(lock(&self.log_guard).take());
     }
 }
@@ -101,6 +108,13 @@ fn stays_in_tray(close_button: CloseButton, tray_is_present: bool, quitting: boo
 
 /// Runs the program until it quits and returns its exit code.
 pub fn run(launch: Launch, clock: Clock) -> ExitCode {
+    // Before anything is set up, and before a running program could be handed this launch: a
+    // launch that asked for what it cannot be given does nothing at all.
+    if let Some(refusal) = launch.refused {
+        eprintln!("{refusal}");
+        return ExitCode::from(REFUSED_EXIT_CODE);
+    }
+
     let builder = tauri::Builder::default()
         // Registered first: a second launch has to be handed to the running program before
         // anything else is set up.
@@ -109,13 +123,7 @@ pub fn run(launch: Launch, clock: Clock) -> ExitCode {
                 second_launch(app, arguments);
             },
         ))
-        .invoke_handler(tauri::generate_handler![
-            commands::engine_request,
-            commands::engine_subscribe,
-            commands::shell_frontend_ready,
-            commands::shell_diagnostics,
-            commands::shell_report_isolation,
-        ])
+        .invoke_handler(commands::handler())
         .setup(move |app| {
             start(app, &launch, clock);
             Ok(())
@@ -149,11 +157,15 @@ fn start<R: Runtime>(app: &mut App<R>, launch: &Launch, clock: Clock) {
         return;
     }
 
-    let folders = application_folders(&handle);
-    let log_guard = folders.as_ref().and_then(start_logging);
-    let scratch = folders.as_ref().map(|folders| folders.cache_dir.clone());
-    // Everything the WebView keeps can be made again, so its folder is part of the cache.
-    let webview_folder = scratch.as_ref().map(|cache| cache.join("webview"));
+    // Where this run keeps its files: where the system says, or below the folder it was given
+    // (`folders`). Nothing else in the shell asks the system for a folder of the user.
+    let folders = folders::of_run(&handle.config().identifier, launch.folders.as_deref());
+    let log_guard = folders.as_ref().and_then(|folders| start_logging(&folders.own));
+    if launch.folders.is_some() {
+        tracing::info!("this run was given a folder and keeps everything it writes below it");
+    }
+    let scratch = folders.as_ref().map(|folders| folders.own.cache_dir.clone());
+    let webview_folder = folders.as_ref().map(RunFolders::webview);
     // If the engine cannot start, the window still opens and says so.
     let engine = folders.and_then(start_engine);
 
@@ -173,24 +185,6 @@ fn start<R: Runtime>(app: &mut App<R>, launch: &Launch, clock: Clock) {
     window::show(&handle);
 }
 
-/// The application's own folders, named after the identifier in the configuration.
-fn application_folders<R: Runtime>(app: &AppHandle<R>) -> Option<AppPaths> {
-    let identity = match AppIdentity::new(&app.config().identifier) {
-        Ok(identity) => identity,
-        Err(error) => {
-            eprintln!("the application identifier is not usable: {error}");
-            return None;
-        }
-    };
-    match AppPaths::resolve(&identity) {
-        Ok(folders) => Some(folders),
-        Err(error) => {
-            eprintln!("the application folders could not be found: {error}");
-            None
-        }
-    }
-}
-
 fn start_logging(folders: &AppPaths) -> Option<LogGuard> {
     match logging::init(&folders.logs_dir) {
         Ok(guard) => Some(guard),
@@ -201,13 +195,13 @@ fn start_logging(folders: &AppPaths) -> Option<LogGuard> {
     }
 }
 
-fn start_engine(folders: AppPaths) -> Option<ServiceHost> {
-    let mut config = HostConfig::new(folders);
-    // The folder this system names for what its user downloads. The program the user looks at
-    // asks for it, and hands it to the engine to be said back to the interface, which
-    // proposes it (docs/phase-5b-plan.md, section 4.5). The engine puts nothing there unless
-    // the user names the folder for a download or in the settings.
-    config.downloads_dir = platform_services::user_downloads_dir();
+fn start_engine(folders: RunFolders) -> Option<ServiceHost> {
+    let mut config = HostConfig::new(folders.own);
+    // The folder for what the user downloads, as this run has it: the one the system names, in
+    // an ordinary run. The program the user looks at hands it to the engine to be said back to
+    // the interface, which proposes it (docs/phase-5b-plan.md, section 4.5). The engine puts
+    // nothing there unless the user names the folder for a download or in the settings.
+    config.downloads_dir = folders.downloads;
     match ServiceHost::start(config) {
         Ok(engine) => Some(engine),
         Err(error) => {
@@ -341,7 +335,11 @@ fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
             label,
             event: WindowEvent::Destroyed,
             ..
-        } => state.bridge.end_session(&label),
+        } => {
+            // Whether it had a session is nothing anybody waits to hear: a window that is gone
+            // has none from here on.
+            let _had_one = state.bridge.end_session(&label);
+        }
         RunEvent::Exit => state.shut_down(),
         _ => {}
     }

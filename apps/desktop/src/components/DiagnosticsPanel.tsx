@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import type { EngineStatus } from "../state/appStore";
 import { strings } from "../strings";
@@ -6,19 +6,58 @@ import { strings } from "../strings";
 export interface DiagnosticsPanelProps {
   engine: EngineStatus;
   interfaceVersion: string;
+  /** Asks the shell to load the page again. Rejects with the reason when the shell cannot. */
+  onReload: () => Promise<void>;
 }
 
 /**
  * Shows what the running engine reported about itself: every value is one the engine said, or a
  * sentence that stands for one. Nothing here is computed in the page.
+ *
+ * Below that, the way out for a page that shows something stale: to be loaded again. It is
+ * offered whatever the engine said, and most of all when it said nothing.
  */
-export function DiagnosticsPanel({ engine, interfaceVersion }: DiagnosticsPanelProps) {
+export function DiagnosticsPanel({ engine, interfaceVersion, onReload }: DiagnosticsPanelProps) {
   return (
     <section aria-labelledby="diagnostics-heading" className="max-w-3xl">
       <h2 id="diagnostics-heading" className="text-lg font-semibold">
         {strings.diagnostics.heading}
       </h2>
       <div className="mt-3">{renderBody(engine, interfaceVersion)}</div>
+      <ReloadSection onReload={onReload} />
+    </section>
+  );
+}
+
+function ReloadSection({ onReload }: Pick<DiagnosticsPanelProps, "onReload">) {
+  const [failure, setFailure] = useState<string | null>(null);
+
+  return (
+    <section
+      aria-labelledby="diagnostics-reload-heading"
+      className="mt-6 border-t border-line pt-4"
+    >
+      <h3 id="diagnostics-reload-heading" className="font-semibold">
+        {strings.diagnostics.reloadHeading}
+      </h3>
+      <p className="mt-1 text-content-muted">{strings.diagnostics.reloadNote}</p>
+      <button
+        type="button"
+        className="mt-3 rounded border border-line px-3 py-1"
+        onClick={() => {
+          setFailure(null);
+          onReload().catch((error: unknown) => {
+            setFailure(error instanceof Error ? error.message : String(error));
+          });
+        }}
+      >
+        {strings.diagnostics.reload}
+      </button>
+      {failure !== null && (
+        <p role="alert" className="mt-2 text-danger">
+          {strings.diagnostics.reloadFailed(failure)}
+        </p>
+      )}
     </section>
   );
 }

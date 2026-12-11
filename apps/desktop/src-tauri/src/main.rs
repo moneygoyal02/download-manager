@@ -11,6 +11,7 @@ mod arguments;
 mod bridge;
 mod commands;
 mod diagnostics;
+mod folders;
 mod platform;
 mod shell;
 mod tray;
