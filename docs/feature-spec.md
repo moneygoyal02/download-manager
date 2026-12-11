@@ -145,8 +145,8 @@ Each failure shows a specific message, what the app did automatically, and the a
 
 1. Closing the window keeps downloads running with a tray icon (default) or quits, as the user prefers.
 2. Minimising stops interface updates and nothing else.
-3. Start at login and background operation are opt-in.
-4. Notifications for completion, failure and attention needed.
+3. Start at login and background operation are opt-in. "Open at login" is built with the installer, in Phase 12 (`roadmap.md`, D85).
+4. Notifications for completion, failure and attention needed. They are built with the installer, in Phase 12: until the program is installed, Windows would show them under another program's name (`roadmap.md`, D82). Until then a download that completes, fails or waits shows in the list, in the counts at the side and in the tray's summary.
 
 ### 4.10 Settings pages
 
@@ -164,6 +164,8 @@ Each failure shows a specific message, what the app did automatically, and the a
 | Storage | Categories, partial-file location, free-space reserve, cleanup rules, thumbnail cache |
 | Security | Local-network policy, private-window capture, stored credentials |
 | Advanced | Logs, database maintenance, diagnostics export |
+
+Phase 5B builds the six pages whose settings have an effect by then: General, Downloads, Connections, Resource Management, Storage and Advanced (`roadmap.md`, D85). The others arrive with the phases that give them something to set.
 
 ### 4.11 Resource monitor
 

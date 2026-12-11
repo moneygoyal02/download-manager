@@ -81,7 +81,7 @@ The step between them is small by construction. Clients use an `EngineClient` tr
 
 | Action | Effect |
 |---|---|
-| **Close window** (default: close to tray) | The window and its WebView are destroyed, releasing the WebView's memory. Shell, tray and engine continue. A setting keeps the window loaded for instant reopening instead |
+| **Close window** (default: close to tray) | The window and its WebView are destroyed, releasing the WebView's memory. Shell, tray and engine continue. A setting keeps the window loaded for instant reopening instead (that setting is not built in Phase 5B: `roadmap.md`, D85) |
 | **Minimise** | The page stays loaded but unsubscribes from progress and statistics. The engine is unaffected |
 | **Quit** (tray or menu) | Stage A: confirm if transfers are active, checkpoint, exit; downloads resume at next launch. Stage B: choose "Quit and pause downloads" or, if background downloading is enabled, "Quit and keep downloading" |
 | **Stop engine** (Stage B) | Checkpoint, close files, exit the engine. Always explicit |
@@ -239,6 +239,8 @@ Specified in `database.md`: SQLite in WAL mode, one writer thread, migrations, a
 
 React, TypeScript, Vite and Tailwind CSS, TanStack Table and TanStack Virtual for the list, and a small Zustand store. Dialogs use the browser's own `<dialog>` element, which is accessible by itself; Radix UI primitives are added for menus and tabs when the interface needs them (Phase 5B). Icons are individual inline SVGs. Exact versions are pinned when the workspace is created.
 
+Decided on 2026-12-11 with the plan of Phase 5B (`phase-5b-plan.md` §2.7; `roadmap.md`, D85): the list is built without TanStack Table, TanStack Virtual and Radix UI, and without any new package of the interface. Rows have one height, so the part of the list that is on screen is arithmetic on the scroll position, and sorting and filtering are the engine's; a menu is a list of buttons with the keyboard handling of its role. If a step shows that this costs more than it saves, the package is named to the owner first.
+
 ### 8.2 Layout
 
 Navigation sidebar (the views listed in the brief plus custom categories), toolbar, search field, download table, a details panel for the selection, and a status bar with totals, current speed, resource mode and optional resource indicators. Dialogs: Add URL, Add multiple URLs, queue manager, scheduler, media selection, settings with twelve pages.
@@ -259,9 +261,9 @@ Everything is reachable from the keyboard. The virtualised table uses grid seman
 ### 8.5 Tauri integration
 
 - **Commands.** One command carries engine requests and one channel carries events, both using the envelopes in `api.md`. A handful of shell-only commands cover window and tray behaviour.
-- **Capabilities.** The window is granted those commands, the folder picker and window controls. It has no general filesystem, shell or HTTP permission (`security.md` §10).
-- **Tray.** Show, pause all, resume all, speed-limit toggle, mode, quit. The tooltip shows a summary updated at most once per second while transfers are active.
-- **Plugins.** Single-instance, dialog, notification, opener, and updater in Phase 12.
+- **Capabilities.** The window is granted those commands, the folder picker and window controls. It has no general filesystem, shell or HTTP permission (`security.md` §10). Decided for Phase 5B (`phase-5b-plan.md` §4.7): five commands of the shell join the five of Phase 3, for choosing a folder, for opening a file or its folder by the number of a download, for what the shell has to tell the page, for the answer to a quit, and for loading the page again; nothing of Tauri's own is granted.
+- **Tray.** Show, pause all, resume all, speed-limit toggle, mode, quit. The tooltip shows a summary updated at most once per second while transfers are active. Decided for Phase 5B (D85): the summary is counts, how many downloads are at work and how many wait, and no speed, so that the shell follows no progress while there is no window; "pause all" and "resume all" are done by the shell as a client of the engine, in portions, without a word of their own. The speed-limit toggle comes with the limits of Phase 6.
+- **Plugins.** Single-instance, dialog, notification, opener, and updater in Phase 12. Decided on 2026-12-11: the dialog plugin in Phase 5B, for choosing a folder, called by a command of the shell (D80); no opener plugin, since a file is opened by a call of `platform-services` (D81); the notification plugin in Phase 12, with the installer (D82).
 - **Linux.** The tray is not available on every desktop. When the app cannot confirm a tray is visible, the close button minimises instead of hiding, and a second launch always re-opens the window.
 
 ### 8.6 Sequencing
@@ -419,8 +421,8 @@ Where a platform cannot provide something, the trait returns "unsupported" with 
 | Disk faults | Injected write failures in unit tests; a real size-limited volume | Injected: all. Real volume: Linux |
 | Filesystems | Allocation strategy, segmented writes, fallback to sequential mode, and resume after a kill, on every filesystem in `download-engine.md` §8.5 | NTFS on the development machine; the rest on CI runners using virtual disks, loop-mounted images or disk images |
 | Privacy | The runtime tests of section 18.3: method check at the test server, connection log, no-route and sandboxed runs, canary values, page isolation self-test, idle silence, database content scan, data-folder growth | As listed in section 18.3: Windows first; Linux and macOS when CI exists |
-| Frontend | Vitest for stores and components; Playwright against the UI with a mocked engine | All |
-| Desktop end-to-end | WebDriver through `tauri-driver`: add, pause, resume, reload the page mid-download, close the window mid-download | Windows and Linux. Tauri has no WebDriver support on macOS, so macOS relies on the mocked-engine UI tests, the engine suite and a manual checklist |
+| Frontend | Vitest for stores and components; Playwright against the UI with a mocked engine. Decided on 2026-12-11 (D79): no Playwright. The mocked engine is the fake engine of the Vitest tests, held to the generated types; layout, scrolling and focus are tested on the built program | All |
+| Desktop end-to-end | WebDriver through `tauri-driver`: add, pause, resume, reload the page mid-download, close the window mid-download. Decided on 2026-12-11 (D79): through UI Automation instead, as the smoke test since Phase 3, with nothing installed: a script drives the release program against the engine's test server, on folders of its own | Windows and Linux. Tauri has no WebDriver support on macOS, so macOS relies on the mocked-engine UI tests, the engine suite and a manual checklist. Decided (D79): Windows in Phase 5B; on Linux the built program is not started before that system has its page isolation |
 | Extension | Unit tests; browser-driven tests of capture, fail-open and limits with the real bridge | Chrome and Edge on Windows and Linux; Firefox once installed |
 | Performance | Scenarios in `performance.md` | Reference machines; results recorded per phase |
 

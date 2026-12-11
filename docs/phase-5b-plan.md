@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | **Presented on 2026-12-11, for the owner's approval.** Nothing of it is begun. Phase 5A was closed by the owner the same day (`reports/phase-5a.md`) |
-| Revision | 1 (2026-12-11): the plan as presented |
+| Status | **Approved by the owner on 2026-12-11**, in full, all eleven steps, including the fourteen differences of section 2.7, with the answers recorded in section 14 (decisions D79 to D85 of `roadmap.md`). Step 1 was begun the same day |
+| Revision | 2 (2026-12-11): the owner's answers recorded in section 14. Sections 1 to 13 are the plan as it was presented and approved, unchanged. Revision 1 (2026-12-11): the plan as presented |
 | Builds on | `roadmap.md` §4 (row 5B), §2.1, D22, D33, D54, D74 and D78; `architecture.md` §3, §8, §13 and §18; `api.md` §1; `security.md` §3 and §10; `feature-spec.md` §4; `performance.md` §1 and §4; `reports/phase-5a.md` |
 
 ## 1. Scope, conditions and order
@@ -371,3 +371,20 @@ Risks that are known and carried:
 | `security.md` | §10: the ten commands the window is granted; opening by number, and the question before a program is opened |
 | `performance.md` | Where S9, S11 and S12 were recorded |
 | `feature-spec.md`, `README.md` | What moved to a later phase; what the window can do |
+
+## 14. The owner's answers (2026-12-11)
+
+The plan is approved in full: all eleven steps, and the fourteen differences of section 2.7.
+
+| Decision | The owner's answer | Recorded as | What follows |
+|---|---|---|---|
+| A (section 2.1) | **Option 1:** UI Automation on Windows with nothing installed; the end-to-end tests on Linux wait until Linux gets its page isolation | D79 | `scripts\desktop-e2e.ps1`, begun in step 2. The roadmap's criterion for the phase reads "pass on Windows". `architecture.md` §13 says so |
+| B (section 2.2) | **Approved:** `tauri-plugin-dialog` 2.9.0 behind a command of the shell, with none of the plugin's commands granted to the page | D80 | Added in step 6, where the licence check lists what it brings and the import list of the desktop program is reviewed |
+| C (section 2.3) | **Approved:** `ShellExecuteW` as the tenth call in `windows.rs`, for a command that takes the number of a download and never a path, and asks before a program is opened | D81 | Built in step 8. `cargo xtask check-architecture` allows ten calls there, by name, from that step on. `downloads.open` is not a method of the engine |
+| D (section 2.4) | **Approved:** notifications of the system wait for Phase 12, with the installer | D82 | The row of Phase 12; `feature-spec.md` §4.9. The event `notify` waits with them |
+| E (section 2.5) | **Approved:** about 40 GiB expected, stop and ask at 55 GiB | D83 | Every run goes through the counting script; the list is `docs/reports/data/phase-5b/written.csv`, begun with the check of this plan |
+| F (section 2.6) | **Approved:** the Ubuntu mini ISO through the window: added, paused, the window closed to the tray and opened again, resumed, completed | D84 | Made in step 10, after the tests pass |
+| The plan, with section 2.7 | **Approved in full,** "including all fourteen differences" | D85 | The sixth migration and the six additions to the protocol are step 1. The documents of section 13 are brought into line with what was decided, each marked as decided and not yet built |
+| When the list of trusted authorities is kept for ten minutes (section 1.2) | **Confirmed:** Phase 10 | D78 | Not a step of this phase |
+
+Beside the decisions: the commit that holds this plan is not pushed by itself. It is pushed with step 1, so that the workflow does not run for documents alone (D33).
