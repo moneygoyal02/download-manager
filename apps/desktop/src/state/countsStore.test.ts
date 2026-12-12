@@ -93,7 +93,7 @@ describe("the store of the counts", () => {
     expect(engine.requests).toEqual([]);
 
     seen.visible = true;
-    counts.shown();
+    counts.readAgain();
     await settle();
     expect(engine.count("downloads.counts")).toBe(1);
   });

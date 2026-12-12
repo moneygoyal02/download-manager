@@ -23,6 +23,28 @@ const networkProperties = [
   { object: "navigator", property: "sendBeacon", message: reason },
 ];
 
+// What the interface shows comes from servers: names of files, types, addresses, the text of an
+// error. All of it is shown as text. These rules stop the ways in which a component could hand
+// a text to the document as markup (docs/phase-5b-plan.md, section 8, check 7).
+const markup = "Text is shown as text. No component hands the document markup.";
+const markupSyntax = [
+  { selector: "JSXAttribute[name.name='dangerouslySetInnerHTML']", message: markup },
+  { selector: "Property[key.name='dangerouslySetInnerHTML']", message: markup },
+  {
+    selector: "AssignmentExpression[left.property.name=/^(innerHTML|outerHTML|srcdoc)$/]",
+    message: markup,
+  },
+  {
+    selector:
+      "CallExpression[callee.property.name=/^(insertAdjacentHTML|setHTMLUnsafe|createContextualFragment|parseFromString)$/]",
+    message: markup,
+  },
+  {
+    selector: "CallExpression[callee.object.name='document'][callee.property.name=/^write(ln)?$/]",
+    message: markup,
+  },
+];
+
 export default tseslint.config(
   { ignores: ["dist/**", "src-tauri/**"] },
   ...tseslint.configs.strict,
@@ -41,6 +63,7 @@ export default tseslint.config(
         ...networkGlobals.map((name) => ({ name, message: reason })),
       ],
       "no-restricted-properties": ["error", ...networkProperties],
+      "no-restricted-syntax": ["error", ...markupSyntax],
     },
   },
   {

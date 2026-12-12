@@ -33,6 +33,11 @@ export class DownloadsData {
   private run = 0;
   /** Whether the page is to follow the downloads: it can be seen, and has been started. */
   private following = false;
+  /**
+   * Whether the engine is being followed, so that what is read is kept right by what arrives.
+   * Nothing is read before that: what the list is asked for meanwhile is read when it holds.
+   */
+  private mayRead = false;
   /** Counts every turn from seen to unseen and back, so that a turn that was overtaken ends. */
   private turn = 0;
   /** What ends the listeners of the events that are followed while the page can be seen. */
@@ -43,9 +48,9 @@ export class DownloadsData {
   constructor(connection: EngineConnection, visibility: Visibility) {
     this.connection = connection;
     this.visibility = visibility;
-    const visible = () => visibility.isVisible();
-    this.list = new ListStore(connection, visible);
-    this.counts = new CountsStore(connection, visible);
+    const mayRead = () => this.mayRead && visibility.isVisible();
+    this.list = new ListStore(connection, mayRead);
+    this.counts = new CountsStore(connection, mayRead);
     this.progress = new ProgressStore();
   }
 
@@ -92,6 +97,27 @@ export class DownloadsData {
     if (this.visibility.isVisible()) {
       await this.seen();
     }
+  }
+
+  /**
+   * Tries again what failed, for a user who asks for it: to follow the engine where it is not
+   * followed, and to read the list and the counts where it is. A page that cannot be seen
+   * tries nothing; it follows and reads when it is seen.
+   */
+  async tryAgain(): Promise<void> {
+    if (!this.started) {
+      await this.start();
+      return;
+    }
+    if (!this.visibility.isVisible()) {
+      return;
+    }
+    if (!this.following) {
+      await this.seen();
+      return;
+    }
+    this.list.readAgain();
+    this.counts.readAgain();
   }
 
   /** Ends everything `start` began. The data stays as it is. */
@@ -153,9 +179,9 @@ export class DownloadsData {
       return;
     }
     this.listeners = listeners;
-    // Followed first and read then, so that no change falls between the two.
-    this.list.shown();
-    this.counts.shown();
+    // Followed first and read then, so that no change falls between the two. What the list
+    // was asked for before this is read with it, once.
+    this.mayRead = true;
     this.list.readAgain();
     this.counts.readAgain();
   }
@@ -165,6 +191,7 @@ export class DownloadsData {
       return;
     }
     this.following = false;
+    this.mayRead = false;
     this.turn += 1;
     for (const end of this.listeners.splice(0)) {
       end();

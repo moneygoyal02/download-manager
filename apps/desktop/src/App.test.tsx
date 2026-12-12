@@ -3,34 +3,39 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
-import { EngineConnection } from "./bridge/engine";
+import { HEADER_HEIGHT } from "./list/DownloadsTable";
+import { ROW_HEIGHT } from "./list/DownloadRow";
 import { createAppStore } from "./state/appStore";
-import { DownloadsData } from "./state/downloadsData";
-import { ManualVisibility } from "./state/visibility";
 import { FakeEngine } from "./test/fakeEngine";
+import { pageData, untilRead as untilTheDownloadsAreRead } from "./test/pageData";
 import { resolveTheme } from "./theme";
+
+/** The list is given a height, since a test has no layout: its heads and ten rows. */
+const LIST_HEIGHT = HEADER_HEIGHT + 10 * ROW_HEIGHT;
 
 function renderApp(engine = new FakeEngine()) {
   // One session with the engine, as in the program: the handshake is made once.
-  const connection = new EngineConnection(engine, { name: "test", version: "1" });
+  const { connection, visibility, downloads } = pageData(engine);
   const store = createAppStore(connection);
-  const visibility = new ManualVisibility(true);
-  const downloads = new DownloadsData(connection, visibility);
   const shell = {
     frontendReady: vi.fn(() => Promise.resolve()),
     reload: vi.fn(() => Promise.resolve()),
   };
-  render(<App store={store} downloads={downloads} shell={shell} interfaceVersion="0.1.0" />);
+  render(
+    <App
+      store={store}
+      downloads={downloads}
+      shell={shell}
+      interfaceVersion="0.1.0"
+      listHeight={LIST_HEIGHT}
+    />,
+  );
   return { engine, store, downloads, visibility, shell };
 }
 
-/** Waits until the page has read the downloads: from there on it asks for nothing by itself. */
-async function untilTheDownloadsAreRead(downloads: DownloadsData): Promise<void> {
-  await waitFor(() => {
-    expect(downloads.counts.state.getState().counts).not.toBeNull();
-    expect(downloads.list.window.getState().phase).toBe("ready");
-    expect(downloads.counts.isBusy() || downloads.list.isBusy()).toBe(false);
-  });
+/** The line at the foot of the window. */
+function statusBar() {
+  return within(screen.getByRole("contentinfo"));
 }
 
 function pretendTheSystemPrefers(dark: boolean) {
@@ -45,14 +50,19 @@ afterEach(() => {
 });
 
 describe("App", () => {
-  it("says plainly that the window cannot show downloads yet, and shows no sample data", async () => {
+  it("says plainly that nothing is on record and that the window cannot add a download yet, and shows no sample data", async () => {
     renderApp();
 
-    expect(screen.getByRole("heading", { name: "No downloads yet" })).toBeInTheDocument();
-    expect(screen.getByText(/this window cannot add or show downloads yet/)).toBeInTheDocument();
-    // Until step 11 of Phase 5A the program had no download engine, and the page said so.
-    expect(screen.queryByText(/not part of this build/)).not.toBeInTheDocument();
-    expect(screen.queryByRole("table")).not.toBeInTheDocument();
+    // Until the engine has answered, the page does not say that there is nothing; and an
+    // answer that comes in a moment is not announced.
+    expect(screen.queryByRole("heading", { name: "No downloads yet" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Reading the downloads.")).not.toBeInTheDocument();
+
+    expect(await screen.findByRole("heading", { name: "No downloads yet" })).toBeInTheDocument();
+    expect(screen.getByText(/it cannot add one yet/)).toBeInTheDocument();
+    expect(screen.queryByText("Reading the downloads.")).not.toBeInTheDocument();
+    // The list has its heads and no row: nothing stands in for a download.
+    expect(screen.getAllByRole("row")).toHaveLength(1);
     expect(screen.queryByRole("progressbar")).not.toBeInTheDocument();
     await screen.findByText(/Engine: connected/);
   });
@@ -228,6 +238,143 @@ describe("App", () => {
   });
 });
 
+describe("the list in the window", () => {
+  const states = ["completed", "completed", "paused", "stopped", "failed", "queued"] as const;
+
+  function engineWithSix(): FakeEngine {
+    const engine = new FakeEngine();
+    engine.seed(states.length, (index) => ({
+      file_name: `file-${String(index + 1)}.bin`,
+      state: states[index] ?? "queued",
+    }));
+    return engine;
+  }
+
+  /** The names of the downloads in the rows of the list, in their order. */
+  function namesInTheList(): (string | null)[] {
+    return screen
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => within(row).getAllByRole("gridcell")[0]?.textContent ?? null);
+  }
+
+  it("shows the downloads on record, the newest first, and the groups with their counts", async () => {
+    const { downloads } = renderApp(engineWithSix());
+    await untilTheDownloadsAreRead(downloads);
+
+    const grid = screen.getByRole("grid", { name: "All downloads" });
+    expect(grid).toHaveAttribute("aria-rowcount", "7");
+    expect(namesInTheList()).toEqual([
+      "file-6.bin",
+      "file-5.bin",
+      "file-4.bin",
+      "file-3.bin",
+      "file-2.bin",
+      "file-1.bin",
+    ]);
+    const views = within(screen.getByRole("navigation", { name: "Views" }));
+    expect(views.getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "All 6",
+      "At work 0",
+      "Waiting 1",
+      "Paused 2",
+      "Waits for you 0",
+      "Failed 1",
+      "Completed 2",
+      "Diagnostics",
+    ]);
+    expect(views.getByRole("button", { name: "All 6" })).toHaveAttribute("aria-current", "page");
+  });
+
+  it("shows one group when it is chosen, by asking the engine for the states of that group", async () => {
+    const { engine, downloads } = renderApp(engineWithSix());
+    await untilTheDownloadsAreRead(downloads);
+
+    await userEvent.click(screen.getByRole("button", { name: "Paused 2" }));
+    await untilTheDownloadsAreRead(downloads);
+
+    expect(engine.requests.at(-1)).toMatchObject({
+      method: "downloads.list",
+      params: { states: ["paused", "stopped"] },
+    });
+    expect(screen.getByRole("grid", { name: "Paused downloads" })).toHaveAttribute(
+      "aria-rowcount",
+      "3",
+    );
+    expect(namesInTheList()).toEqual(["file-4.bin", "file-3.bin"]);
+    expect(screen.getByRole("button", { name: "Paused 2" })).toHaveAttribute(
+      "aria-current",
+      "page",
+    );
+    expect(screen.getByRole("button", { name: "All 6" })).not.toHaveAttribute("aria-current");
+  });
+
+  it("shows the diagnostics in place of the list, and the list again when a group is chosen", async () => {
+    const { engine, downloads } = renderApp(engineWithSix());
+    await untilTheDownloadsAreRead(downloads);
+    const asked = engine.requests.length;
+
+    await userEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
+    expect(screen.queryByRole("grid")).not.toBeInTheDocument();
+    expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "Diagnostics" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "All 6" })).not.toHaveAttribute("aria-current");
+
+    await userEvent.click(screen.getByRole("button", { name: "All 6" }));
+    expect(screen.getByRole("heading", { level: 1, name: "Downloads" })).toBeInTheDocument();
+    expect(namesInTheList()).toHaveLength(6);
+    // The list was held all the while: the engine is asked for nothing to show it again.
+    expect(engine.requests.length).toBe(asked);
+  });
+
+  it("looks for what is typed into the search field, when the typing has paused", async () => {
+    const { engine, downloads } = renderApp(engineWithSix());
+    await untilTheDownloadsAreRead(downloads);
+
+    await userEvent.type(screen.getByRole("searchbox", { name: "Search the downloads" }), "file-3");
+
+    expect(await screen.findByText("1 found")).toBeInTheDocument();
+    expect(namesInTheList()).toEqual(["file-3.bin"]);
+    // One request for what was typed, and none for each letter of it.
+    const texts = engine.requests
+      .filter((request) => request.method === "downloads.list")
+      .map((request) => (request.params as { text?: string }).text);
+    expect(texts).toEqual([undefined, "file-3"]);
+  });
+
+  it("puts what the interface remembers of the sort and of the columns to the list before the list is read", async () => {
+    const engine = engineWithSix();
+    engine.settings = {
+      ...engine.settings,
+      interface: {
+        columns: [
+          { id: "address", width: 200, shown: true },
+          { id: "name", width: 160, shown: true },
+          { id: "speed", width: 100, shown: false },
+        ],
+        sort: "name",
+        order: "ascending",
+      },
+    };
+    const { downloads } = renderApp(engine);
+    await untilTheDownloadsAreRead(downloads);
+
+    const lists = engine.requests.filter((request) => request.method === "downloads.list");
+    expect(lists).toHaveLength(1);
+    expect(lists[0]?.params).toMatchObject({ sort: "name", order: "ascending" });
+    expect(namesInTheList()[0]).toBe(engine.row(1)?.url);
+    expect(screen.getAllByRole("columnheader").map((head) => head.textContent)).toEqual([
+      "Address",
+      "Name ▲",
+      "Size",
+      "Progress",
+      "Time left",
+      "State",
+    ]);
+    expect(screen.getByRole("columnheader", { name: "Address" })).toHaveStyle({ width: "200px" });
+  });
+});
+
 describe("the status bar", () => {
   it("says nothing of the downloads until the engine has counted them", async () => {
     const engine = new FakeEngine();
@@ -238,7 +385,7 @@ describe("the status bar", () => {
       expect(held.waiting()).toBe(1);
     });
 
-    expect(screen.queryByText(/at work/)).not.toBeInTheDocument();
+    expect(statusBar().queryByText(/at work/)).not.toBeInTheDocument();
 
     act(() => {
       held.end();
@@ -290,7 +437,7 @@ describe("the status bar", () => {
     renderApp(engine);
     await screen.findByText("2 at work, 0 waiting");
     // No message has arrived: there is no rate to show.
-    expect(screen.queryByText(/\/s$/)).not.toBeInTheDocument();
+    expect(statusBar().queryByText(/\/s$/)).not.toBeInTheDocument();
 
     act(() => {
       engine.progress([
@@ -298,12 +445,12 @@ describe("the status bar", () => {
         [2, 8192, 524_288, 1],
       ]);
     });
-    expect(screen.getByText("1.5 MiB/s")).toBeInTheDocument();
+    expect(statusBar().getByText("1.5 MiB/s")).toBeInTheDocument();
 
     act(() => {
       engine.progress([[1, 8192, 3_145_728, 2]]);
     });
-    expect(screen.getByText("3.0 MiB/s")).toBeInTheDocument();
+    expect(statusBar().getByText("3.0 MiB/s")).toBeInTheDocument();
 
     // Nothing is at work any more: the rate of a moment ago is not shown beside it.
     act(() => {
@@ -311,7 +458,7 @@ describe("the status bar", () => {
       engine.change(2, { state: "paused" });
     });
     await screen.findByText("0 at work, 0 waiting");
-    expect(screen.queryByText(/\/s$/)).not.toBeInTheDocument();
+    expect(statusBar().queryByText(/\/s$/)).not.toBeInTheDocument();
   });
 
   it("says that the downloads could not be counted, and why, in place of counts that may no longer hold", async () => {
@@ -328,7 +475,7 @@ describe("the status bar", () => {
     expect(
       await screen.findByText("Downloads not counted. internal error (reference 000007)"),
     ).toBeInTheDocument();
-    expect(screen.queryByText(/at work/)).not.toBeInTheDocument();
+    expect(statusBar().queryByText(/at work/)).not.toBeInTheDocument();
 
     // The next count that works is shown again.
     act(() => {
@@ -348,7 +495,62 @@ describe("the status bar", () => {
 
     const status = screen.getByRole("status");
     expect(status.textContent).toBe("Engine: connected, version 9.9.9, protocol 1");
-    expect(screen.getByText("2.0 KiB/s")).toBeInTheDocument();
+    expect(statusBar().getByText("2.0 KiB/s")).toBeInTheDocument();
+  });
+
+  it("has a name in the document, so that what stands in it can be told from what stands in the list", async () => {
+    const engine = new FakeEngine();
+    engine.seed(1, () => ({ state: "downloading" }));
+    renderApp(engine);
+    await screen.findByText("1 at work, 0 waiting");
+    act(() => {
+      engine.progress([[1, 4096, 2048, 1]]);
+    });
+
+    // The rate of the one download stands in its row as well.
+    expect(screen.getAllByText("2.0 KiB/s")).toHaveLength(2);
+    const bar = document.getElementById("status-bar");
+    expect(bar).toBe(screen.getByRole("contentinfo"));
+    expect([...(bar?.children ?? [])].map((part) => part.textContent)).toEqual([
+      "1 at work, 0 waiting",
+      "2.0 KiB/s",
+      "Balanced mode",
+      "Engine: connected, version 9.9.9, protocol 1",
+    ]);
+  });
+
+  it("says which mode the engine is in, and follows a change of it", async () => {
+    const engine = new FakeEngine();
+    renderApp(engine);
+
+    expect(await statusBar().findByText("Balanced mode")).toBeInTheDocument();
+
+    // Another client changes the mode: it arrives with the settings, as every setting does.
+    const ofTheEngine = engine.settings.engine;
+    if (ofTheEngine === undefined) {
+      throw new Error("the engine of the tests has the settings of an engine");
+    }
+    act(() => {
+      engine.announceSettings({ ...engine.settings, engine: { ...ofTheEngine, mode: "economy" } });
+    });
+    expect(statusBar().getByText("Economy mode")).toBeInTheDocument();
+    expect(statusBar().queryByText("Balanced mode")).not.toBeInTheDocument();
+  });
+
+  it("names no mode for an engine that has none", async () => {
+    const engine = new FakeEngine();
+    engine.settings = { general: engine.settings.general };
+    engine.info = {
+      engine_version: "9.9.9",
+      protocol: 1,
+      capabilities: ["settings"],
+      schema_version: 1,
+      paths: engine.info.paths,
+    };
+    renderApp(engine);
+    await screen.findByText(/Engine: connected/);
+
+    expect(statusBar().queryByText(/mode$/)).not.toBeInTheDocument();
   });
 
   it("asks for nothing while the page cannot be seen, and shows what is so when it is seen again", async () => {

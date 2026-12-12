@@ -55,12 +55,10 @@ export class Reader {
     this.go();
   }
 
-  /** The page can be seen again: what was wanted while it could not is read now. */
-  shown(): void {
-    this.go();
-  }
-
-  /** The page cannot be seen. What is wanted stays wanted, and no timer waits for it. */
+  /**
+   * The page cannot be seen. What is wanted stays wanted, and no timer waits for it: whoever
+   * shows the page again asks for a reading then (`atOnce`).
+   */
   hidden(): void {
     this.forgetTheTimer();
   }

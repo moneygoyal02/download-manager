@@ -178,9 +178,10 @@ jobs:
         run: scripts\isolation-test.ps1 -NetworkLog -Patience 8
       # The end-to-end tests of the interface (docs/phase-5b-plan.md, Decision A): the program is
       # driven through its window, beside the test server of the engine, which the harness step
-      # above has built. So far it is the frame: the folder of the run, a setting changed, the
-      # page loaded again, the quit, and what the program says it handed to its window. Written
-      # for step 2 of Phase 5B; not yet tried on a runner.
+      # above has built. It grows with the steps of Phase 5B, and has passed on a runner since
+      # step 2. Since step 4 it holds the list: a hundred downloads that were put on record
+      # beforehand are shown, scrolled, sorted and searched, and then, in a second run of the
+      # program, 100,000 of them, which takes about a third of a gibibyte of the runner's disk.
       - name: End to end, through the window
         if: ${{ !cancelled() }}
         shell: powershell

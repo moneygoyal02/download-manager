@@ -9,7 +9,10 @@
     UI Automation, so the test sees and presses what a screen reader user would.
 
     No download is added: the window cannot add one yet. So the engine has nothing to do while this
-    runs, and the test opens no connection and needs no network.
+    runs, and the test opens no connection and needs no network. Since step 4 of Phase 5B the window
+    shows the list of the downloads, and this test holds what it shows of a new data folder: a
+    list with its heads and no row, groups that count nothing, and the sentence that says so. A
+    list with downloads in it is the end-to-end script's (scripts\desktop-e2e.ps1).
 
     The program's window opens and closes several times while this runs. Nothing is installed and
     no elevation is needed.
@@ -120,12 +123,19 @@ try {
     if (-not $status) {
         Write-PageDiagnostics -Program $program -Window $window
     }
-    $texts = Get-PageTexts -Window $window
     # Until step 11 of Phase 5A this check was named for a page that said the program had no
-    # download engine. It has one now, and the page says what the window cannot do yet.
-    $cannotYet = @($texts | Where-Object { $_ -like "*this window cannot add or show downloads yet*" }).Count -gt 0
-    Add-Check $checks "the page shows no downloads, and says that the window cannot show any yet" (
-        ($texts -contains "No downloads yet") -and $cannotYet)
+    # download engine, and until step 4 of Phase 5B for one that said the window could not show
+    # a download. It shows them now: the list of a new data folder has its heads and no row, and
+    # the page says what the window cannot do yet, which is to add one.
+    $nothingYet = Wait-PageText -Window $window -Pattern '^No downloads yet$' -TimeoutMilliseconds 10000
+    $texts = Get-PageTexts -Window $window
+    $cannotYet = @($texts | Where-Object { $_ -like "*it cannot add one yet*" }).Count -gt 0
+    $rowsSaid = Get-ListRowCount -Window $window
+    $rowsThere = @(Get-ListRows -Window $window).Count
+    Add-Check $checks "the page shows the list of the downloads, with no row in it, and says that the window cannot add one yet" (
+        [bool]$nothingYet -and $cannotYet -and $rowsSaid -eq 0 -and $rowsThere -eq 0) "rows the list says it has: $rowsSaid; rows in the document: $rowsThere"
+    Add-Check $checks "the groups beside the list and the status bar count nothing" (
+        ($texts -contains "All 0") -and ($texts -contains "Completed 0") -and ($texts -contains "0 at work, 0 waiting"))
     Add-Check $checks "the page no longer says that the program has no download engine" (
         @($texts | Where-Object { $_ -like "*not part of this build*" }).Count -eq 0)
 
@@ -156,7 +166,8 @@ try {
     Add-Check $checks "the engine found its database in order: it says nothing of one that was moved aside" (
         -not ($said -contains "Earlier database, moved aside"))
     Add-Check $checks "the engine holds the lock of its data folder while the program runs" (Test-DataFolderLocked)
-    Invoke-PageButton -Window $window -Name "Downloads"
+    # Back to the list: the first of the groups beside it, which carries its count in its name.
+    Invoke-PageButtonLike -Window $window -Pattern '^All( [\d,]+)?$'
 
     # --- A new data folder begins with the default settings ----------------------------------
     Open-Settings -Window $window

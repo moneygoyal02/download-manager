@@ -1,0 +1,41 @@
+ok    the patience this run was told is the patience its waits have  (told: 1; a wait of one second lasts up to 1000 ms)
+ok    told to keep to a folder, and not told which, the program does not start  (exit code 2)
+ok    and it has made nothing in the folder of this run
+ok    the program starts and shows its window  (269 ms)
+ok    the window carries the configured name  (Download Manager (dev))
+ok    the interface connects to the engine  (Engine: connected, version 0.1.0, protocol 1, 855 ms after the start)
+ok    the page shows the list of the downloads, with no row in it, and says that the window cannot add one yet  (rows the list says it has: 0; rows in the document: 0)
+ok    the groups beside the list and the status bar count nothing
+ok    the page no longer says that the program has no download engine
+ok    diagnostics report the database in the folder this run was given  (target\tmp\desktop-runs\smoke-8dc4123b\data\dlm.sqlite3)
+ok    the database file exists where the engine says it is
+ok    the folders it names for its data, its log and its cache are in that folder too  (named there: data, logs, cache)
+ok    it names nothing in the application's folder of the user
+ok    the WebView keeps its files in the folder of this run
+ok    diagnostics list the downloads among what the engine can do
+ok    diagnostics report the download engine as part of the program
+ok    diagnostics report the mode the engine is in
+ok    diagnostics say that sign-ins of downloads are kept sealed on this system
+ok    the engine found its database in order: it says nothing of one that was moved aside
+ok    the engine holds the lock of its data folder while the program runs
+ok    the settings are at their defaults, as in every new data folder
+ok    closing the window leaves the program running
+ok    the window is gone
+ok    the system WebView's processes end with the window
+ok    a second launch exits by itself  (exit code 0)
+ok    the second launch brings the window back in the first instance
+ok    exactly one instance is running
+ok    the new window connects to the same running engine
+ok    changed settings are shown once the engine has confirmed them
+ok    with the close button set to quit, closing the window quits the program
+ok    it exits with code 0  (exit code 0)
+ok    no process is left behind
+ok    both settings are still in place after a restart
+ok    --quit ends the program within 5 s  (61 ms)
+ok    the quit request and the program both exit with code 0
+ok    no child process is left
+ok    the database was closed cleanly: no write-ahead log remains
+ok    the lock of the data folder is free again when the program has quit
+ok    --quit with nothing running exits at once and starts nothing
+ok    the application's folder of the user is as it was before this run  (240 files in 74 folders: none was added and none written)
+smoke test: passed (40 checks)

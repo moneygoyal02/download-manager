@@ -200,12 +200,7 @@ export class ListStore {
     this.reader.stale();
   }
 
-  /** The page can be seen again. */
-  shown(): void {
-    this.reader.shown();
-  }
-
-  /** The page cannot be seen: nothing is read until it can. */
+  /** The page cannot be seen: nothing is read until it can be, and it is read again then. */
   hidden(): void {
     this.reader.hidden();
   }

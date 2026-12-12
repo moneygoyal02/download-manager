@@ -505,7 +505,7 @@ describe("the store of the list", () => {
     expect(vi.getTimerCount()).toBe(0);
 
     seen.visible = true;
-    list.shown();
+    list.readAgain();
     await settle();
     expect(lists()).toHaveLength(1);
     expect(list.window.getState()).toMatchObject({ phase: "ready", matching: 2 });

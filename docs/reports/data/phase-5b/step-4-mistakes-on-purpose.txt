@@ -1,0 +1,92 @@
+Step 4 of Phase 5B: mistakes made on purpose, 2026-12-12.
+
+Each was put into the tree, seen to fail what is named beside it, and taken out again; after
+each, no line of the tree carried the mark of a mistake. Thirteen were tried with the checks of
+the interface, 216 tests as they stood and the lint. Four of them were also built into the
+program once, together, and the end-to-end script was run on that program. The names in
+brackets are the runs, as written.csv has them.
+
+ 1. Every row of the list is put into the document, and not the rows on screen and a few
+    beside them (section 8 of the plan, check 9).
+    Found by: four tests of DownloadsTable.test.tsx: "puts into the document the rows that are
+    on screen and a few beside them, whatever the list holds", "draws the rows that are on
+    screen after it was scrolled, and no more of them than before", "gives a row its place
+    before the row is read, and shows it when it is" and "names no row while the row the keys
+    are on is not in the document, and comes back to it with a key". The test programs of
+    DownloadsTable.test.tsx and of DownloadsView.test.tsx ended by themselves, with exit code
+    134, where a list of a million rows is laid out. And by the end-to-end script (below).
+    [s4-mistake-m1-a-row-for-every-record]
+ 2. A cell hands what it says to the document as markup (check 9: markup set from a name).
+    Found by: the lint, before any test ran: "Text is shown as text. No component hands the
+    document markup" (no-restricted-syntax, src/list/DownloadRow.tsx); and by
+    DownloadsTable.test.tsx, "shows a name that is written as markup as its characters".
+    [s4-mistake-m2-markup-from-a-name-lint, s4-mistake-m2-markup-from-a-name-test]
+ 3. The head of a column always asks for the first direction of its key: the list is never
+    turned round, and never given its own order back.
+    Found by: five tests: three of columns.test.ts, among them "has its own order again, the
+    newest first, when that head is pressed a third time"; and two of DownloadsTable.test.tsx,
+    among them "has the engine sort the list when the head of a column is pressed, turns it
+    round when pressed again, and gives it its own order back the third time".
+    [s4-mistake-m3-the-head-never-turns-the-list-round]
+ 4. The engine is asked with every key that is typed into the search field.
+    Found by: SearchField.test.tsx, "asks the engine when the typing has paused for a third of
+    a second, and once" and "has no timer while nothing was typed that the engine has not been
+    asked for"; and App.test.tsx, "looks for what is typed into the search field, when the
+    typing has paused".
+    [s4-mistake-m4-search-without-a-pause]
+ 5. The table names no row as the one the keys are on.
+    Found by: six tests of DownloadsTable.test.tsx, among them "is a grid that names the row
+    the keys are on, and moves through all rows with the keys" and "keeps the keys on their
+    download when the list is read again and the download stands elsewhere". And by the
+    end-to-end script (below).
+    [s4-mistake-m5-no-row-is-named-for-the-keys]
+ 6. The list and the counts are read before the engine is followed.
+    Found by: downloadsData.test.ts, "reads the list it was asked for before it was started,
+    once, when it follows the engine"; and App.test.tsx, "puts what the interface remembers of
+    the sort and of the columns to the list before the list is read".
+    [s4-mistake-m6-read-before-the-engine-is-followed]
+ 7. A download that has no name of a file yet is shown without a name.
+    Found by: cells.test.ts, "is the end of its address until then"; and two tests of
+    DownloadsTable.test.tsx, among them "calls a download that has no name yet by the end of
+    its address, and says the whole address as a tip".
+    [s4-mistake-m7-no-name-without-a-file-name]
+ 8. A row at rest shows the numbers the engine sent while its download was at work.
+    Found by: cells.test.ts, "are the record at rest, whatever the engine sent for an earlier
+    run".
+    [s4-mistake-m8-numbers-of-an-earlier-run]
+ 9. The table is as high as its heads while its list is being read.
+    Found by: DownloadsView.test.tsx, "keeps the table and the line of the search where they
+    are while another list is read" and "is as high as its heads when it is known to hold
+    nothing, and takes its place again when another list is read".
+    [s4-mistake-m9-the-table-gives-up-its-place-while-read]
+10. The page says at once that it is reading, whatever time the engine takes.
+    Found by: five tests: two of useLate.test.tsx; two of DownloadsView.test.tsx, among them
+    "says that the downloads are being read when the engine takes long to answer, and shows no
+    row until it has"; and App.test.tsx, "says plainly that nothing is on record and that the
+    window cannot add a download yet, and shows no sample data".
+    [s4-mistake-m10-the-note-at-once]
+11. The heads of the columns and the status bar have no name in the document.
+    Found by: DownloadsTable.test.tsx, "shows what the engine has on record of a download,
+    each value in its column"; and App.test.tsx, "has a name in the document, so that what
+    stands in it can be told from what stands in the list".
+    [s4-mistake-m11-heads-and-status-bar-without-their-names]
+12. The head of a column does not say how the list is sorted.
+    Found by: DownloadsTable.test.tsx, "has the engine sort the list when the head of a column
+    is pressed, turns it round when pressed again, and gives it its own order back the third
+    time" and "shows by which column it is sorted, also when that is the column of its own
+    order". And by the end-to-end script (below).
+    [s4-mistake-m12-a-head-says-nothing-of-the-sort]
+13. The text of a search is not sent to the engine.
+    Found by: nine tests: two of listStore.test.ts, among them "asks the engine for the states
+    of a group, a text, a sort key and a direction, and never sorts or filters itself"; three
+    of SearchField.test.tsx; three of DownloadsView.test.tsx, among them "says how many
+    downloads a search found"; and one of App.test.tsx. And by the end-to-end script (below).
+    [s4-mistake-m13-the-text-of-a-search-is-not-sent]
+
+The program built with four of them, 1, 5, 12 and 13 together: the end-to-end script, with a
+thousand downloads in its long list, failed in 16 of its 72 checks, each for one of the four
+(step-4-end-to-end-with-four-mistakes.txt). The four were in the tree for six seconds, until
+the interface had been bundled. The program was built again from the tree as it is, and the
+script passed on it.
+[s4-mistake-built-typecheck, s4-mistake-build-four-mistakes, s4-mistake-e2e-four-mistakes,
+s4-build-7, s4-e2e-dev-5]

@@ -440,6 +440,333 @@ function Wait-PageText {
     }
 }
 
+# The first element of the page that has this name in the document, or $null. The page gives
+# such names to what a script has to find whatever it says: the list of the downloads and its
+# rows.
+function Find-PageElementById {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Id
+    )
+    $condition = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $Id)
+    return $Window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $condition)
+}
+
+# The first button of the page whose name matches a pattern, or $null. The buttons of the groups
+# beside the list carry their counts in their names: "Paused 12".
+function Find-PageButtonLike {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Pattern
+    )
+    foreach ($element in (Get-PageElements -Window $Window)) {
+        $kind = $element.Current.ControlType.ProgrammaticName -replace "^ControlType\.", ""
+        if ($kind -eq "Button" -and "$($element.Current.Name)" -match $Pattern) {
+            return $element
+        }
+    }
+    return $null
+}
+
+# Presses the first button whose name matches a pattern, the way a screen reader's "activate" does.
+function Invoke-PageButtonLike {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Pattern
+    )
+    $button = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+        Find-PageButtonLike -Window $Window -Pattern $Pattern
+    }
+    if ($null -eq $button) {
+        throw "The window has no button whose name matches '$Pattern'."
+    }
+    $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+}
+
+# What has the keys at this moment: the field or the button that whoever sits at the machine
+# types into, in whichever window it is. Nothing, if the system does not say.
+function Get-HolderOfTheKeys {
+    try {
+        return [System.Windows.Automation.AutomationElement]::FocusedElement
+    } catch {
+        # A window that went away while it was being asked: there is nothing to name.
+        return $null
+    }
+}
+
+# Gives the keys back to what had them, and says whether the system took that. A script that
+# had to take the keys for a check returns them with this, so that whoever sits at the machine
+# goes on typing where they were.
+function Set-HolderOfTheKeys {
+    param($Holder)
+    if ($null -eq $Holder) {
+        return $false
+    }
+    try {
+        $Holder.SetFocus()
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+# Does to the page what makes its window take the keys, and gives the keys back to what had
+# them. The system WebView gives a field the focus when its text is set, and a list when it is
+# scrolled; on a machine somebody works at, every key that person presses would go to this
+# window from then on.
+function Invoke-AndReturnTheKeys {
+    param([Parameter(Mandatory)][scriptblock]$Action)
+    $before = Get-HolderOfTheKeys
+    try {
+        & $Action
+    } finally {
+        $null = Set-HolderOfTheKeys -Holder $before
+    }
+}
+
+# Puts a text into a field of the page, as a screen reader's "set value" does. The page hears of
+# it as it hears of typing.
+function Set-PageFieldText {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][AllowEmptyString()][string]$Text
+    )
+    $field = Wait-PageElement -Window $Window -Name $Name -Kind "Edit"
+    if ($null -eq $field) {
+        throw "The window has no field named '$Name'."
+    }
+    Invoke-AndReturnTheKeys {
+        $field.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($Text)
+    }
+}
+
+# --- The list of the downloads ------------------------------------------------------------------
+#
+# The page shows the downloads as a grid (apps\desktop\src\list). Only the rows that are on
+# screen and a few beside them are in the document, whatever the list holds; each carries its
+# place among all rows in its name in the document, `downloads-row-<place>`, counted from 0.
+
+$script:ListGridId = "downloads-grid"
+$script:ListRowOnItsWay = "Reading this row."
+
+# The table of the downloads, or $null while the page shows none.
+function Get-ListGrid {
+    param([Parameter(Mandatory)]$Window)
+    return Find-PageElementById -Window $Window -Id $script:ListGridId
+}
+
+# How many rows the list says it has, the row of its heads not counted: what a screen reader is
+# told, whatever part of the list is in the document. -1 while the page shows no list.
+function Get-ListRowCount {
+    param([Parameter(Mandatory)]$Window)
+    try {
+        $grid = Get-ListGrid -Window $Window
+        if ($null -eq $grid) {
+            return -1
+        }
+        $pattern = $grid.GetCurrentPattern([System.Windows.Automation.GridPattern]::Pattern)
+        return [int]$pattern.Current.RowCount - 1
+    } catch {
+        # The list was being drawn again while it was asked.
+        return -1
+    }
+}
+
+# The rows of the list that are in the document, in their order: each with its place among all
+# rows, counted from 0, and what it says, its cells one after the other. They are read in one
+# request, however many there are.
+function Get-ListRows {
+    param([Parameter(Mandatory)]$Window)
+    $rows = New-Object System.Collections.Generic.List[object]
+    $grid = Get-ListGrid -Window $Window
+    if ($null -eq $grid) {
+        return $rows.ToArray()
+    }
+    $request = New-Object System.Windows.Automation.CacheRequest
+    $request.Add([System.Windows.Automation.AutomationElement]::AutomationIdProperty)
+    $request.Add([System.Windows.Automation.AutomationElement]::NameProperty)
+    $request.Push()
+    try {
+        $found = $grid.FindAll(
+            [System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.Condition]::TrueCondition)
+    } finally {
+        $request.Pop()
+    }
+    foreach ($element in $found) {
+        if ("$($element.Cached.AutomationId)" -match '^downloads-row-(\d+)$') {
+            $rows.Add([pscustomobject]@{
+                    Position = [int]$Matches[1]
+                    Text     = ("$($element.Cached.Name)" -replace "\s+", " ").Trim()
+                })
+        }
+    }
+    return @($rows | Sort-Object Position)
+}
+
+# What the row at a place says, once it is in the document and has been read, and matches the
+# pattern if one is given. $null if that does not happen in time.
+function Wait-ListRow {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][int]$Position,
+        [string]$Pattern = "",
+        [int]$TimeoutMilliseconds = 10000
+    )
+    return Wait-Until -TimeoutMilliseconds $TimeoutMilliseconds -IntervalMilliseconds 100 -Condition {
+        try {
+            $row = Find-PageElementById -Window $Window -Id "downloads-row-$Position"
+            if ($null -ne $row) {
+                $text = ("$($row.Current.Name)" -replace "\s+", " ").Trim()
+                if ($text -and $text -ne $script:ListRowOnItsWay -and ($Pattern -eq "" -or $text -match $Pattern)) {
+                    $text
+                }
+            }
+        } catch {
+            # The row went out of the document while it was being read.
+        }
+    }
+}
+
+# Scrolls the list to a part of its length, from 0, its first row, to 100, its last, as a screen
+# reader's scroll command does.
+function Set-ListScroll {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][ValidateRange(0, 100)][double]$Percent
+    )
+    $grid = Get-ListGrid -Window $Window
+    if ($null -eq $grid) {
+        throw "The page shows no list of downloads."
+    }
+    Invoke-AndReturnTheKeys {
+        $pattern = $grid.GetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern)
+        $pattern.SetScrollPercent([System.Windows.Automation.ScrollPattern]::NoScroll, $Percent)
+    }
+}
+
+# The rows of the list that are in the document, once `Holds` says of them that they are what
+# is waited for: a block that is handed the rows and answers yes or no. Nothing, if they are not
+# so in time. A list that is being read again is looked at again.
+function Wait-ListRows {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][scriptblock]$Holds,
+        [int]$TimeoutMilliseconds = 10000
+    )
+    $waitedFor = Wait-Until -TimeoutMilliseconds $TimeoutMilliseconds -IntervalMilliseconds 100 -Condition {
+        try {
+            $inDocument = @(Get-ListRows -Window $Window)
+            if ($inDocument.Count -gt 0 -and (& $Holds $inDocument)) {
+                # One object, so that a single row is handed on as a list of one.
+                [pscustomobject]@{ Rows = $inDocument }
+            }
+        } catch {
+            # The list was being drawn again while it was read.
+        }
+    }
+    if ($null -eq $waitedFor) {
+        return @()
+    }
+    return $waitedFor.Rows
+}
+
+# How the head of a column says the list is sorted by it, as a screen reader is told:
+# "ascending", "descending", or nothing where the list is not sorted by that column. The column
+# is named as the protocol names it: name, size, state. $null while the page shows no such head.
+function Get-ListHeadSort {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Column
+    )
+    try {
+        $head = Find-PageElementById -Window $Window -Id "downloads-head-$Column"
+        if ($null -eq $head) {
+            return $null
+        }
+        return "$($head.Current.ItemStatus)"
+    } catch {
+        # The list was being drawn again while its head was asked.
+        return $null
+    }
+}
+
+# Presses the head of a column, which has the list sorted by it. The head of a column the list
+# cannot be sorted by is no button, and pressing it is refused.
+function Invoke-ListHead {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Column
+    )
+    $head = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+        Find-PageElementById -Window $Window -Id "downloads-head-$Column"
+    }
+    if ($null -eq $head) {
+        throw "The list has no column '$Column'."
+    }
+    $isButton = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Button)
+    $button = $head.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $isButton)
+    if ($null -eq $button) {
+        throw "The list cannot be sorted by its column '$Column': the head of that column is no button."
+    }
+    Invoke-AndReturnTheKeys {
+        $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
+}
+
+# --- The status bar -----------------------------------------------------------------------------
+#
+# The line at the foot of the window has a name in the document. The rate of a download stands
+# in its row of the list as well, so what the status bar says is asked of the status bar.
+
+$script:StatusBarId = "status-bar"
+
+# The texts of the status bar, in their order. None while the page shows no status bar.
+function Get-StatusBarTexts {
+    param([Parameter(Mandatory)]$Window)
+    $texts = New-Object System.Collections.Generic.List[string]
+    $bar = Find-PageElementById -Window $Window -Id $script:StatusBarId
+    if ($null -eq $bar) {
+        return $texts.ToArray()
+    }
+    $parts = $bar.FindAll(
+        [System.Windows.Automation.TreeScope]::Descendants,
+        [System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($part in $parts) {
+        $name = $null
+        try {
+            $name = $part.Current.Name
+        } catch {
+            continue
+        }
+        if ($name) {
+            $texts.Add($name)
+        }
+    }
+    return $texts.ToArray()
+}
+
+# Waits until the status bar shows a text that matches a pattern, and returns the first that
+# does, or $null if none comes.
+function Wait-StatusBarText {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Pattern,
+        [int]$TimeoutMilliseconds = 10000
+    )
+    return Wait-Until -TimeoutMilliseconds $TimeoutMilliseconds -IntervalMilliseconds 100 -Condition {
+        try {
+            Get-StatusBarTexts -Window $Window | Where-Object { $_ -match $Pattern } | Select-Object -First 1
+        } catch {
+            $null
+        }
+    }
+}
+
 # Presses a button the way a screen reader's "activate" does.
 function Invoke-PageButton {
     param(
@@ -535,33 +862,6 @@ function Get-WindowVisualState {
     param([Parameter(Mandatory)]$Window)
     $pattern = $Window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
     return "$($pattern.Current.WindowVisualState)"
-}
-
-# What has the keys at this moment: the field or the button that whoever sits at the machine
-# types into, in whichever window it is. Nothing, if the system does not say.
-function Get-HolderOfTheKeys {
-    try {
-        return [System.Windows.Automation.AutomationElement]::FocusedElement
-    } catch {
-        # A window that went away while it was being asked: there is nothing to name.
-        return $null
-    }
-}
-
-# Gives the keys back to what had them, and says whether the system took that. A script that
-# had to take the keys for a check returns them with this, so that whoever sits at the machine
-# goes on typing where they were.
-function Set-HolderOfTheKeys {
-    param($Holder)
-    if ($null -eq $Holder) {
-        return $false
-    }
-    try {
-        $Holder.SetFocus()
-        return $true
-    } catch {
-        return $false
-    }
 }
 
 # Brings a window that was minimised back to the place and the size it had.
@@ -865,12 +1165,18 @@ function Get-WindowOutline {
 function Get-ProgramLogSince {
     param(
         [Parameter(Mandatory)][DateTime]$Since,
-        [int]$Most = 60
+        [int]$Most = 60,
+        # The folder inside the folder of the script's runs that the run kept to (Start-Program).
+        [ValidatePattern('^[a-z0-9-]*$')][string]$Below = ""
     )
     if (-not $script:RunFolders) {
         return @("(the script named no folder for its runs, so there is no log of them)")
     }
-    $file = Join-Path $script:RunFolders "logs\dlm.log"
+    $ofTheRun = $script:RunFolders
+    if ($Below) {
+        $ofTheRun = Join-Path $ofTheRun $Below
+    }
+    $file = Join-Path $ofTheRun "logs\dlm.log"
     if (-not (Test-Path -LiteralPath $file)) {
         return @("(the program wrote no log: $file is not there)")
     }
@@ -927,9 +1233,16 @@ function Write-PageDiagnostics {
 
 # Prints what the program wrote to its own log since a moment, under a run that failed.
 function Write-ProgramLog {
-    param([Parameter(Mandatory)][DateTime]$Since)
-    Write-Host "what the program wrote to its own log during this run:"
-    foreach ($line in (Get-ProgramLogSince -Since $Since)) {
+    param(
+        [Parameter(Mandatory)][DateTime]$Since,
+        [ValidatePattern('^[a-z0-9-]*$')][string]$Below = ""
+    )
+    $which = "this run"
+    if ($Below) {
+        $which = "its run in the folder '$Below'"
+    }
+    Write-Host "what the program wrote to its own log during ${which}:"
+    foreach ($line in (Get-ProgramLogSince -Since $Since -Below $Below)) {
         Write-Host "    $(Hide-UserFolder $line)"
     }
 }

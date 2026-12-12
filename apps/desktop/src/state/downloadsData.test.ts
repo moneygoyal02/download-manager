@@ -320,6 +320,85 @@ describe("the page's data about the downloads", () => {
     expect(data.list.window.getState().phase).toBe("ready");
   });
 
+  it("reads the list it was asked for before it was started, once, when it follows the engine", async () => {
+    const { engine, data } = setup();
+    engine.seed(3, (index) => ({ file_name: ["b.bin", "c.bin", "a.bin"][index] ?? "" }));
+
+    // What the interface remembers of the sort is put to the list before anything is read.
+    data.list.setQuery({ sort: "name", order: "ascending" });
+    await settle();
+    expect(engine.requests).toEqual([]);
+
+    await data.start();
+    await settle();
+
+    const lists = engine.requests.filter((request) => request.method === "downloads.list");
+    expect(lists).toHaveLength(1);
+    expect(lists[0]?.params).toMatchObject({ sort: "name", order: "ascending" });
+    expect(data.list.window.getState().order).toEqual([3, 1, 2]);
+    // The engine was followed before the list was read.
+    const methods = engine.requests.map((request) => request.method);
+    expect(methods.indexOf("events.subscribe")).toBeLessThan(methods.indexOf("downloads.list"));
+  });
+
+  it("follows the engine when it is asked to try again after it could not", async () => {
+    const { engine, data } = setup();
+    engine.seed(2);
+    engine.unreachable = true;
+    await data.start();
+    await settle();
+    expect(data.list.window.getState().phase).toBe("failed");
+
+    engine.unreachable = false;
+    await data.tryAgain();
+    await settle();
+
+    expect(engine.following()).toEqual(["downloads", "progress"]);
+    expect(data.list.window.getState()).toMatchObject({
+      phase: "ready",
+      matching: 2,
+      failure: null,
+    });
+    expect(data.counts.state.getState().counts?.all).toBe(2);
+  });
+
+  it("reads the list and the counts again when it is asked to try again while it follows", async () => {
+    const { engine, data, asked } = setup();
+    await data.start();
+    await settle();
+    engine.failNext("downloads.list", "internal", "internal error (reference 000009)");
+    data.list.readAgain();
+    await settle();
+    expect(data.list.window.getState().phase).toBe("failed");
+    const before = {
+      list: asked("downloads.list"),
+      counts: asked("downloads.counts"),
+      follow: asked("events.subscribe"),
+    };
+
+    await data.tryAgain();
+    await settle();
+
+    expect(asked("downloads.list") - before.list).toBe(1);
+    expect(asked("downloads.counts") - before.counts).toBe(1);
+    expect(asked("events.subscribe")).toBe(before.follow);
+    expect(data.list.window.getState().phase).toBe("ready");
+  });
+
+  it("tries nothing while the page cannot be seen", async () => {
+    const { engine, visibility, data } = setup();
+    await data.start();
+    await settle();
+    visibility.set(false);
+    await settle();
+    const requests = engine.requests.length;
+
+    await data.tryAgain();
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(engine.requests.length).toBe(requests);
+  });
+
   it("listens for nothing any more when it is stopped", async () => {
     const { engine, visibility, data } = setup();
     await data.start();

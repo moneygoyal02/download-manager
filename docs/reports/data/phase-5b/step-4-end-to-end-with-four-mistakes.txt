@@ -1,0 +1,131 @@
+Step 4 of Phase 5B, 2026-12-12: the end-to-end script on a program that was built with four
+mistakes of the list in it, made on purpose (section 8 of the plan, check 9).
+
+The four, in the interface of that one build and in no commit:
+
+  1. Every row of the list is put into the document, and not the rows on screen and a few
+     beside them.
+  2. The table names no row as the one the keys are on.
+  3. The head of a column does not say how the list is sorted.
+  4. The text of a search is not sent to the engine.
+
+The script ran with -Records 1000, so that a page with every row in its document could still
+be read. Sixteen of its 72 checks failed, and each for one of the four: the rows in the
+document, with a hundred downloads and with a thousand (1); the row the keys are on (2); what
+the heads say of the sort (3); what a search shows and what the page says it found (4). Two
+checks passed although a mistake touched them, and say so by their numbers: the search for the
+addresses of one thousand downloads found "1,000", because the long list held a thousand in
+all; and "brought back, the keys are where they were" did not judge, because the list had
+named no row before. The run wrote more than the others by the count of its job, 589 MiB,
+which counts what the processes of the WebView hand each other as well; the volume took 82.
+
+The mistakes were in the tree for six seconds, until the interface had been bundled; the
+program was built again from the tree as it is, and the script passed on it with all 72 checks
+(step-4-end-to-end.txt). The folder of this run, which the script kept because it failed, was
+removed afterwards.
+
+What the run printed:
+
+ok    the patience this run was told is the patience its waits have  (told: 1; a wait of one second lasts up to 1000 ms)
+ok    the test server listens on the loopback interface and says what it serves  (268435456 bytes at 127.0.0.1:52377, at most 262144 a second)
+ok    a hundred downloads are on record before the program starts: ninety-six paused, two complete, one failed, and one at work  (all 100; paused 96; completed 2; failed 1; downloading 1)
+ok    the engine's service fetched the newest of them for a moment and queued it again as it ended  (number 100; the service ended with exit code 0)
+ok    the program starts and shows its window  (936 ms)
+ok    the interface connects to the engine  (Engine: connected, version 0.1.0, protocol 1, 1630 ms after the start)
+ok    the status bar says that one download is at work: the engine took up what was on record, and the page had it counted  (1669 ms after the start)
+ok    beside it the status bar shows a rate, which the page can only have from the numbers the engine sends  (318 KiB/s)
+ok    the list says it has the hundred downloads that are on record  (rows it says it has: 100)
+ok    it shows them the newest first: the one at work with its size, how far it is, its rate and the time it still takes; the failed one; the two complete ones; and the paused ones  (0: from-the-test-server.bin 256 MiB 0 % 298 KiB/s 14:38 Fetching | 1: 404 Failed | 2: report.pdf 64.0 KiB 100 % Completed | 3: notes.txt 64.0 KiB 100 % Completed | 4: holiday-096.jpg Paused ... 100 rows in the document, the places 0 to 99)
+FAIL  of the hundred rows, those on screen and a few beside them are in the document, and no more  (100 rows in the document)
+ok    the groups beside the list count the downloads as the engine does  (All 100; At work 1; Waiting 0; Paused 96; Waits for you 0; Failed 1; Completed 2)
+ok    the window is minimised, and stays so until this script brings it back  (a moment after: Minimized; before it is brought back: Minimized)
+ok    the download goes on while the window is minimised  (1581746 bytes in 6028 ms; at the rate of the server about 1580204)
+FAIL  given the keys, the list names the row they are on: its first  (the keys were on DataGrid 'All downloads', which the document calls 'downloads-grid')
+ok    brought back, the keys are where they were: on the row of the list that had them  (not judged: the list could not be given the keys before; given back to what had them before: True)
+ok    brought back, the window shows the download at work and a rate again, in the status bar and in its row  (1 at work, 0 waiting; 257 KiB/s; from-the-test-server.bin 256 MiB 1 % 257 KiB/s 16:46 Fetching)
+FAIL  scrolled to its end, the list shows its last row, the oldest download, and its first rows are no longer in the document  (holiday-001.jpg Paused, after 115 ms; 100 rows in the document, from the place 0)
+ok    scrolled back, it shows its first rows again  (0: from-the-test-server.bin 256 MiB 2 % 258 KiB/s 16:36 Fetching | 1: 404 Failed ... 100 rows in the document, the places 0 to 99)
+FAIL  the head of the column Size, pressed, has the list sorted by size, the largest first: the download at work, the two complete ones, and then those whose size nobody knows  (0: from-the-test-server.bin 256 MiB 2 % 257 KiB/s 16:39 Fetching | 1: report.pdf 64.0 KiB 100 % Completed | 2: notes.txt 64.0 KiB 100 % Completed | 3: 404 Failed ... 100 rows in the document, the places 0 to 99; the head says: '')
+FAIL  pressed again, it turns the list round: those whose size nobody knows first, the oldest of them at the top  (0: holiday-001.jpg Paused | 1: holiday-002.jpg Paused | 2: holiday-003.jpg Paused ... 100 rows in the document, the places 0 to 99; the head says: '')
+ok    pressed a third time, it gives the list its own order back, the newest first, and no head says that the list is sorted by its column  (0: from-the-test-server.bin 256 MiB 2 % 254 KiB/s 16:51 Fetching | 1: 404 Failed ... 100 rows in the document, the places 0 to 99; the heads of Name, Size and State say: '', '', '')
+FAIL  a text put into the search field has the engine look for it: the seven downloads with it in their addresses are shown, and the page says that seven were found  (; rows the list says it has: 100; 0: from-the-test-server.bin 256 MiB 4 % 256 KiB/s 16:20 Fetching | 1: 404 Failed ... 100 rows in the document, the places 0 to 99)
+FAIL  a text that no download has leaves the list with its heads and no row, and the page says that none was found  (; rows the list says it has: 100)
+FAIL  the field emptied, the list shows all hundred again, and the page no longer says how many were found  (0: from-the-test-server.bin 256 MiB 5 % 256 KiB/s 16:08 Fetching | 1: 404 Failed ... 100 rows in the document, the places 0 to 99)
+ok    a group chosen beside the list shows the downloads of that group, here the two complete ones, and the table is called by the group  (the table is called 'Completed downloads'; rows it says it has: 2)
+ok    the first group shows all hundred again  (the table is called 'All downloads')
+ok    the engine names its database, its data, its log and its cache in the folder of this run  (target\tmp\desktop-runs\e2e-1aac99bb\data\dlm.sqlite3)
+ok    it names nothing in the application's folder of the user
+ok    the settings of the window are at their defaults: nobody has changed one in this data folder
+ok    a setting is changed through the window, and shown once the engine has confirmed it
+ok    before it is loaded again, the page shows its second view, and no list
+ok    loaded again, the page begins in its first view, the list, and connects to the engine again  (547 ms)
+ok    the program went on through it: the same process, and one of it
+ok    the new page shows the setting that was changed: it has read it from the engine
+ok    the new page shows the list of the hundred downloads, in its own order, with the numbers of the one at work  (0: from-the-test-server.bin 256 MiB 5 % 254 KiB/s 16:10 Fetching | 1: 404 Failed ... 100 rows in the document, the places 0 to 99)
+ok    its status bar says that the download is at work and shows its rate, and the download went on while the page was away  (1 at work, 0 waiting; 258 KiB/s; 317020 bytes meanwhile)
+ok    --quit ends the program within 10 s, with exit code 0  (98 ms)
+ok    no process is left behind
+ok    the program's log is in the folder of this run, and says that the run was given one  (lines in the log: 17)
+ok    it says once that a page was loaded over another one, whose session with the engine ended  (times it says so: 1)
+ok    it says once that the window was minimised and its page told so, and once that the window was back  (minimised: 1; back: 1)
+ok    the program wrote its delivery report when it ended
+ok    the report says that the page asked for its events twice: once each time it was loaded  (times it asked: 2)
+ok    that the changed setting was handed to the window, once  (handed over: 1; not handed over: 0)
+ok    that the numbers of the download were handed to the window, and none of them could not be  (handed over: 211; not handed over: 0)
+ok    and that nothing else was sent to the window but what happened to that download
+ok    every event that was handed over has its second, within the time the program ran  (seconds with an event: 58; events: 212)
+ok    while the window could be seen, the numbers were handed to it second after second  (12 times in 3 whole seconds)
+ok    while it was minimised, nothing at all was handed to it: a page nobody sees follows no download and no numbers  (0 events in 3 whole seconds, from 1521 ms after it was minimised)
+ok    brought back, it was handed the numbers second after second again  (5 times in 2 whole seconds)
+ok    the program left the download on record as queued, with bytes it has fetched: the next start takes it up  (state: queued, bytes: 16157458)
+ok    and the ninety-nine others as they were: ninety-six paused, two complete, one failed  (on record: 2 completed, 1 failed, 96 paused, 1 queued)
+ok    the test server was asked for the file of that download, and for nothing an engine must not ask  (10 requests on 4 connections)
+ok    1,000 downloads are put on record for a second run of the program, all of them paused, a thousand with each request  (added: 1000; on record: 1000, paused: 1000; 0.3 s)
+ok    the program starts on them, and its list says it has all 1,000  (rows it says it has: 1000; Engine: connected, version 0.1.0, protocol 1)
+FAIL  it shows the newest of them, each row at its place, and no more rows are in the document than for a list of a hundred  (0: part-000-0999.bin Paused | 1: part-000-0998.bin Paused ... 1000 rows in the document, the places 0 to 999; shown 22032 ms after the start)
+ok    the groups count them, and the status bar says that none is at work and shows no rate  (All 1,000; At work 0; Waiting 0; Paused 1,000; Waits for you 0; Failed 0; Completed 0; 0 at work, 0 waiting)
+FAIL  scrolled to its end, the long list shows its last rows, each at its place, down to the download that was added first  (0: Reading this row. ... 1000 rows in the document, the places 0 to 999; shown 15839 ms after the scroll)
+FAIL  scrolled to its middle, it shows the rows that stand there, each at its place  (0: Reading this row. ... 1000 rows in the document, the places 0 to 999; shown 16235 ms after the scroll)
+FAIL  sorted by the head of the column Name, the long list begins anew at its first row, in the order the engine has it in: the oldest first  (0: part-000-0000.bin Paused ... 1000 rows in the document, the places 0 to 999; the head says: ''; shown 15748 ms after the head was pressed)
+FAIL  pressed again, the head turns the long list round  (0: part-000-0999.bin Paused ... 1000 rows in the document, the places 0 to 999)
+FAIL  and pressed a third time, it gives the long list its own order back  (0: part-000-0999.bin Paused ... 1000 rows in the document, the places 0 to 999)
+ok    searched for the addresses of one thousand of them, the long list shows that thousand, and the page says that 1,000 were found  (1,000 found, 2982 ms after the text was put in; 0: part-000-0999.bin Paused ... 1000 rows in the document, the places 0 to 999)
+FAIL  searched for the address of one download, it shows that one  (; 0: part-000-0999.bin Paused ... 1000 rows in the document, the places 0 to 999)
+ok    the field emptied, the long list shows all 1,000 again  (0: part-000-0999.bin Paused ... 1000 rows in the document, the places 0 to 999)
+ok    a group that holds none of them shows the list with its heads and no row, and says that no download is in the group  (No download is in this group.; rows the list says it has: 0)
+FAIL  and the first group shows all 1,000 again  (0: part-000-0999.bin Paused ... 1000 rows in the document, the places 0 to 999)
+ok    --quit ends the second run within 10 s, with exit code 0, and no process is left behind  (757 ms)
+ok    the database of the long list was closed cleanly: no write-ahead log remains
+ok    the server of the downloads at rest was asked nothing by the program: what is paused, complete or failed is left alone, in a list of a hundred and in one of 1,000  (3 requests before the program started; 3 requests at the end)
+ok    the application's folder of the user is as it was before this run  (240 files in 74 folders: none was added and none written)
+end-to-end test: 16 of 72 checks failed
+what the program wrote to its own log during this run:
+    2026-12-12T12:23:24.217414Z  INFO dlm_desktop::shell: this run was given a folder and keeps everything it writes below it
+    2026-12-12T12:23:24.233502Z  INFO service_host::host: engine started
+    2026-12-12T12:23:24.233517Z  INFO dlm_desktop::diagnostics: start-up moment=EngineReady milliseconds=24.7668
+    2026-12-12T12:23:24.234135Z  INFO service_host::router: client connected session=1 role=Ui client=dlm-desktop
+    2026-12-12T12:23:24.243182Z  INFO download_engine::coordinator: download prepared url=http://127.0.0.1:52377/file.bin
+    2026-12-12T12:23:24.245204Z  INFO download_engine::coordinator: download taken up held=10480 total=Some(268435456) identity=strong
+    2026-12-12T12:23:24.645125Z  INFO dlm_desktop::diagnostics: start-up moment=WindowCreated milliseconds=436.3731
+    2026-12-12T12:23:24.687758Z  INFO dlm_desktop::diagnostics: start-up moment=PageLoaded milliseconds=479.0046
+    2026-12-12T12:23:24.707503Z  INFO service_host::router: client connected session=2 role=Ui client=dlm-desktop-ui
+    2026-12-12T12:23:24.720492Z  INFO dlm_desktop::diagnostics: start-up moment=InterfaceReady milliseconds=511.7391999999999
+    2026-12-12T12:23:31.572203Z  INFO dlm_desktop::window: the window was minimised, and its page was told that nobody can see it window="main"
+    2026-12-12T12:23:37.600835Z  INFO dlm_desktop::window: the window is back, and its page was told that it can be seen window="main"
+    2026-12-12T12:24:24.563356Z  INFO dlm_desktop::window: a page was loaded over another one, whose session with the engine has ended window="main"
+    2026-12-12T12:24:24.590381Z  INFO service_host::router: client connected session=3 role=Ui client=dlm-desktop-ui
+    2026-12-12T12:24:25.747051Z  INFO download_engine::coordinator: download ended state=queued
+    2026-12-12T12:24:25.762082Z  INFO service_host::downloads: the download service has ended
+    2026-12-12T12:24:25.762970Z  INFO service_host::host: engine stopped
+what the program wrote to its own log during its run in the folder 'long-list':
+    2026-12-12T12:24:27.030812Z  INFO dlm_desktop::shell: this run was given a folder and keeps everything it writes below it
+    2026-12-12T12:24:27.054088Z  INFO service_host::host: engine started
+    2026-12-12T12:24:27.054119Z  INFO dlm_desktop::diagnostics: start-up moment=EngineReady milliseconds=38.5884
+    2026-12-12T12:24:27.055891Z  INFO service_host::router: client connected session=1 role=Ui client=dlm-desktop
+    2026-12-12T12:24:27.481397Z  INFO dlm_desktop::diagnostics: start-up moment=WindowCreated milliseconds=465.8647
+    2026-12-12T12:24:27.522525Z  INFO dlm_desktop::diagnostics: start-up moment=PageLoaded milliseconds=506.99170000000004
+    2026-12-12T12:24:27.542836Z  INFO service_host::router: client connected session=2 role=Ui client=dlm-desktop-ui
+    2026-12-12T12:24:27.556601Z  INFO dlm_desktop::diagnostics: start-up moment=InterfaceReady milliseconds=541.0688
+    2026-12-12T12:27:03.993076Z  INFO service_host::downloads: the download service has ended
+    2026-12-12T12:27:03.993454Z  INFO service_host::host: engine stopped
+the folder of this run is kept: target\tmp\desktop-runs\e2e-1aac99bb

@@ -122,13 +122,14 @@ describe("Reader", () => {
     expect(reader.isBusy()).toBe(true);
   });
 
-  it("reads what was wanted when the page is seen again", async () => {
+  it("reads once when the page is seen again and a reading is asked for, whatever was wanted meanwhile", async () => {
     const { reader, state } = setup({ visible: false });
     reader.stale();
+    reader.atOnce();
 
     state.visible = true;
-    reader.shown();
-    await vi.advanceTimersByTimeAsync(0);
+    reader.atOnce();
+    await vi.advanceTimersByTimeAsync(STALE_READ_INTERVAL_MS * 2);
 
     expect(state.begun).toBe(1);
     expect(reader.isBusy()).toBe(false);
@@ -148,7 +149,7 @@ describe("Reader", () => {
     expect(state.begun).toBe(1);
 
     state.visible = true;
-    reader.shown();
+    reader.atOnce();
     expect(state.begun).toBe(2);
   });
 
