@@ -1,5 +1,6 @@
 import type { DownloadSummary, ListColumn } from "@dlm/protocol";
 import { memo, type CSSProperties, type ReactNode } from "react";
+import { useStore } from "zustand";
 
 import {
   formatBytes,
@@ -11,6 +12,7 @@ import {
 } from "../state/format";
 import type { ListStore } from "../state/listStore";
 import type { Numbers, ProgressStore } from "../state/progressStore";
+import { isSelected, type SelectionStore } from "../state/selectionStore";
 import { strings } from "../strings";
 import { connectionsOf, nameOf, progressOf, rateOf, secondsLeft } from "./cells";
 import type { Column } from "./columns";
@@ -27,6 +29,7 @@ export function rowElementId(position: number): string {
 export interface DownloadRowProps {
   list: ListStore;
   progress: ProgressStore;
+  selection: SelectionStore;
   /** The number of the download this row shows. */
   id: number;
   /** Its place among all that match, counted from 0. */
@@ -39,7 +42,8 @@ export interface DownloadRowProps {
 /**
  * One row of the list. It reads the row of its own download and the numbers of its own
  * download, and is drawn again when one of the two changes: a message of the engine that names
- * five downloads draws five rows (docs/architecture.md, section 8.3, rules 1 and 3).
+ * five downloads draws five rows (docs/architecture.md, section 8.3, rules 1 and 3). Whether
+ * its download is selected it asks for itself, and is drawn again when that changes for it.
  *
  * Everything it shows is text. A name, a type or an address that a server wrote as markup is
  * shown as its characters.
@@ -47,6 +51,7 @@ export interface DownloadRowProps {
 export const DownloadRow = memo(function DownloadRow({
   list,
   progress,
+  selection,
   id,
   position,
   columns,
@@ -54,9 +59,10 @@ export const DownloadRow = memo(function DownloadRow({
 }: DownloadRowProps) {
   const row = useKeyed(list.rows, id);
   const numbers = useKeyed(progress.numbers, id);
+  const selected = useStore(selection.state, (state) => isSelected(state, id));
   if (row === undefined) {
     // The window is being read again and this download is no longer in it.
-    return <PendingRow position={position} columns={columns} active={active} />;
+    return <PendingRow position={position} columns={columns} active={active} selected={selected} />;
   }
   return (
     <div
@@ -65,6 +71,7 @@ export const DownloadRow = memo(function DownloadRow({
       data-position={position}
       data-active={active ? "true" : undefined}
       aria-rowindex={position + 2}
+      aria-selected={selected}
       className="absolute left-0 flex min-w-full items-center border-b border-line"
       style={placeOf(position)}
     >
@@ -92,6 +99,8 @@ export interface PendingRowProps {
   position: number;
   columns: readonly Column[];
   active: boolean;
+  /** Whether what stands here is selected: it is where everything is. */
+  selected: boolean;
 }
 
 /**
@@ -99,7 +108,7 @@ export interface PendingRowProps {
  * is in. It has its place and its number among the rows, so that the keys and a screen reader
  * can be on it, and says that it is being read.
  */
-export function PendingRow({ position, columns, active }: PendingRowProps) {
+export function PendingRow({ position, columns, active, selected }: PendingRowProps) {
   return (
     <div
       role="row"
@@ -107,6 +116,7 @@ export function PendingRow({ position, columns, active }: PendingRowProps) {
       data-position={position}
       data-active={active ? "true" : undefined}
       aria-rowindex={position + 2}
+      aria-selected={selected}
       aria-busy="true"
       className="absolute left-0 flex min-w-full items-center border-b border-line text-content-muted"
       style={placeOf(position)}

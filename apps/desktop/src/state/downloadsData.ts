@@ -1,7 +1,11 @@
 import type { EngineConnection } from "../bridge/engine";
+import { Announcer } from "./announcer";
+import { CommandRunner } from "./commandRunner";
 import { CountsStore } from "./countsStore";
 import { ListStore } from "./listStore";
+import { nameOf } from "./names";
 import { ProgressStore } from "./progressStore";
+import { SelectionStore } from "./selectionStore";
 import type { Visibility } from "./visibility";
 
 /**
@@ -20,11 +24,18 @@ import type { Visibility } from "./visibility";
  *
  * **When the engine says that events were lost,** nothing the page holds is known to be right:
  * the numbers are forgotten, and the list and the counts are read again.
+ *
+ * **What is selected** is held here too, by the numbers of the downloads, with what a command
+ * did and what is said of it (docs/phase-5b-plan.md, section 4.4). A download that is selected,
+ * or has the keys, is followed: when its state changes, that is said to whoever listens.
  */
 export class DownloadsData {
   readonly list: ListStore;
   readonly counts: CountsStore;
   readonly progress: ProgressStore;
+  readonly selection: SelectionStore;
+  readonly commands: CommandRunner;
+  readonly announcer: Announcer;
 
   private readonly connection: EngineConnection;
   private readonly visibility: Visibility;
@@ -52,6 +63,20 @@ export class DownloadsData {
     this.list = new ListStore(connection, mayRead);
     this.counts = new CountsStore(connection, mayRead);
     this.progress = new ProgressStore();
+    this.selection = new SelectionStore();
+    this.commands = new CommandRunner(connection);
+    this.announcer = new Announcer();
+    this.list.window.subscribe((now, before) => {
+      // Another group or another text is another set of downloads. What was selected of the
+      // one before may not be in it, and a command must not reach what nobody sees.
+      if (now.query.group !== before.query.group || now.query.text !== before.query.text) {
+        this.selection.clear();
+      }
+      // What the list has read of a selected download is newer than what was kept of it.
+      if (now.phase === "ready") {
+        this.selection.refreshed((id) => this.list.rows.get(id));
+      }
+    });
   }
 
   /**
@@ -144,11 +169,17 @@ export class DownloadsData {
         this.counts.stale();
       }),
       this.connection.on("download.updated", (row) => {
+        // A download that is selected or has the keys is followed: a change of its state is
+        // said. Of every other download the row on screen says what there is to say.
+        if (this.selection.updated(row) !== null) {
+          this.announcer.stateChanged(row.id, nameOf(row), row.state);
+        }
         if (this.list.updated(row)) {
           this.counts.stale();
         }
       }),
-      this.connection.on("download.removed", () => {
+      this.connection.on("download.removed", (row) => {
+        this.selection.removed(row.id);
         this.list.removed();
         this.counts.stale();
       }),
@@ -200,6 +231,8 @@ export class DownloadsData {
     this.progress.clear();
     this.list.hidden();
     this.counts.hidden();
+    // Nor is what waited to be said: the page says what is so when it is seen again.
+    this.announcer.forget();
   }
 
   private lost(): void {

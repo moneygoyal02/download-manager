@@ -511,16 +511,44 @@ function Set-HolderOfTheKeys {
     }
 }
 
+# While a script holds the keys in the window on purpose (Invoke-HoldingTheKeys), nothing
+# gives them back in between.
+$script:KeysAreHeld = $false
+
 # Does to the page what makes its window take the keys, and gives the keys back to what had
 # them. The system WebView gives a field the focus when its text is set, and a list when it is
 # scrolled; on a machine somebody works at, every key that person presses would go to this
 # window from then on.
 function Invoke-AndReturnTheKeys {
     param([Parameter(Mandatory)][scriptblock]$Action)
+    if ($script:KeysAreHeld) {
+        & $Action
+        return
+    }
     $before = Get-HolderOfTheKeys
     try {
         & $Action
     } finally {
+        $null = Set-HolderOfTheKeys -Holder $before
+    }
+}
+
+# Gives an element of the page the keys for as long as a block runs, and then gives them back
+# to what had them before. Nothing the block calls returns them in between. It is for what a
+# page may do only while its window has the keys, as writing to the clipboard is; the block is
+# kept as short as that takes. What the block returns is handed on.
+function Invoke-HoldingTheKeys {
+    param(
+        [Parameter(Mandatory)]$Element,
+        [Parameter(Mandatory)][scriptblock]$Action
+    )
+    $before = Get-HolderOfTheKeys
+    $script:KeysAreHeld = $true
+    try {
+        $Element.SetFocus()
+        & $Action
+    } finally {
+        $script:KeysAreHeld = $false
         $null = Set-HolderOfTheKeys -Holder $before
     }
 }
@@ -715,6 +743,316 @@ function Invoke-ListHead {
     }
     Invoke-AndReturnTheKeys {
         $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
+}
+
+# --- The commands for the downloads -------------------------------------------------------------
+#
+# Above the list stand the commands for what is selected (apps\desktop\src\list). A script
+# selects a row as a screen reader selects it and presses a command as a screen reader presses
+# a button; what a command that is not offered says of itself is what it tells whoever asks it.
+# Each of these can make the window take the keys, so what had them before gets them back.
+
+# Whether the row at a place of the list says that it is selected.
+function Test-ListRowSelected {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][int]$Position
+    )
+    try {
+        $row = Find-PageElementById -Window $Window -Id "downloads-row-$Position"
+        if ($null -eq $row) {
+            return $false
+        }
+        $asItem = $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+        return [bool]$asItem.Current.IsSelected
+    } catch {
+        # The row was being drawn again while it was asked.
+        return $false
+    }
+}
+
+# Selects the row at a place of the list, and no other, as a screen reader's "select" does, and
+# waits until the row says that it is selected. Rows are selected one at a time in this way: the
+# page takes a screen reader's "add to the selection" for the same, and has a button that
+# selects everything it lists.
+function Select-ListRow {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][int]$Position
+    )
+    $why = "it never said that it is selected"
+    foreach ($attempt in 1..3) {
+        $row = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+            Find-PageElementById -Window $Window -Id "downloads-row-$Position"
+        }
+        if ($null -eq $row) {
+            throw "The list has no row at the place $Position in the document."
+        }
+        try {
+            Invoke-AndReturnTheKeys {
+                $row.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+            }
+        } catch {
+            # The row was drawn again while it was being selected: it is looked for once more.
+            $why = "$_"
+            continue
+        }
+        $saysSo = Wait-Until -TimeoutMilliseconds 3000 -IntervalMilliseconds 100 -Condition {
+            Test-ListRowSelected -Window $Window -Position $Position
+        }
+        if ($saysSo) {
+            return
+        }
+    }
+    throw "The row at the place $Position could not be selected: $why."
+}
+
+# The commands of a toolbar, or of a menu that is open, in their order: what each is called,
+# whether it is offered, and what it says of itself where it is not, which is why. `Kind` is
+# ToolBar or Menu, and `Name` what that toolbar or menu is called. None while the page shows no
+# such thing.
+function Get-PageCommands {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][ValidateSet("ToolBar", "Menu")][string]$Kind,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $commands = New-Object System.Collections.Generic.List[object]
+    $automation = [System.Windows.Automation.AutomationElement]
+    $ofThatKind = New-Object System.Windows.Automation.PropertyCondition(
+        $automation::ControlTypeProperty, [System.Windows.Automation.ControlType]::$Kind)
+    $calledSo = New-Object System.Windows.Automation.PropertyCondition($automation::NameProperty, $Name)
+    $both = New-Object System.Windows.Automation.AndCondition($ofThatKind, $calledSo)
+    try {
+        $holder = $Window.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $both)
+        if ($null -eq $holder) {
+            return $commands.ToArray()
+        }
+        $inside = $holder.FindAll(
+            [System.Windows.Automation.TreeScope]::Descendants,
+            [System.Windows.Automation.Condition]::TrueCondition)
+        foreach ($element in $inside) {
+            $kindOfElement = $element.Current.ControlType.ProgrammaticName -replace "^ControlType\.", ""
+            if ($kindOfElement -eq "Button" -or $kindOfElement -eq "MenuItem") {
+                $commands.Add([pscustomobject]@{
+                        Name    = "$($element.Current.Name)"
+                        Offered = [bool]$element.Current.IsEnabled
+                        Why     = "$($element.Current.HelpText)"
+                    })
+            }
+        }
+    } catch {
+        # The page was being drawn again while it was read: what was read so far is not handed on.
+        return @()
+    }
+    return $commands.ToArray()
+}
+
+# Whether commands, as Get-PageCommands returns them, say of themselves what is expected.
+# `Expected` names commands: with an empty text one that is offered, and with the reason it
+# gives one that is not.
+function Test-PageCommands {
+    param(
+        [object[]]$Commands = @(),
+        [Parameter(Mandatory)][hashtable]$Expected
+    )
+    foreach ($name in $Expected.Keys) {
+        $command = @($Commands | Where-Object { $_.Name -eq $name }) | Select-Object -First 1
+        if ($null -eq $command) {
+            return $false
+        }
+        $why = "$($Expected[$name])"
+        if ($why -eq "") {
+            if (-not $command.Offered) {
+                return $false
+            }
+        } elseif ($command.Offered -or $command.Why -ne $why) {
+            return $false
+        }
+    }
+    return $true
+}
+
+# Commands in a line, as a check says what it saw: each with whether it is offered, and why
+# not. Commands that follow each other and say the same of themselves are named together.
+function Get-PageCommandsSaid {
+    param([object[]]$Commands = @())
+    if ($Commands.Count -eq 0) {
+        return "no command is shown"
+    }
+    $said = New-Object System.Collections.Generic.List[string]
+    $names = New-Object System.Collections.Generic.List[string]
+    $saysOfItself = $null
+    foreach ($command in $Commands) {
+        $thisOne = "offered"
+        if (-not $command.Offered) {
+            $thisOne = "not offered ('$($command.Why)')"
+        }
+        if ($names.Count -gt 0 -and $thisOne -ne $saysOfItself) {
+            $said.Add("$($names -join ', '): $saysOfItself")
+            $names.Clear()
+        }
+        $names.Add("$($command.Name)")
+        $saysOfItself = $thisOne
+    }
+    $said.Add("$($names -join ', '): $saysOfItself")
+    return $said -join "; "
+}
+
+# The commands of a toolbar or of an open menu, once they say of themselves what is expected
+# (see Test-PageCommands), or as they are when the time is over. `Held` says which of the two.
+function Wait-PageCommands {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][ValidateSet("ToolBar", "Menu")][string]$Kind,
+        [Parameter(Mandatory)][string]$Name,
+        [Parameter(Mandatory)][hashtable]$Expected,
+        [int]$TimeoutMilliseconds = 5000
+    )
+    $asExpected = Wait-Until -TimeoutMilliseconds $TimeoutMilliseconds -IntervalMilliseconds 100 -Condition {
+        $shownNow = @(Get-PageCommands -Window $Window -Kind $Kind -Name $Name)
+        if (Test-PageCommands -Commands $shownNow -Expected $Expected) {
+            # One object, so that a single command is handed on as a list of one.
+            [pscustomobject]@{ Commands = $shownNow }
+        }
+    }
+    if ($null -ne $asExpected) {
+        return [pscustomobject]@{ Held = $true; Said = (Get-PageCommandsSaid -Commands $asExpected.Commands) }
+    }
+    $atLast = @(Get-PageCommands -Window $Window -Kind $Kind -Name $Name)
+    return [pscustomobject]@{ Held = $false; Said = (Get-PageCommandsSaid -Commands $atLast) }
+}
+
+# Presses a button the way a screen reader's "activate" does, and gives the keys back to what
+# had them: the page gives a button that is pressed the focus, and a question it asks too.
+function Invoke-PageCommand {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Name
+    )
+    Invoke-AndReturnTheKeys {
+        Invoke-PageButton -Window $Window -Name $Name
+    }
+}
+
+# Opens the menu behind a button of the page, as a screen reader's "expand" does, and waits
+# until the menu is there. Such a button is not pressed like the others: it says of itself that
+# it opens something, and whether that is open.
+function Open-PageMenu {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Button,
+        [Parameter(Mandatory)][string]$Menu
+    )
+    $opens = Wait-PageElement -Window $Window -Name $Button -Kind "Button"
+    if ($null -eq $opens) {
+        throw "The window has no button named '$Button'."
+    }
+    Invoke-AndReturnTheKeys {
+        $opens.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+    }
+    $shown = Wait-PageElement -Window $Window -Name $Menu -Kind "Menu" -TimeoutMilliseconds 5000
+    if ($null -eq $shown) {
+        throw "The button '$Button' was told to open its menu, and no menu named '$Menu' came."
+    }
+}
+
+# Whether the button of a menu says that its menu is open, as a screen reader is told.
+function Test-PageMenuOpen {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Button
+    )
+    try {
+        $opens = Find-PageElement -Window $Window -Name $Button -Kind "Button"
+        if ($null -eq $opens) {
+            return $false
+        }
+        $state = $opens.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Current.ExpandCollapseState
+        return "$state" -eq "Expanded"
+    } catch {
+        return $false
+    }
+}
+
+# Closes the menu behind a button again, as a screen reader's "collapse" does. Says whether the
+# menu went and its button says so.
+function Close-PageMenu {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Button,
+        [Parameter(Mandatory)][string]$Menu
+    )
+    $opens = Find-PageElement -Window $Window -Name $Button -Kind "Button"
+    if ($null -eq $opens) {
+        throw "The window has no button named '$Button'."
+    }
+    Invoke-AndReturnTheKeys {
+        $opens.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse()
+    }
+    $gone = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        ($null -eq (Find-PageElement -Window $Window -Name $Menu -Kind "Menu")) -and
+        -not (Test-PageMenuOpen -Window $Window -Button $Button)
+    }
+    return [bool]$gone
+}
+
+# Presses a line of a menu that is open, the way a screen reader's "activate" does.
+function Invoke-PageMenuItem {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $item = Wait-PageElement -Window $Window -Name $Name -Kind "MenuItem"
+    if ($null -eq $item) {
+        throw "No menu of the window has a line named '$Name'."
+    }
+    Invoke-AndReturnTheKeys {
+        $item.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    }
+}
+
+# Whether a box of the page is ticked, as a screen reader is told. $null where the page shows
+# no box of that name.
+function Test-PageBoxTicked {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Name
+    )
+    try {
+        $box = Find-PageElement -Window $Window -Name $Name -Kind "CheckBox"
+        if ($null -eq $box) {
+            return $null
+        }
+        $state = $box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState
+        return "$state" -eq "On"
+    } catch {
+        return $null
+    }
+}
+
+# Ticks a box of the page, as a screen reader's "toggle" does, and waits until the box says
+# that it is ticked. A box that is ticked already is left alone.
+function Set-PageBoxTicked {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Name
+    )
+    $box = Wait-PageElement -Window $Window -Name $Name -Kind "CheckBox"
+    if ($null -eq $box) {
+        throw "The window has no box named '$Name'."
+    }
+    if (-not (Test-PageBoxTicked -Window $Window -Name $Name)) {
+        Invoke-AndReturnTheKeys {
+            $box.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle()
+        }
+    }
+    $saysSo = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        Test-PageBoxTicked -Window $Window -Name $Name
+    }
+    if (-not $saysSo) {
+        throw "The box '$Name' was ticked and never said so."
     }
 }
 

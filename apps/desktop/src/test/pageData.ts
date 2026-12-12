@@ -1,6 +1,7 @@
 import { waitFor } from "@testing-library/react";
 import { expect } from "vitest";
 
+import type { Clipboard } from "../bridge/clipboard";
 import { EngineConnection } from "../bridge/engine";
 import { DownloadsData } from "../state/downloadsData";
 import { ManualVisibility } from "../state/visibility";
@@ -37,4 +38,20 @@ export async function startedPageData(engine = new FakeEngine()): Promise<PageDa
   await data.downloads.start();
   await untilRead(data.downloads);
   return data;
+}
+
+/** A clipboard of a test: what was written to it, and a way to have it refuse. */
+export class FakeClipboard implements Clipboard {
+  /** Every text that was written, in order. */
+  readonly written: string[] = [];
+  /** Why the next writes are refused, as a WebView refuses them. `null`: they are taken. */
+  refuses: string | null = null;
+
+  write(text: string): Promise<void> {
+    if (this.refuses !== null) {
+      return Promise.reject(new Error(this.refuses));
+    }
+    this.written.push(text);
+    return Promise.resolve();
+  }
 }

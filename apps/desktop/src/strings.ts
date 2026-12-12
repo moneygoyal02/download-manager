@@ -72,6 +72,127 @@ export const strings = {
     tooLong: (shown: string) =>
       `This list is too long to be laid out to its end: its first ${shown} rows can be scrolled to. A group or a search makes it shorter.`,
   },
+  commands: {
+    toolbar: "Commands for downloads",
+    labels: {
+      start: "Start",
+      pause: "Pause",
+      resume: "Resume",
+      stop: "Stop",
+      remove: "Remove",
+      copy: "Copy address",
+      clear_completed: "Clear completed",
+    },
+    menu: "Commands for the selected downloads",
+    more: "More",
+    moreMenu: "More commands",
+    // Why a command is not offered. A button that is not offered says so to whoever asks it.
+    busy: "The last command is still being carried out.",
+    nothingSelected: "No download is selected, and the keys are on none.",
+    doesNothingForOne: (label: string, how: string) =>
+      `${label} does nothing for a download that ${how}.`,
+    doesNothingForSeveral: (label: string, count: string) =>
+      `${label} does nothing for any of the ${count} selected downloads.`,
+    doesNothingHere: (label: string) =>
+      `${label} does nothing for any download that is listed here.`,
+    startInstead: "Start begins it again.",
+    nothingListed: "No download is listed here.",
+    nothingCompleted: "No download is complete.",
+    copyNotForEverything:
+      "The addresses of everything that is listed are not copied at once. Select the downloads one by one.",
+    // How a download is, for the sentences above and for what a command left alone.
+    how: {
+      queued: "waits for a place",
+      connecting: "is at work",
+      downloading: "is at work",
+      waiting_retry: "is at work",
+      verifying: "is at work",
+      processing: "is at work",
+      needs_attention: "waits for you",
+      paused: "is paused",
+      stopped: "is stopped",
+      completed: "is complete",
+      failed: "has failed",
+    },
+    // What a command did, for whoever listens and does not look.
+    done: (label: string, downloads: string) => `${label}: done for ${downloads}.`,
+    doneAndLeft: (label: string, downloads: string, left: string) =>
+      `${label}: done for ${downloads}, nothing done for ${left}.`,
+    // What a command left alone, for everybody.
+    left: (label: string, left: string, asked: string) =>
+      `${label} did nothing for ${left} of ${asked}:`,
+    leftAll: (label: string, downloads: string) => `${label} did nothing for ${downloads}:`,
+    leftAs: (name: string, how: string) => `${name} ${how}`,
+    leftSeveralAs: (downloads: string, how: string) => `${downloads}: each ${how}`,
+    leftBecause: (name: string, reason: string) => `${name}: ${reason}`,
+    leftMore: (downloads: string) => `and ${downloads} more`,
+    notFound: "is no longer on record",
+    failed: (label: string, reason: string) => `${label} could not be carried out. ${reason}`,
+    failedOnTheWay: (label: string, downloads: string, reason: string) =>
+      `${label} was done for ${downloads} and then could not be carried on. ${reason}`,
+    copied: (addresses: string) => `Copied ${addresses} to the clipboard.`,
+    notCopied: (reason: string) => `The address could not be copied. ${reason}`,
+    dismiss: "Dismiss",
+  },
+  // Counted things, as they are written: "1 download", "12 downloads".
+  counted: {
+    downloads: (count: number, written: string) =>
+      count === 1 ? "1 download" : `${written} downloads`,
+    addresses: (count: number, written: string) =>
+      count === 1 ? "1 address" : `${written} addresses`,
+    files: (count: number, written: string) => (count === 1 ? "1 file" : `${written} files`),
+  },
+  selection: {
+    some: (count: string) => `${count} selected`,
+    everything: (count: string) => `All ${count} selected`,
+    everythingNotCounted: "All selected",
+    selectAll: (count: string) => `Select all ${count}`,
+    clear: "Clear selection",
+    everythingIsWhole:
+      "Everything that is listed is selected as a whole. Clear the selection to choose downloads one by one.",
+    tooMany: (most: string) =>
+      `No more than ${most} downloads are selected one by one. "Select all" selects everything that is listed, however many there are.`,
+  },
+  ask: {
+    cancel: "Cancel",
+    close: "Close",
+    counting: "Counting the downloads.",
+    // A command for everything that is listed, which says first how many downloads it is for.
+    everythingTitle: (label: string, downloads: string) => `${label} ${downloads}?`,
+    everythingBody: (label: string) =>
+      `These are all the downloads listed here that ${label} does something for.`,
+    everythingNone: (label: string) =>
+      `${label} does nothing for any download that is listed here.`,
+    everythingConfirm: (label: string, downloads: string) => `${label} ${downloads}`,
+    // Removing.
+    removeTitle: (downloads: string) => `Remove ${downloads} from the list?`,
+    removeTitleOne: (name: string) => `Remove ${name} from the list?`,
+    removeRecords: (count: number) =>
+      count === 1 ? "Its record is taken off the list." : "Their records are taken off the list.",
+    removeUnfinished:
+      "What was fetched of a download that is not complete is deleted with its record.",
+    removeNone: "No download is listed here.",
+    deleteFiles: (count: number, written: string) =>
+      count === 1
+        ? "Also delete the file of the completed download from the disk"
+        : `Also delete the files of the ${written} completed downloads from the disk`,
+    deleteFilesNote: "Without this, every completed file stays where it is.",
+    removeConfirm: (downloads: string) => `Remove ${downloads}`,
+    removeAndDeleteConfirm: (downloads: string, files: string) =>
+      `Remove ${downloads} and delete ${files}`,
+    // Clearing the completed ones.
+    clearTitle: (downloads: string) => `Clear ${downloads} from the list?`,
+    clearBody:
+      "The records of the completed downloads are taken off the list. Their files stay where they are.",
+    clearConfirm: (downloads: string) => `Clear ${downloads}`,
+  },
+  said: {
+    // What is said of a download somebody follows when it changes its state.
+    state: (name: string, state: string) => `${name}: ${state}`,
+    states: (downloads: string, parts: string) => `${downloads} changed their state: ${parts}`,
+    statePart: (count: string, state: string) => `${count} ${state}`,
+    label: "What happened",
+  },
   status: {
     downloads: (atWork: number, waiting: number) => `${atWork} at work, ${waiting} waiting`,
     notCounted: (reason: string) => `Downloads not counted. ${reason}`,

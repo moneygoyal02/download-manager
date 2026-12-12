@@ -45,6 +45,23 @@ const markupSyntax = [
   },
 ];
 
+// The page writes to the clipboard in one place, when the user asks for the address of a
+// download, and reads it nowhere: what a user pastes into a field, the document hands to that
+// field (docs/phase-5b-plan.md, section 4.4).
+const clipboard =
+  "The clipboard is written through src/bridge/clipboard.ts, on the user's word, and read nowhere.";
+const clipboardSyntax = [
+  { selector: "MemberExpression[property.name='clipboard']", message: clipboard },
+  { selector: "MemberExpression[property.name='clipboardData']", message: clipboard },
+  { selector: "CallExpression[callee.property.name='execCommand']", message: clipboard },
+];
+// What holds in that one place too: it writes a text, and nothing else.
+const clipboardReading = [
+  { selector: "MemberExpression[property.name=/^(read|readText|write)$/]", message: clipboard },
+  { selector: "MemberExpression[property.name='clipboardData']", message: clipboard },
+  { selector: "CallExpression[callee.property.name='execCommand']", message: clipboard },
+];
+
 export default tseslint.config(
   { ignores: ["dist/**", "src-tauri/**"] },
   ...tseslint.configs.strict,
@@ -63,7 +80,14 @@ export default tseslint.config(
         ...networkGlobals.map((name) => ({ name, message: reason })),
       ],
       "no-restricted-properties": ["error", ...networkProperties],
-      "no-restricted-syntax": ["error", ...markupSyntax],
+      "no-restricted-syntax": ["error", ...markupSyntax, ...clipboardSyntax],
+    },
+  },
+  {
+    // The one place that names the clipboard of the document, and only to write a text to it.
+    files: ["src/bridge/clipboard.ts"],
+    rules: {
+      "no-restricted-syntax": ["error", ...markupSyntax, ...clipboardReading],
     },
   },
   {

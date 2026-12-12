@@ -8,6 +8,7 @@ import {
   type ErrorCode,
   type EventMap,
   type EventName,
+  type IdsResult,
   type ListParams,
   type ListResult,
   type MethodMap,
@@ -56,6 +57,11 @@ export interface HeldAnswers {
 // address is put together from its parts.
 const SCHEME = "https";
 
+/** Why one download of a request for many was left alone, as the engine says it. */
+function refusalOf(code: ErrorCode, message: string): IdsResult["refused"][number]["error"] {
+  return { code, message, retryable: false };
+}
+
 /** Every state of the vocabulary, for a test that wants a download in each. */
 export const EVERY_STATE: readonly DownloadState[] = [
   "queued",
@@ -71,12 +77,72 @@ export const EVERY_STATE: readonly DownloadState[] = [
   "failed",
 ];
 
+/** The states in which the engine is at work on a download. */
+const AT_WORK: readonly DownloadState[] = [
+  "connecting",
+  "downloading",
+  "waiting_retry",
+  "verifying",
+];
+
+/** What a download that waits for the user can wait for and be started all the same. */
+const TRY_AGAIN_ANSWERS = ["url_expired", "disk_full", "proxy_setting"];
+
+type Verb = "start" | "pause" | "resume" | "stop";
+
+/**
+ * What a command does to a download in a state, by the table of docs/api.md, section 1.9: the
+ * state it leads to, nothing where the download is there already, or a refusal.
+ */
+function stepOf(verb: Verb, row: DownloadSummary): DownloadState | "nothing" | "refused" {
+  const { state } = row;
+  if (AT_WORK.includes(state)) {
+    return verb === "pause" ? "paused" : verb === "stop" ? "stopped" : "nothing";
+  }
+  if (state === "queued") {
+    return verb === "pause" ? "paused" : verb === "stop" ? "stopped" : "nothing";
+  }
+  switch (verb) {
+    case "start":
+      if (state === "paused" || state === "stopped" || state === "failed") {
+        return "queued";
+      }
+      return state === "needs_attention" && TRY_AGAIN_ANSWERS.includes(row.attention ?? "")
+        ? "queued"
+        : "refused";
+    case "resume":
+      return state === "paused" ? "queued" : "refused";
+    case "pause":
+      return state === "paused" ? "nothing" : "refused";
+    case "stop":
+      return state === "stopped" ? "nothing" : state === "paused" ? "stopped" : "refused";
+  }
+}
+
+/** Why nothing is done to a download that rests in a state, in the engine's words. */
+function restsIn(state: DownloadState): string {
+  switch (state) {
+    case "completed":
+      return "is complete";
+    case "failed":
+      return "has failed";
+    case "stopped":
+      return "is stopped";
+    case "paused":
+      return "is paused";
+    case "needs_attention":
+      return "waits for an answer";
+    default:
+      return "is not at rest";
+  }
+}
+
 /**
  * A stand-in for the engine that follows the same protocol rules: the handshake comes first,
  * events go only to a client that follows their topic, a list is a window of what matches in
- * the order that was asked for, and the counts are those of the record. Used by the tests of the
- * interface in place of the desktop shell; it is the one place where those tests say what an
- * engine does.
+ * the order that was asked for, the counts are those of the record, and a command does to a
+ * download what the table of the protocol says. Used by the tests of the interface in place of
+ * the desktop shell; it is the one place where those tests say what an engine does.
  */
 export class FakeEngine implements Transport {
   /** The settings of an engine that was told nothing: those of the window, and those of its downloads. */
@@ -114,6 +180,19 @@ export class FakeEngine implements Transport {
   readonly sent: EventName[] = [];
   /** When true, requests fail before reaching the engine, as if the shell were gone. */
   unreachable = false;
+  /**
+   * While true, a download at work that is told to pause or to stop, or is removed, goes on
+   * as it is until the test lets it come to rest (`comeToRest`): the engine answers such a
+   * command at once, and the download hands its bytes to the disk first.
+   */
+  restsLater = false;
+  /** The completed downloads whose files a removal deleted, by their numbers, in that order. */
+  readonly deletedFiles: number[] = [];
+  /**
+   * Completed downloads whose file is no longer the one the download left. A removal that is to
+   * delete the file is refused for them, and they stay on record.
+   */
+  readonly filesOfOthers = new Set<number>();
 
   private handshakeDone = false;
   private planned: PlannedFailure | null = null;
@@ -125,6 +204,8 @@ export class FakeEngine implements Transport {
   private readonly held = new Map<MethodName, (() => void)[]>();
   /** While true, what happens to the record is told to nobody. */
   private quiet = false;
+  /** What each download becomes that was told to come to rest and has not yet: a state, or gone. */
+  private readonly resting = new Map<number, { state: DownloadState } | { deleteFile: boolean }>();
 
   private readonly answers: Answers = {
     "engine.hello": () => {
@@ -164,6 +245,11 @@ export class FakeEngine implements Transport {
     },
     "downloads.list": (params) => this.list(params),
     "downloads.counts": () => this.counts(),
+    "downloads.start": ({ ids }) => this.command("start", ids),
+    "downloads.pause": ({ ids }) => this.command("pause", ids),
+    "downloads.resume": ({ ids }) => this.command("resume", ids),
+    "downloads.stop": ({ ids }) => this.command("stop", ids),
+    "downloads.remove": ({ ids, delete_file: deleteFile }) => this.removeMany(ids, deleteFile),
   };
 
   /** Makes the next request for `method` fail with the given error. */
@@ -244,6 +330,22 @@ export class FakeEngine implements Transport {
     }
     this.rows.delete(id);
     this.send("download.removed", row);
+  }
+
+  /**
+   * Lets every download come to rest that was told to and has not yet (`restsLater`): each is
+   * in the state its command led to, or gone, and whoever follows the downloads is told.
+   */
+  comeToRest(): void {
+    const resting = [...this.resting];
+    this.resting.clear();
+    for (const [id, becomes] of resting) {
+      if ("state" in becomes) {
+        this.change(id, { state: becomes.state });
+      } else {
+        this.removeWithItsFile(id, becomes.deleteFile);
+      }
+    }
   }
 
   /** Sends the numbers of downloads at work, to a client that follows them. */
@@ -352,6 +454,90 @@ export class FakeEngine implements Transport {
       this.sent.push(event);
       this.deliver({ v: 1, event, data: structuredClone(data) });
     }
+  }
+
+  /** The numbers a request names, each once; a request that names too many is refused. */
+  private named(ids: number[]): number[] {
+    if (ids.length > LIMITS.many) {
+      throw new Refusal("bad_request", "ids must name at most 1000 downloads");
+    }
+    return [...new Set(ids)];
+  }
+
+  /** One of the four commands that change the state of downloads, for those a request names. */
+  private command(verb: Verb, ids: number[]): IdsResult {
+    const result: IdsResult = { accepted: [], refused: [] };
+    for (const id of this.named(ids)) {
+      const row = this.rows.get(id);
+      if (row === undefined) {
+        result.refused.push({
+          id,
+          error: refusalOf("not_found", `there is no download ${String(id)}`),
+        });
+        continue;
+      }
+      const step = stepOf(verb, row);
+      if (step === "refused") {
+        const why = `download ${String(id)} ${restsIn(row.state)}`;
+        result.refused.push({ id, error: refusalOf("conflict", why) });
+        continue;
+      }
+      result.accepted.push(id);
+      if (step === "nothing") {
+        continue;
+      }
+      if (this.restsLater && AT_WORK.includes(row.state)) {
+        this.resting.set(id, { state: step });
+      } else if (step === "queued") {
+        // A download that is put back in the line waits for nothing, and has failed in nothing.
+        const queued: DownloadSummary = { ...row, state: "queued" };
+        delete queued.error;
+        delete queued.attention;
+        this.rows.set(id, queued);
+        this.send("download.updated", queued);
+      } else {
+        this.change(id, { state: step });
+      }
+    }
+    return result;
+  }
+
+  /** `downloads.remove`, for the downloads a request names. */
+  private removeMany(ids: number[], deleteFile: boolean): IdsResult {
+    if (typeof deleteFile !== "boolean") {
+      throw new Refusal("bad_request", "delete_file has to be said either way");
+    }
+    const result: IdsResult = { accepted: [], refused: [] };
+    for (const id of this.named(ids)) {
+      const row = this.rows.get(id);
+      if (row === undefined) {
+        result.refused.push({
+          id,
+          error: refusalOf("not_found", `there is no download ${String(id)}`),
+        });
+        continue;
+      }
+      if (deleteFile && row.state === "completed" && this.filesOfOthers.has(id)) {
+        const why = `the file of download ${String(id)} is not the one the download left; nothing is deleted`;
+        result.refused.push({ id, error: refusalOf("conflict", why) });
+        continue;
+      }
+      result.accepted.push(id);
+      if (this.restsLater && AT_WORK.includes(row.state)) {
+        this.resting.set(id, { deleteFile });
+      } else {
+        this.removeWithItsFile(id, deleteFile);
+      }
+    }
+    return result;
+  }
+
+  /** Takes a download off the record, and notes the file of a completed one that went with it. */
+  private removeWithItsFile(id: number, deleteFile: boolean): void {
+    if (deleteFile && this.rows.get(id)?.state === "completed") {
+      this.deletedFiles.push(id);
+    }
+    this.remove(id);
   }
 
   private record(given: Partial<DownloadSummary>): DownloadSummary {

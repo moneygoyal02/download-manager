@@ -182,10 +182,15 @@ jobs:
       # step 2. Since step 4 it holds the list: a hundred downloads that were put on record
       # beforehand are shown, scrolled, sorted and searched, and then, in a second run of the
       # program, 100,000 of them, which takes about a third of a gibibyte of the runner's disk.
+      # Since step 5 it holds the commands: the download at work is paused, resumed, stopped and
+      # started through the window, two downloads are removed, one with its file, and a thousand
+      # of the long list are stopped and removed. `-Clipboard` has the page copy an address to
+      # the clipboard of the runner, which is nobody's, and looks for it there; where the system
+      # gives the window no keys, that one check says that it could not judge.
       - name: End to end, through the window
         if: ${{ !cancelled() }}
         shell: powershell
-        run: scripts\desktop-e2e.ps1 -Patience 8
+        run: scripts\desktop-e2e.ps1 -Patience 8 -Clipboard
       # The summary page of a run shows, without the log, which tests failed and what they said:
       # what each test program printed between its line `failures:` and its result, without the
       # colours the log is printed in.

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "zustand";
 
+import { createClipboard, type Clipboard } from "./bridge/clipboard";
 import type { ShellBridge } from "./bridge/shell";
 import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
 import { SettingsDialog } from "./components/SettingsDialog";
@@ -22,18 +23,27 @@ export interface AppProps {
   downloads: DownloadsData;
   shell: Pick<ShellBridge, "frontendReady" | "reload">;
   interfaceVersion: string;
+  /** The clipboard an address is copied to. Left out: the one the document offers. */
+  clipboard?: Clipboard;
   /** How high the list is, in pixels, where it is told and not measured: a test has no layout. */
   listHeight?: number;
 }
 
 /**
  * The window's interface: the downloads on record as a list, with the groups of their states
- * beside it and a search above it; the two settings that already have an effect; diagnostics;
- * and in the status bar how many downloads are at work, their rate, and the mode of the engine.
- * The list is read; commands for a download, adding one and its details are the next steps of
- * Phase 5B.
+ * beside it, a search above it and the commands for what is selected; the two settings that
+ * already have an effect; diagnostics; and in the status bar how many downloads are at work,
+ * their rate, and the mode of the engine. Adding a download and its details are the next steps
+ * of Phase 5B.
  */
-export function App({ store, downloads, shell, interfaceVersion, listHeight }: AppProps) {
+export function App({
+  store,
+  downloads,
+  shell,
+  interfaceVersion,
+  clipboard,
+  listHeight,
+}: AppProps) {
   const engine = useStore(store, (state) => state.engine);
   const settings = useStore(store, (state) => state.settings);
   const settingsError = useStore(store, (state) => state.settingsError);
@@ -45,6 +55,7 @@ export function App({ store, downloads, shell, interfaceVersion, listHeight }: A
   // column it has not remembered stands where the page places it.
   const remembered = settings?.interface?.columns;
   const columns = useMemo(() => shownColumns(remembered), [remembered]);
+  const theClipboard = useMemo(() => clipboard ?? createClipboard(), [clipboard]);
 
   useEffect(() => {
     void store
@@ -128,6 +139,7 @@ export function App({ store, downloads, shell, interfaceVersion, listHeight }: A
             <DownloadsView
               downloads={downloads}
               columns={columns}
+              clipboard={theClipboard}
               {...(listHeight === undefined ? {} : { tableHeight: listHeight })}
             />
           ) : (

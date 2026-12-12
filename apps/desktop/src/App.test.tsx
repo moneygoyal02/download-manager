@@ -7,7 +7,7 @@ import { HEADER_HEIGHT } from "./list/DownloadsTable";
 import { ROW_HEIGHT } from "./list/DownloadRow";
 import { createAppStore } from "./state/appStore";
 import { FakeEngine } from "./test/fakeEngine";
-import { pageData, untilRead as untilTheDownloadsAreRead } from "./test/pageData";
+import { FakeClipboard, pageData, untilRead as untilTheDownloadsAreRead } from "./test/pageData";
 import { resolveTheme } from "./theme";
 
 /** The list is given a height, since a test has no layout: its heads and ten rows. */
@@ -21,16 +21,18 @@ function renderApp(engine = new FakeEngine()) {
     frontendReady: vi.fn(() => Promise.resolve()),
     reload: vi.fn(() => Promise.resolve()),
   };
+  const clipboard = new FakeClipboard();
   render(
     <App
       store={store}
       downloads={downloads}
       shell={shell}
       interfaceVersion="0.1.0"
+      clipboard={clipboard}
       listHeight={LIST_HEIGHT}
     />,
   );
-  return { engine, store, downloads, visibility, shell };
+  return { engine, store, downloads, visibility, shell, clipboard };
 }
 
 /** The line at the foot of the window. */
@@ -325,6 +327,33 @@ describe("the list in the window", () => {
     expect(namesInTheList()).toHaveLength(6);
     // The list was held all the while: the engine is asked for nothing to show it again.
     expect(engine.requests.length).toBe(asked);
+  });
+
+  it("has the commands for what is selected above the list, and none of them in the diagnostics view", async () => {
+    const { engine, downloads, clipboard } = renderApp(engineWithSix());
+    await untilTheDownloadsAreRead(downloads);
+    const toolbar = screen.getByRole("toolbar", { name: "Commands for downloads" });
+    expect(screen.getByRole("log", { name: "What happened" })).toBeInTheDocument();
+
+    // A row is selected, and its address copied: to the clipboard the window was given.
+    const [first] = screen.getAllByRole("row").slice(1);
+    if (first === undefined) {
+      throw new Error("the list shows no row");
+    }
+    await userEvent.click(first);
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+    await userEvent.click(within(toolbar).getByRole("button", { name: "More" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Copy address" }));
+    await waitFor(() => {
+      expect(clipboard.written).toEqual([engine.row(6)?.url]);
+    });
+
+    await userEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
+    expect(screen.queryByRole("toolbar")).not.toBeInTheDocument();
+    expect(screen.queryByRole("log")).not.toBeInTheDocument();
+    // What was selected is still selected when the list is shown again.
+    await userEvent.click(screen.getByRole("button", { name: "All 6" }));
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
   });
 
   it("looks for what is typed into the search field, when the typing has paused", async () => {

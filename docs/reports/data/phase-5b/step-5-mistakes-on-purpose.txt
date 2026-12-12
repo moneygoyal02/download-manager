@@ -1,0 +1,195 @@
+Step 5 of Phase 5B: mistakes made on purpose, 2026-12-12 and 2026-12-13.
+
+Each was put into the tree, seen to fail what is named beside it, and taken out again; after
+each, no line of the tree carried the mark of a mistake. Twenty-nine were tried with the tests
+of the interface, 340 as they stood, and three with its lint. None was in the tree for longer
+than 24 seconds. Four of them were also built into the program once, together, and the
+end-to-end script was run on that program (step-5-end-to-end-with-four-mistakes.txt). The names
+in brackets are the runs, as written.csv has them.
+
+Section 8 of the plan, check 6, "nothing is deleted without the word for it", is what the first
+five are about, and check 9 names the first of them, "delete_file set beforehand". The sixth and
+the last of the twenty-nine remove without the question.
+
+With the tests of the interface:
+
+ 1. The box for deleting files is ticked when the question opens (CommandDialog.tsx).
+    Found by 6 tests. CommandDialog.test.tsx: "asks about the file of a completed download in a
+    box of its own, which begins empty"; "says yes to the files only when their box was ticked,
+    and its button says so"; "has an empty box again every time it is asked, whatever was ticked
+    the time before"; "counts first where everything that is listed is to go, and asks about the
+    files of the completed ones". DownloadsView.test.tsx: "removes a download in every way there
+    is to ask for it, and deletes a file in none of them unless its box was ticked"; "removes
+    everything that is listed with the word about the files it was given, which is no unless the
+    box was ticked".
+    [s5-mistake-box-preset]
+ 2. A tick of the box is remembered from one question to the next (CommandDialog.tsx).
+    Found by 2 tests. CommandDialog.test.tsx: "has an empty box again every time it is asked,
+    whatever was ticked the time before". DownloadsView.test.tsx: "removes a download in every
+    way there is to ask for it, and deletes a file in none of them unless its box was ticked".
+    [s5-mistake-box-remembered]
+ 3. A box that is not shown says yes all the same (CommandDialog.tsx).
+    Found by 7 tests. CommandDialog.test.tsx: "asks about the file of a completed download in a
+    box of its own, which begins empty"; "has an empty box again every time it is asked,
+    whatever was ticked the time before"; "counts first where everything that is listed is to
+    go, and asks about the files of the completed ones"; "says that their files stay, has no box
+    for them, and never says yes to the files"; "says first how many downloads the command is
+    for". DownloadsView.test.tsx: "removes a download in every way there is to ask for it, and
+    deletes a file in none of them unless its box was ticked"; "removes everything that is
+    listed with the word about the files it was given, which is no unless the box was ticked".
+    And by the end-to-end script, on the program that was built with it.
+    [s5-mistake-box-not-shown-counts]
+ 4. Clearing the completed downloads deletes their files (useCommands.ts).
+    Found by one test. DownloadsView.test.tsx: "clears the completed downloads, whatever is
+    selected, and keeps every file".
+    [s5-mistake-clear-deletes]
+ 5. A removal of everything deletes the files whatever the box says (useCommands.ts).
+    Found by one test. DownloadsView.test.tsx: "removes everything that is listed with the word
+    about the files it was given, which is no unless the box was ticked".
+    [s5-mistake-remove-all-deletes]
+ 6. Named downloads are removed without a question (useCommands.ts).
+    Found by 2 tests. DownloadsView.test.tsx: "removes a download in every way there is to ask
+    for it, and deletes a file in none of them unless its box was ticked"; "removes nothing when
+    the question is answered with no".
+    [s5-mistake-remove-unasked]
+ 7. A command for everything is sent without saying first how many it is for (useCommands.ts).
+    Found by one test. DownloadsView.test.tsx: "selects everything that is listed, says first
+    how many a command is for, and walks the list for it".
+    [s5-mistake-everything-unasked]
+ 8. A command that is not offered is sent all the same (useCommands.ts).
+    Found by 2 tests. DownloadsView.test.tsx: "offers what the state of the selection allows,
+    and says why it does not offer the rest"; "does not offer to clear the completed downloads
+    where none is complete".
+    [s5-mistake-not-offered-sent]
+ 9. The clipboard is written when another command is asked for (useCommands.ts).
+    Found by 2 tests. App.test.tsx: "has the commands for what is selected above the list, and
+    none of them in the diagnostics view". DownloadsView.test.tsx: "copies the address of what
+    is selected when it is asked to, and on no other occasion".
+    [s5-mistake-copy-on-another-occasion]
+10. Everything stays selected after a command for everything (useCommands.ts).
+    Found by one test. DownloadsView.test.tsx: "selects everything that is listed, says first
+    how many a command is for, and walks the list for it".
+    [s5-mistake-everything-stays-selected]
+11. The walk moves on after every portion, as if the list stood still (commandRunner.ts).
+    Found by 5 tests. commandRunner.test.ts: "walks the part in portions of one window, the
+    oldest first, and tells each download once"; "tells a download that comes to rest later
+    once, and goes on behind those it has told"; "removes everything of a part with the word
+    about the files it was given, in every request". DownloadsView.test.tsx: "selects everything
+    that is listed, says first how many a command is for, and walks the list for it"; "removes
+    everything that is listed with the word about the files it was given, which is no unless the
+    box was ticked".
+    And by the end-to-end script, on the program that was built with it.
+    [s5-mistake-walk-moves-on]
+12. The walk asks for the downloads of every state (commandRunner.ts).
+    Found by 5 tests. commandRunner.test.ts: "walks the part in portions of one window, the
+    oldest first, and tells each download once"; "is asked for the downloads of the group that
+    hold the text, and for no others"; "removes everything of a part with the word about the
+    files it was given, in every request". DownloadsView.test.tsx: "selects everything that is
+    listed, says first how many a command is for, and walks the list for it"; "clears the
+    completed downloads, whatever is selected, and keeps every file".
+    [s5-mistake-walk-every-state]
+13. The walk ignores the text the list is searched for (commandRunner.ts).
+    Found by one test. commandRunner.test.ts: "is asked for the downloads of the group that hold
+    the text, and for no others".
+    [s5-mistake-walk-ignores-text]
+14. The count before a command counts the downloads of every state (commandRunner.ts).
+    Found by 3 tests. commandRunner.test.ts: "says first how many downloads it would be asked
+    for, without reading a row"; "asks nothing where the group holds no state the command does
+    something in". DownloadsView.test.tsx: "selects everything that is listed, says first how
+    many a command is for, and walks the list for it".
+    [s5-mistake-count-every-state]
+15. More than a thousand downloads are named in one request (commandRunner.ts).
+    Found by 2 tests. commandRunner.test.ts: "names a thousand downloads in a request at the
+    most"; "says why a command was not carried out to its end, with what was done until then".
+    [s5-mistake-too-many-ids]
+16. A second command is begun while one is being carried out (commandRunner.ts).
+    Found by one test. commandRunner.test.ts: "carries out one command at a time: a second is
+    answered with nothing, and nothing is sent for it".
+    [s5-mistake-two-commands-at-once]
+17. A download that was removed stays selected (downloadsData.ts).
+    Found by one test. downloadsData.test.ts: "lets go of a selected download that was taken off
+    the record".
+    [s5-mistake-removed-stays-selected]
+18. What was selected stays selected when another group or text is shown (downloadsData.ts).
+    Found by one test. downloadsData.test.ts: "gives up the selection when another group or
+    another text is asked for, and keeps it through another sort".
+    [s5-mistake-selection-outlives-the-group]
+19. A change of state is said of every download, followed or not (downloadsData.ts).
+    Found by 3 tests. downloadsData.test.ts: "says the state a selected download has come to,
+    half a second later, and nothing of the others"; "says nothing of a change that is no change
+    of state". DownloadsView.test.tsx: "says the state a download that is followed has come to,
+    and nothing of its numbers".
+    [s5-mistake-every-change-said]
+20. A followed download is said whenever its row changes, also when its state did not
+    (selectionStore.ts).
+    Found by 2 tests. downloadsData.test.ts: "says nothing of a change that is no change of
+    state". selectionStore.test.ts: "keeps the row of a selected download as the engine last
+    told it, and says when its state changed".
+    [s5-mistake-numbers-said]
+21. Every change of state is said at once, without gathering (announcer.ts).
+    Found by 8 tests. announcer.test.ts: "says the state a download has come to, half a second
+    after it changed"; "says of a download that passed through several states only the one it is
+    in at the end"; "says up to three downloads one by one, in the order in which they last
+    changed"; "says how many changed and to what, where more than three did"; "lets go of what
+    waits to be said, and of its timer, when it is told to forget". downloadsData.test.ts: "says
+    the state a selected download has come to, half a second later, and nothing of the others";
+    "forgets what waited to be said when the page can no longer be seen".
+    Announcements.test.tsx: "says how many downloads changed and to what, where they are many".
+    [s5-mistake-nothing-gathered]
+22. A row can be taken out one by one while everything is selected (selectionStore.ts).
+    Found by one test. selectionStore.test.ts: "selects everything the list holds without a
+    number for each".
+    [s5-mistake-toggle-inside-everything]
+23. More than a thousand downloads can be selected one by one (selectionStore.ts).
+    Found by one test. selectionStore.test.ts: "selects several at once in the place of what was
+    selected, and no more than one request names".
+    [s5-mistake-no-most-selected]
+24. A row says that it is selected by its place, and not by its download (DownloadRow.tsx).
+    Found by 2 tests. DownloadsTable.test.tsx: "selects the row that is clicked and no other, by
+    the number of its download"; "selects one more with the control key, and takes one out that
+    was selected".
+    [s5-mistake-selected-by-place]
+25. A command that is not offered does not say why (CommandBar.tsx).
+    Found by 4 tests. CommandBar.test.tsx: "leave a command that is not offered a button that
+    can be reached, mark it, and say why". DownloadsView.test.tsx: "offers what the state of the
+    selection allows, and says why it does not offer the rest"; "selects everything that is
+    listed, says first how many a command is for, and walks the list for it"; "offers no command
+    while one is being carried out".
+    And by the end-to-end script, on the program that was built with it.
+    [s5-mistake-reason-not-said]
+26. The keys begin on the answer that removes (CommandDialog.tsx).
+    Found by one test. CommandDialog.test.tsx: "names the download, says what goes, and has the
+    keys on the answer that changes nothing".
+    [s5-mistake-keys-begin-on-yes]
+27. The button of the further commands does not close its menu (DownloadsView.tsx).
+    Found by one test. DownloadsView.test.tsx: "closes the menu of the further commands when its
+    button is pressed again".
+    And by the end-to-end script, on the program that was built with it.
+    [s5-mistake-more-stays-open]
+28. Stop is offered for a download that is complete (commands.ts).
+    Found by 4 tests. offers.test.ts: "offers for one download what its state allows, and says
+    why it does not offer the rest"; "offers for everything that is listed what the counts of
+    the group allow". commands.test.ts: "is something in the states the table of the protocol
+    names, and nothing in the others". DownloadsView.test.tsx: "selects everything that is
+    listed, says first how many a command is for, and walks the list for it".
+    [s5-mistake-stop-for-the-complete]
+29. The Delete key removes what is selected without a question (DownloadsView.tsx).
+    Found by one test. DownloadsView.test.tsx: "removes a download in every way there is to ask
+    for it, and deletes a file in none of them unless its box was ticked".
+    [s5-mistake-delete-key-unasked]
+
+With the lint of the interface, for the rule that keeps the clipboard to one file that writes to
+it and reads nowhere:
+
+30. A component reads the clipboard (useCommands.ts).
+    Found by the lint, which ended with exit code 1: "The clipboard is written through
+    src/bridge/clipboard.ts, on the user's word, and read nowhere" (no-restricted-syntax).
+    [s5-mistake-clipboard-read-in-a-component]
+31. The one place that writes to the clipboard reads it too (clipboard.ts).
+    Found by the lint, which ended with exit code 1: "The clipboard is written through
+    src/bridge/clipboard.ts, on the user's word, and read nowhere" (no-restricted-syntax).
+    [s5-mistake-clipboard-read-in-the-bridge]
+32. A component copies through the document's old command (useCommands.ts).
+    Found by the lint, which ended with exit code 1: "The clipboard is written through
+    src/bridge/clipboard.ts, on the user's word, and read nowhere" (no-restricted-syntax).
+    [s5-mistake-clipboard-through-the-old-command]

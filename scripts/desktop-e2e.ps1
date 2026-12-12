@@ -8,7 +8,8 @@
     server on the loopback interface, which a user may name as a source. The window is read and
     operated through UI Automation, as in scripts\smoke-test.ps1, so the test sees and presses
     what a screen reader user would. The steps of Phase 5B put their parts into it as the window
-    learns them: the list is here; the commands, adding, the answers and the settings follow.
+    learns them: the list and the commands for downloads are here; adding, the answers and the
+    settings follow.
 
     What it holds so far:
 
@@ -41,6 +42,24 @@
         many downloads were found, and that none was; and shown by one of its groups. Scrolling
         the list and typing into the search field take the keys for a moment each, and what had
         them before gets them back.
+      - The commands above the list say why they are not offered while nothing is selected. The
+        row of the download at work is selected as a screen reader selects a row, and the
+        download is paused, resumed, stopped and started with the buttons of the toolbar: its
+        row and the status bar say each time where it is, the page says it to whoever listens
+        and does not look, and each command is offered or says why it is not, by the state of
+        the download. While the download is paused, the test server is asked for nothing and
+        hands over nothing.
+      - One of the two complete downloads is removed and its file kept, the other is removed
+        with its file. The question names the download; its box for deleting the file is empty
+        each time it is asked, also after it was ticked and the question answered with no; and
+        of the files in the folder of the downloads only the one whose box was ticked is gone.
+        The menu of the commands that have no button is opened and closed as a screen reader
+        does it. With -Clipboard the address of a download is copied through that menu and
+        looked for on the clipboard: the window takes the keys for it, what the clipboard held
+        is put back, and a clipboard that holds something a script cannot read is left alone.
+        Without the switch nothing touches the clipboard. Selecting a row and pressing a
+        command can make the window take the keys for a moment each, and what had them before
+        gets them back.
       - What the engine names for its database, its data, its log and its cache lies in the
         folder of this run, and nothing of it in the application's folder of the user.
       - A setting is changed through the window. Then the page is loaded again, with the button
@@ -50,18 +69,27 @@
       - The program quits in order. Its log says that a page was loaded over another one, whose
         session with the engine ended, and says it once. Its delivery report says that the page
         asked for its events twice, once for each time it was loaded, and that nothing was sent
-        to the window but the changed setting and what happened to the download.
+        to the window but the changed setting and what happened to the downloads: their
+        numbers, their changes of state and the two removals.
       - The download is on record as queued again, with bytes it has fetched: the next start
-        takes it up. The ninety-nine others are on record as they were.
+        takes it up. The two that were removed are no longer on record, and the other
+        ninety-seven are as they were.
       - A second run of the program, on a folder of its own inside the folder of this test, with
         a long list: -Records downloads, 100,000 unless told otherwise, put on record paused, a
         thousand with each request. The list says it has all of them and shows the newest; no
         more rows are in the document than for a hundred; scrolled to its end and to its middle
-        it shows the rows that stand there, each at its place; it is sorted, searched and shown
-        by a group as the short list was; and the program quits in order.
+        it shows the rows that stand there, each at its place; and it is sorted, searched and
+        shown by a group as the short list was.
+      - In that run a command is given for everything a search found, a thousand downloads that
+        one button selects as a whole. The page says first how many downloads a command is for,
+        which the engine counts: Pause is for none of them, and says so; Stop is for all of
+        them and stops them; Remove takes them off the list, and asks with no box, since none
+        of them has a file. The program quits in order, and the engine's own service counts what
+        is left on record: every download but that thousand, paused as it was.
       - The first test server was asked for the file of its one download, and for nothing an
         engine must not ask. The second was asked nothing at all by the program: what is paused,
-        complete or failed is left alone, in a list of a hundred and in the long one.
+        complete or failed is left alone, in a list of a hundred and in the long one, and so is
+        what is stopped or removed.
       - The application's folder of the user is as it was before the test.
 
     Every run of the program keeps to a folder of this test's own, below target\tmp\desktop-runs
@@ -85,14 +113,17 @@
 
 .EXAMPLE
     powershell -ExecutionPolicy Bypass -File scripts\desktop-e2e.ps1 -SkipBuild -Records 5000
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File scripts\desktop-e2e.ps1 -SkipBuild -Clipboard
 #>
 [CmdletBinding()]
 param(
     # How many times as long as on a developer's machine every wait may last.
     [ValidateRange(1, 60)][double]$Patience = 1,
-    # How many downloads the long list of the second run holds: whole thousands, up to the
-    # million rows the list lays out.
-    [ValidateRange(1000, 1000000)]
+    # How many downloads the long list of the second run holds: whole thousands, two of them at
+    # the least, since one thousand is removed again, up to the million rows the list lays out.
+    [ValidateRange(2000, 1000000)]
     [ValidateScript({
             if ($_ % 1000 -ne 0) {
                 throw "-Records is a number of whole thousands: the downloads are added a thousand with each request."
@@ -100,6 +131,9 @@ param(
             $true
         })]
     [int]$Records = 100000,
+    # Has the page copy an address to the clipboard, and looks for it there. What the clipboard
+    # held is put back. Without this the clipboard of the machine is left alone.
+    [switch]$Clipboard,
     # Use the test server as it was built before.
     [switch]$SkipBuild
 )
@@ -107,6 +141,14 @@ param(
 . (Join-Path $PSScriptRoot "engine-common.ps1")
 Set-Patience $Patience
 $startedAt = [DateTime]::UtcNow
+if ($Clipboard) {
+    # The clipboard is read and given back through Windows Forms, on a thread of the kind the
+    # clipboard of the system asks for. Windows PowerShell runs a script on one.
+    Add-Type -AssemblyName System.Windows.Forms
+    if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne [Threading.ApartmentState]::STA) {
+        throw "-Clipboard needs a single-threaded apartment: run this script with powershell.exe, or with pwsh -STA."
+    }
+}
 
 $argumentsVariable = "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"
 if ([Environment]::GetEnvironmentVariable($argumentsVariable)) {
@@ -275,6 +317,47 @@ function Add-PausedDownloads {
     return @($answer.items | Where-Object { (Get-JsonField $_ "outcome") -eq "added" }).Count
 }
 
+# How many requests a test server has been asked so far.
+function Get-ServerRequests {
+    param([Parameter(Mandatory)]$Server)
+    return [long]((Send-ServerLine -Server $Server -Line "account") | ConvertFrom-Json).requests
+}
+
+# What the clipboard holds, in every form a script can read it in, kept so that it can be put
+# back: in how many forms, and how many forms could not be read. Nothing of it is printed.
+function Get-ClipboardHeld {
+    $kept = New-Object System.Windows.Forms.DataObject
+    $forms = 0
+    $notRead = 0
+    $holds = [System.Windows.Forms.Clipboard]::GetDataObject()
+    if ($null -ne $holds) {
+        foreach ($form in $holds.GetFormats($false)) {
+            try {
+                $value = $holds.GetData($form, $false)
+                if ($null -eq $value) {
+                    $notRead += 1
+                } else {
+                    $kept.SetData($form, $false, $value)
+                    $forms += 1
+                }
+            } catch {
+                $notRead += 1
+            }
+        }
+    }
+    return [pscustomobject]@{ Data = $kept; Forms = $forms; NotRead = $notRead }
+}
+
+# Puts back what Get-ClipboardHeld kept. A clipboard that held nothing is emptied again.
+function Restore-ClipboardHeld {
+    param([Parameter(Mandatory)]$Held)
+    if ($Held.Forms -gt 0) {
+        [System.Windows.Forms.Clipboard]::SetDataObject($Held.Data, $true)
+    } else {
+        [System.Windows.Forms.Clipboard]::Clear()
+    }
+}
+
 # A whole number as the page writes it, with a comma between its thousands, on every machine.
 function Get-CountSaid {
     param([Parameter(Mandatory)][long]$Count)
@@ -301,8 +384,16 @@ $ownOrder = @(
     '^holiday-096\.jpg Paused$',
     '^holiday-095\.jpg Paused$'
 )
+# And when the two complete ones have been removed.
+$orderLeft = @(
+    $atWorkRow,
+    '^404 Failed$',
+    '^holiday-096\.jpg Paused$',
+    '^holiday-095\.jpg Paused$'
+)
 # The most rows of the list that may be in the document at a time. The window as the program
-# opens it shows some fourteen rows, and the page keeps six more on each side of them.
+# opens it shows some twelve rows below the line of the commands, and the page keeps six more
+# on each side of them.
 $mostInDocument = 60
 # How long the service of the engine may take to say that a download has reached a state.
 $eventSeconds = [int][Math]::Ceiling((Get-Patient 30000) / 1000)
@@ -380,7 +471,7 @@ try {
     Add-Check $checks "the engine's service fetched the newest of them for a moment and queued it again as it ended" (
         $null -ne $fetched -and $null -ne $queued -and $ended.ExitCode -eq 0) "number $id; the service ended with exit code $($ended.ExitCode)"
     # What the second server was asked so far. The program must not ask it anything.
-    $askedAtRest = [long]((Send-ServerLine -Server $small -Line "account") | ConvertFrom-Json).requests
+    $askedAtRest = Get-ServerRequests -Server $small
 
     # --- Start ---------------------------------------------------------------------------------
     $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -604,6 +695,264 @@ try {
     $calledThen = "$((Get-ListGrid -Window $window).Current.Name)"
     Add-Check $checks "the first group shows all hundred again" ($ofAll.Count -gt 0 -and $calledThen -eq "All downloads") "the table is called '$calledThen'"
 
+    # --- The commands: the download at work is paused, resumed, stopped and started ------------
+    # A row is selected as a screen reader selects it, and a command is pressed as it presses a
+    # button. A command that is not offered is a button all the same, and says why to whoever
+    # asks it. Each press can make the window take the keys for a moment, and what had them
+    # before gets them back.
+    $toolbar = "Commands for downloads"
+    $noneSelected = "No download is selected, and the keys are on none."
+    $offers = Wait-PageCommands -Window $window -Kind "ToolBar" -Name $toolbar -Expected @{
+        Start  = $noneSelected
+        Pause  = $noneSelected
+        Resume = $noneSelected
+        Stop   = $noneSelected
+        Remove = $noneSelected
+        More   = ""
+    }
+    Add-Check $checks "with nothing selected, no command above the list is offered, and each says why to whoever asks it" $offers.Held $offers.Said
+    Select-ListRow -Window $window -Position 0
+    $oneSelected = Wait-PageText -Window $window -Pattern '^1 selected$' -TimeoutMilliseconds 5000
+    $offers = Wait-PageCommands -Window $window -Kind "ToolBar" -Name $toolbar -Expected @{
+        Start  = "Start does nothing for a download that is at work."
+        Pause  = ""
+        Resume = "Resume does nothing for a download that is at work."
+        Stop   = ""
+        Remove = ""
+    }
+    Add-Check $checks "the row of the download at work, selected as a screen reader selects a row, says that it is selected; Pause, Stop and Remove are offered for it, and Start and Resume say why they are not" (
+        (Test-ListRowSelected -Window $window -Position 0) -and [bool]$oneSelected -and $offers.Held) "$oneSelected; $($offers.Said)"
+
+    $watch.Restart()
+    Invoke-PageCommand -Window $window -Name "Pause"
+    $pausedRow = Wait-ListRow -Window $window -Position 0 -Pattern '^from-the-test-server\.bin 256 MiB \d+ % Paused$' -TimeoutMilliseconds 15000
+    $pausedIn = $watch.ElapsedMilliseconds
+    $noneAtWork = Wait-StatusBarText -Window $window -Pattern '^0 at work, 0 waiting$' -TimeoutMilliseconds 10000
+    $noRate = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        @(Get-StatusBarTexts -Window $window | Where-Object { $_ -match $rateText }).Count -eq 0
+    }
+    Add-Check $checks "Pause, pressed for it, pauses the download: its row says so, and the status bar says that none is at work and shows no rate" (
+        [bool]$pausedRow -and [bool]$noneAtWork -and [bool]$noRate) "$pausedRow, $pausedIn ms after the press; $noneAtWork"
+    $saidDone = Wait-PageText -Window $window -Pattern '^Pause: done for 1 download\.$' -TimeoutMilliseconds 5000
+    $saidState = Wait-PageText -Window $window -Pattern '^from-the-test-server\.bin: Paused$' -TimeoutMilliseconds 5000
+    Add-Check $checks "the page says both to whoever listens and does not look: what the command did, and the state the selected download has come to" (
+        [bool]$saidDone -and [bool]$saidState) "'$saidDone'; '$saidState'"
+    # What the server has handed over comes to rest a moment after the pause: the engine has
+    # closed its connection. From then on a download that is paused asks for nothing.
+    $servedPaused = Get-ServedBytes -Server $server
+    for ($round = 0; $round -lt 20; $round++) {
+        Start-Sleep -Milliseconds 300
+        $servedNow = Get-ServedBytes -Server $server
+        if ($servedNow -eq $servedPaused) {
+            break
+        }
+        $servedPaused = $servedNow
+    }
+    $requestsPaused = Get-ServerRequests -Server $server
+    Start-Sleep -Milliseconds 3000
+    $servedLater = Get-ServedBytes -Server $server
+    $requestsLater = Get-ServerRequests -Server $server
+    Add-Check $checks "paused, the download asks its server for nothing: no request and not a byte more in three seconds" (
+        $servedLater -eq $servedPaused -and $requestsLater -eq $requestsPaused) "served: $servedPaused bytes, and $servedLater three seconds later; requests: $requestsPaused, and $requestsLater later; a download at work would have had about $(3 * $fileRate) bytes more"
+    $offers = Wait-PageCommands -Window $window -Kind "ToolBar" -Name $toolbar -Expected @{
+        Start  = ""
+        Pause  = "Pause does nothing for a download that is paused."
+        Resume = ""
+        Stop   = ""
+        Remove = ""
+    }
+    Add-Check $checks "for the paused download Pause is no longer offered, and says why; Start, Resume, Stop and Remove are" $offers.Held $offers.Said
+
+    $watch.Restart()
+    Invoke-PageCommand -Window $window -Name "Resume"
+    $resumedRow = Wait-ListRow -Window $window -Position 0 -Pattern $atWorkRow -TimeoutMilliseconds 20000
+    $resumedIn = $watch.ElapsedMilliseconds
+    $atWorkAgain = Wait-StatusBarText -Window $window -Pattern '^1 at work, 0 waiting$' -TimeoutMilliseconds 10000
+    $servedMore = Wait-Until -TimeoutMilliseconds 10000 -IntervalMilliseconds 100 -Condition {
+        (Get-ServedBytes -Server $server) -gt $servedLater
+    }
+    $requestsResumed = Get-ServerRequests -Server $server
+    Add-Check $checks "Resume takes it up again: its row shows its numbers, the status bar says that one download is at work, and the server is asked again and hands over more" (
+        [bool]$resumedRow -and [bool]$atWorkAgain -and [bool]$servedMore -and $requestsResumed -gt $requestsLater) "$resumedRow, $resumedIn ms after the press; $atWorkAgain; requests: $requestsLater while it was paused, $requestsResumed now"
+
+    Invoke-PageCommand -Window $window -Name "Stop"
+    $stoppedRow = Wait-ListRow -Window $window -Position 0 -Pattern '^from-the-test-server\.bin 256 MiB \d+ % Stopped$' -TimeoutMilliseconds 15000
+    $noneAtWorkAgain = Wait-StatusBarText -Window $window -Pattern '^0 at work, 0 waiting$' -TimeoutMilliseconds 10000
+    # A stopped download is counted with the paused ones: both rest until somebody starts them.
+    $countedStopped = Wait-PageText -Window $window -Pattern '^Paused 97$' -TimeoutMilliseconds 5000
+    Add-Check $checks "Stop stops it: its row says so, the status bar says that none is at work, and the group of the paused ones counts it" (
+        [bool]$stoppedRow -and [bool]$noneAtWorkAgain -and [bool]$countedStopped) "$stoppedRow; $noneAtWorkAgain; $countedStopped"
+    $offers = Wait-PageCommands -Window $window -Kind "ToolBar" -Name $toolbar -Expected @{
+        Start  = ""
+        Pause  = "Pause does nothing for a download that is stopped."
+        Resume = "Resume does nothing for a download that is stopped. Start begins it again."
+        Stop   = "Stop does nothing for a download that is stopped."
+        Remove = ""
+    }
+    Add-Check $checks "for the stopped download Resume is not offered, and says that Start begins it again; Start is offered" $offers.Held $offers.Said
+
+    $watch.Restart()
+    Invoke-PageCommand -Window $window -Name "Start"
+    $startedRow = Wait-ListRow -Window $window -Position 0 -Pattern $atWorkRow -TimeoutMilliseconds 20000
+    $startedIn = $watch.ElapsedMilliseconds
+    $atWorkOnceMore = Wait-StatusBarText -Window $window -Pattern '^1 at work, 0 waiting$' -TimeoutMilliseconds 10000
+    $rateOnceMore = Wait-StatusBarText -Window $window -Pattern $rateText -TimeoutMilliseconds 10000
+    Add-Check $checks "Start begins it again: its row shows its numbers, and the status bar one download at work and a rate" (
+        [bool]$startedRow -and [bool]$atWorkOnceMore -and [bool]$rateOnceMore) "$startedRow, $startedIn ms after the press; $atWorkOnceMore; $rateOnceMore"
+
+    # --- The commands: a download is removed, without its file and with it ---------------------
+    # Remove asks one question with two answers of their own: whether the record goes, which is
+    # its button, and whether the file of a completed download is deleted with it, which is a
+    # box. Nobody but the user ticks that box, and a tick is never kept for the next time.
+    $notesFile = Join-Path $destination "notes.txt"
+    $reportFile = Join-Path $destination "report.pdf"
+    $bothThere = (Test-Path -LiteralPath $notesFile) -and (Test-Path -LiteralPath $reportFile)
+    $question = "Remove notes.txt from the list?"
+    $box = "Also delete the file of the completed download from the disk"
+    Select-ListRow -Window $window -Position 3
+    Invoke-PageCommand -Window $window -Name "Remove"
+    $askedOfNotes = Wait-PageElement -Window $window -Name $question -Kind "Window" -TimeoutMilliseconds 5000
+    $tickedAtFirst = Test-PageBoxTicked -Window $window -Name $box
+    Set-PageBoxTicked -Window $window -Name $box
+    $withTheFile = Wait-PageElement -Window $window -Name "Remove 1 download and delete 1 file" -Kind "Button" -TimeoutMilliseconds 5000
+    Invoke-PageCommand -Window $window -Name "Cancel"
+    $closed = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        $null -eq (Find-PageElement -Window $window -Name $question -Kind "Window")
+    }
+    # A removal that was sent all the same would be seen by now.
+    Start-Sleep -Milliseconds 800
+    $rowsAfterNo = Get-ListRowCount -Window $window
+    Add-Check $checks "Remove asks first: the question names the download and has a box for deleting its file, which is empty; ticked, the answer yes says that a file goes too; answered with no, nothing is removed" (
+        $bothThere -and $null -ne $askedOfNotes -and $tickedAtFirst -eq $false -and $null -ne $withTheFile -and [bool]$closed -and
+        $rowsAfterNo -eq 100 -and (Test-Path -LiteralPath $notesFile)) "the box was ticked at first: $tickedAtFirst; rows the list says it has after the answer no: $rowsAfterNo"
+
+    Invoke-PageCommand -Window $window -Name "Remove"
+    $askedAgain = Wait-PageElement -Window $window -Name $question -Kind "Window" -TimeoutMilliseconds 5000
+    $tickedAgain = Test-PageBoxTicked -Window $window -Name $box
+    Invoke-PageCommand -Window $window -Name "Remove 1 download"
+    $withoutNotes = @(Wait-ListRows -Window $window -Holds {
+            param($shown)
+            (Get-ListRowCount -Window $window) -eq 99 -and (Test-RowsFrom -Rows $shown -From 0 -Patterns @(
+                    $atWorkRow, '^404 Failed$', '^report\.pdf 64\.0 KiB 100 % Completed$', '^holiday-096\.jpg Paused$'))
+        })
+    $allThen = Wait-PageText -Window $window -Pattern '^All 99$' -TimeoutMilliseconds 5000
+    $completedThen = Wait-PageText -Window $window -Pattern '^Completed 1$' -TimeoutMilliseconds 5000
+    $saidRemoved = Wait-PageText -Window $window -Pattern '^Remove: done for 1 download\.$' -TimeoutMilliseconds 5000
+    Add-Check $checks "asked again, the box is empty again. Answered with yes and the box left empty, the download is taken off the list, the groups count one fewer, and its file stays where it is" (
+        $null -ne $askedAgain -and $tickedAgain -eq $false -and $withoutNotes.Count -gt 0 -and [bool]$allThen -and [bool]$completedThen -and
+        [bool]$saidRemoved -and (Test-Path -LiteralPath $notesFile) -and (Test-Path -LiteralPath $reportFile)) "the box was ticked when asked again: $tickedAgain; $allThen; $completedThen; '$saidRemoved'; notes.txt is on the disk: $(Test-Path -LiteralPath $notesFile)"
+
+    $filesBefore = @(Get-ChildItem -LiteralPath $destination -File -Name | Sort-Object)
+    Select-ListRow -Window $window -Position 2
+    Invoke-PageCommand -Window $window -Name "Remove"
+    $askedOfReport = Wait-PageElement -Window $window -Name "Remove report.pdf from the list?" -Kind "Window" -TimeoutMilliseconds 5000
+    $tickedForReport = Test-PageBoxTicked -Window $window -Name $box
+    Set-PageBoxTicked -Window $window -Name $box
+    Invoke-PageCommand -Window $window -Name "Remove 1 download and delete 1 file"
+    $withoutReport = @(Wait-ListRows -Window $window -Holds {
+            param($shown)
+            (Get-ListRowCount -Window $window) -eq 98 -and (Test-RowsFrom -Rows $shown -From 0 -Patterns $orderLeft)
+        })
+    $allLeft = Wait-PageText -Window $window -Pattern '^All 98$' -TimeoutMilliseconds 5000
+    $completedLeft = Wait-PageText -Window $window -Pattern '^Completed 0$' -TimeoutMilliseconds 5000
+    $fileGone = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        -not (Test-Path -LiteralPath $reportFile)
+    }
+    $filesAfter = @(Get-ChildItem -LiteralPath $destination -File -Name | Sort-Object)
+    $filesGone = @($filesBefore | Where-Object { $filesAfter -notcontains $_ })
+    Add-Check $checks "with the box ticked, the download is taken off the list and its file is deleted: that file, and no other" (
+        $null -ne $askedOfReport -and $tickedForReport -eq $false -and $withoutReport.Count -gt 0 -and [bool]$allLeft -and
+        [bool]$completedLeft -and [bool]$fileGone -and $filesGone.Count -eq 1 -and $filesGone[0] -eq "report.pdf" -and
+        (Test-Path -LiteralPath $notesFile)) "$allLeft; $completedLeft; files that are gone from the folder of the downloads: $($filesGone -join ', '); files there now: $($filesAfter.Count)"
+
+    # --- The commands that have no button of their own -----------------------------------------
+    # The last button of the toolbar shows them as a menu. What was selected is gone with its
+    # record, so a command is for the download the keys are on: the row that stands where the
+    # removed one stood.
+    $moreMenu = "More commands"
+    Open-PageMenu -Window $window -Button "More" -Menu $moreMenu
+    $saysOpen = Test-PageMenuOpen -Window $window -Button "More"
+    $further = Wait-PageCommands -Window $window -Kind "Menu" -Name $moreMenu -Expected @{
+        "Copy address"    = ""
+        "Clear completed" = "No download is complete."
+    }
+    $wentAway = Close-PageMenu -Window $window -Button "More" -Menu $moreMenu
+    Add-Check $checks "the last button of the toolbar opens a menu, as a screen reader opens one: Copy address is offered in it, and Clear completed says that no download is complete; told to close, the menu goes" (
+        $saysOpen -and $further.Held -and $wentAway) "$($further.Said); the button said that its menu was open: $saysOpen; the menu went: $wentAway"
+
+    if ($Clipboard) {
+        # The page can write to the clipboard and cannot read it, and writes when the user asks
+        # for an address and at no other time. The system WebView lets a page write while its
+        # window has the keys, so the list is given them for as long as this takes, and what
+        # had them before gets them back. What the clipboard held is put back as it was; if a
+        # script cannot read all of it, and so could not put it back, the clipboard is left
+        # alone and nothing is judged.
+        $held = $null
+        try {
+            $held = Get-ClipboardHeld
+        } catch {
+            # A machine whose clipboard no script can read: there is nowhere to look afterwards.
+            Write-Host "  the clipboard could not be read: $_"
+        }
+        if ($null -eq $held) {
+            $copied = [pscustomobject]@{
+                Holds = $true
+                Said  = "not judged: a script cannot read the clipboard of this machine"
+            }
+        } elseif ($held.NotRead -gt 0) {
+            $copied = [pscustomobject]@{
+                Holds = $true
+                Said  = "not judged: the clipboard holds something in $($held.NotRead) forms a script cannot read, and was left alone"
+            }
+        } else {
+            Select-ListRow -Window $window -Position 0
+            $copied = Invoke-HoldingTheKeys -Element (Get-ListGrid -Window $window) -Action {
+                # The keys are with the page when the system says that they are on the row of
+                # the list. What the row says of itself is not enough: it says so while another
+                # program is in front as well.
+                $onTheRow = Wait-Until -TimeoutMilliseconds 3000 -IntervalMilliseconds 100 -Condition {
+                    $keysNow = Get-KeyboardFocus -Program $program
+                    $keysNow.OfTheProgram -and $keysNow.Id -eq "downloads-row-0"
+                }
+                if (-not $onTheRow) {
+                    [pscustomobject]@{
+                        Holds = $true
+                        Said  = "not judged: the system did not give the list the keys, and a page may write to the clipboard only while its window has them"
+                    }
+                    return
+                }
+                Open-PageMenu -Window $window -Button "More" -Menu $moreMenu
+                try {
+                    Invoke-PageMenuItem -Window $window -Name "Copy address"
+                    $saidOfTheCopy = Wait-PageText -Window $window -Pattern '^(Copied 1 address to the clipboard\.|The address could not be copied\..*)$' -TimeoutMilliseconds 5000
+                    $onTheClipboard = ""
+                    if ([System.Windows.Forms.Clipboard]::ContainsText()) {
+                        $onTheClipboard = [System.Windows.Forms.Clipboard]::GetText()
+                    }
+                } finally {
+                    Restore-ClipboardHeld -Held $held
+                }
+                $isTheAddress = $onTheClipboard -ceq "$($serves.url)"
+                $keysThen = Get-KeyboardFocus -Program $program
+                if ("$saidOfTheCopy" -like "*Document is not focused*" -and -not $keysThen.OfTheProgram) {
+                    # Somebody at the machine took the keys to another window meanwhile.
+                    [pscustomobject]@{
+                        Holds = $true
+                        Said  = "not judged: the keys went to another program while the address was copied, and the page says that its window did not have them"
+                    }
+                    return
+                }
+                [pscustomobject]@{
+                    Holds = "$saidOfTheCopy" -eq "Copied 1 address to the clipboard." -and $isTheAddress
+                    Said  = "the page says: '$saidOfTheCopy'; the clipboard held the address of the download: $isTheAddress; what it held before, in $($held.Forms) forms, was put back"
+                }
+            }
+        }
+        Add-Check $checks "Copy address, chosen in that menu for the selected download, puts its address on the clipboard, and the page says so" $copied.Holds $copied.Said
+    } else {
+        Write-Host "  -Clipboard was not given: no address is copied, and the clipboard of this machine is left alone"
+    }
+
     # --- Where the run keeps its files ---------------------------------------------------------
     Invoke-PageButton -Window $window -Name "Diagnostics"
     $reported = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
@@ -674,10 +1023,11 @@ try {
     # And the list, which the page before it had read: the new one reads it for itself.
     $listedAnew = @(Wait-ListRows -Window $window -TimeoutMilliseconds 15000 -Holds {
             param($shown)
-            (Get-ListRowCount -Window $window) -eq 100 -and (Test-RowsFrom -Rows $shown -From 0 -Patterns $ownOrder)
+            (Get-ListRowCount -Window $window) -eq 98 -and (Test-RowsFrom -Rows $shown -From 0 -Patterns $orderLeft)
         })
-    Add-Check $checks "the new page shows the list of the hundred downloads, in its own order, with the numbers of the one at work" (
-        $listedAnew.Count -gt 0) (Get-RowsSaid -Window $window -Most 2)
+    $selectedAnew = @(Get-PageTexts -Window $window | Where-Object { $_ -match ' selected$' })
+    Add-Check $checks "the new page shows the list of the ninety-eight downloads that are left, in its own order, with the numbers of the one at work, and has none of them selected" (
+        $listedAnew.Count -gt 0 -and $selectedAnew.Count -eq 0) (Get-RowsSaid -Window $window -Most 2)
     # And the download, which the page before it had followed: the new one follows it for itself.
     $countedAnew = Wait-StatusBarText -Window $window -Pattern '^1 at work, 0 waiting$' -TimeoutMilliseconds 10000
     $rateAnew = Wait-StatusBarText -Window $window -Pattern $rateText -TimeoutMilliseconds 10000
@@ -734,9 +1084,12 @@ try {
         $numbers = Get-Delivered -Report $report -Name "download.progress"
         Add-Check $checks "that the numbers of the download were handed to the window, and none of them could not be" (
             $numbers.Delivered -gt 0 -and $numbers.NotDelivered -eq 0) "handed over: $($numbers.Delivered); not handed over: $($numbers.NotDelivered)"
-        $ofTheDownload = @("settings.changed", "download.progress", "download.updated")
-        $others = @($report.events | Where-Object { $ofTheDownload -notcontains $_.event } | ForEach-Object { $_.event })
-        Add-Check $checks "and that nothing else was sent to the window but what happened to that download" ($others.Count -eq 0) "$($others -join ', ')"
+        $removals = Get-Delivered -Report $report -Name "download.removed"
+        Add-Check $checks "that the two removals were handed to the window, each once" (
+            $removals.Delivered -eq 2 -and $removals.NotDelivered -eq 0) "handed over: $($removals.Delivered); not handed over: $($removals.NotDelivered)"
+        $ofTheDownloads = @("settings.changed", "download.progress", "download.updated", "download.removed")
+        $others = @($report.events | Where-Object { $ofTheDownloads -notcontains $_.event } | ForEach-Object { $_.event })
+        Add-Check $checks "and that nothing else was sent to the window but what happened to the downloads" ($others.Count -eq 0) "$($others -join ', ')"
         # Each event that was handed over has the second it was handed over in, by the clock of
         # the system.
         $from = [long][Math]::Floor([double]$report.process_started_unix_ms / 1000)
@@ -776,8 +1129,8 @@ try {
         $listed.ExitCode -eq 0 -and (Get-JsonField $left "state") -eq "queued" -and
         [long](Get-JsonField $left "bytes") -gt 0 -and [long](Get-JsonField $left "bytes") -lt $fileSize) "state: $(Get-JsonField $left 'state'), bytes: $(Get-JsonField $left 'bytes')"
     $states = @($onRecord | Group-Object { "$(Get-JsonField $_ 'state')" } | Sort-Object Name | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ", "
-    Add-Check $checks "and the ninety-nine others as they were: ninety-six paused, two complete, one failed" (
-        $onRecord.Count -eq 100 -and $states -eq "2 completed, 1 failed, 96 paused, 1 queued") "on record: $states"
+    Add-Check $checks "the two downloads that were removed are no longer on record, and the others are as they were: ninety-six paused, one failed" (
+        $onRecord.Count -eq 98 -and $states -eq "1 failed, 96 paused, 1 queued") "on record: $states"
 
     # --- What the first test server saw --------------------------------------------------------
     $account = Stop-FaultServer -Server $server
@@ -915,12 +1268,76 @@ try {
         })
     Add-Check $checks "searched for the address of one download, it shows that one" (
         [bool]$foundOne -and $oneRow.Count -eq 1) "$foundOne; $(Get-RowsSaid -Window $window -Most 1)"
+
+    # --- A command for everything that is listed -----------------------------------------------
+    # The list shows that thousand again. One button selects all of it as one thing, whatever
+    # part of it the page holds, and a command for that says first how many downloads it is
+    # for: the engine counts them, and is told the command for a part of the list at a time.
+    Set-PageFieldText -Window $window -Name $searchField -Text ("part-{0:d3}-" -f $thousandSearched)
+    $thousandAgain = @(Wait-ListRows -Window $window -TimeoutMilliseconds 15000 -Holds {
+            param($shown)
+            (Get-ListRowCount -Window $window) -eq 1000 -and $shown[0].Position -eq 0 -and $shown[0].Text -eq "$newestOfThem Paused"
+        })
+    Invoke-PageCommand -Window $window -Name "Select all 1,000"
+    $allSelected = Wait-PageText -Window $window -Pattern '^All 1,000 selected$' -TimeoutMilliseconds 5000
+    $rowSaysSo = Wait-Until -TimeoutMilliseconds 3000 -IntervalMilliseconds 100 -Condition {
+        Test-ListRowSelected -Window $window -Position 0
+    }
+    Add-Check $checks "a button above the list selects everything it shows, the thousand, and the rows say that they are selected" (
+        $thousandAgain.Count -gt 0 -and [bool]$allSelected -and [bool]$rowSaysSo) "$allSelected"
+    # Pause does nothing for a download that is paused. The engine is asked how many of the
+    # thousand it would be for, and the page says that it is for none, and asks nothing.
+    $pauseForNone = "Pause does nothing for any download that is listed here."
+    Invoke-PageCommand -Window $window -Name "Pause"
+    $saysNone = Wait-PageText -Window $window -Pattern ('^' + [regex]::Escape($pauseForNone) + '$') -TimeoutMilliseconds 10000
+    # There is nothing to say yes to: the question has the one button that closes it.
+    $noAnswerYes = $null -eq (Find-PageButtonLike -Window $window -Pattern '^Pause [\d,]+ downloads?$')
+    Invoke-PageCommand -Window $window -Name "Close"
+    $questionGone = Wait-Until -TimeoutMilliseconds 5000 -IntervalMilliseconds 100 -Condition {
+        @(Get-PageTexts -Window $window | Where-Object { $_ -eq $pauseForNone }).Count -eq 0
+    }
+    Add-Check $checks "Pause, for everything that is selected, has the engine count what it would be for, and says that it does nothing for any of these paused downloads" (
+        [bool]$saysNone -and $noAnswerYes -and [bool]$questionGone) "'$saysNone'"
+    $watch.Restart()
+    Invoke-PageCommand -Window $window -Name "Stop"
+    $stopAsked = Wait-PageElement -Window $window -Name "Stop 1,000 downloads?" -Kind "Window" -TimeoutMilliseconds 10000
+    Invoke-PageCommand -Window $window -Name "Stop 1,000 downloads"
+    $stopSaid = Wait-PageText -Window $window -Pattern '^Stop: done for 1,000 downloads\.$' -TimeoutMilliseconds 30000
+    $stoppedIn = $watch.ElapsedMilliseconds
+    $stoppedRows = @(Wait-ListRows -Window $window -TimeoutMilliseconds 15000 -Holds {
+            param($shown)
+            (Get-ListRowCount -Window $window) -eq 1000 -and $shown[0].Position -eq 0 -and $shown[0].Text -eq "$newestOfThem Stopped" -and
+            @($shown | Where-Object { $_.Text -notmatch ' Stopped$' }).Count -eq 0
+        })
+    $stillSelected = @(Get-PageTexts -Window $window | Where-Object { $_ -match ' selected$' })
+    Add-Check $checks "Stop, for everything that is selected, says first how many downloads it is for, the thousand; answered with yes, it stops them all, and the page says so and has nothing selected any more" (
+        $null -ne $stopAsked -and [bool]$stopSaid -and $stoppedRows.Count -gt 0 -and $stillSelected.Count -eq 0) "'$stopSaid', $stoppedIn ms after the command was pressed; $(Get-RowsSaid -Window $window -Most 1)"
+    # Removed, all of them. None is complete, so the question has no box: there is no file of
+    # a completed download to delete or to keep.
+    Invoke-PageCommand -Window $window -Name "Select all 1,000"
+    $allSelectedAgain = Wait-PageText -Window $window -Pattern '^All 1,000 selected$' -TimeoutMilliseconds 5000
+    $watch.Restart()
+    Invoke-PageCommand -Window $window -Name "Remove"
+    $removeAsked = Wait-PageElement -Window $window -Name "Remove 1,000 downloads from the list?" -Kind "Window" -TimeoutMilliseconds 10000
+    $boxes = @(Get-PageElements -Window $window | Where-Object { $_.Current.ControlType.ProgrammaticName -eq "ControlType.CheckBox" })
+    Invoke-PageCommand -Window $window -Name "Remove 1,000 downloads"
+    $removeSaid = Wait-PageText -Window $window -Pattern '^Remove: done for 1,000 downloads\.$' -TimeoutMilliseconds 30000
+    $removedIn = $watch.ElapsedMilliseconds
+    $noneLeft = Wait-PageText -Window $window -Pattern '^0 found$' -TimeoutMilliseconds 15000
+    $leftSaid = Get-CountSaid ($Records - 1000)
+    $countedLeft = Wait-PageText -Window $window -Pattern ('^All ' + [regex]::Escape($leftSaid) + '$') -TimeoutMilliseconds 15000
+    $pausedLeft = Wait-PageText -Window $window -Pattern ('^Paused ' + [regex]::Escape($leftSaid) + '$') -TimeoutMilliseconds 5000
+    Add-Check $checks "Remove, for everything that is selected, asks with no box where none of the downloads is complete; answered with yes, it takes the thousand off the list: the search finds none of them, and the groups count $leftSaid" (
+        [bool]$allSelectedAgain -and $null -ne $removeAsked -and $boxes.Count -eq 0 -and [bool]$removeSaid -and [bool]$noneLeft -and
+        [bool]$countedLeft -and [bool]$pausedLeft) "'$removeSaid', $removedIn ms after the command was pressed; $noneLeft; $countedLeft; $pausedLeft"
+
+    # The thousand that was removed is not the newest, so the first rows are what they were.
     Set-PageFieldText -Window $window -Name $searchField -Text ""
     $longAgain = @(Wait-ListRows -Window $window -TimeoutMilliseconds 15000 -Holds {
             param($shown)
-            (Get-ListRowCount -Window $window) -eq $Records -and $shown[0].Position -eq 0 -and (Test-PartRows -Rows $shown -Count $Records)
+            (Get-ListRowCount -Window $window) -eq $Records - 1000 -and $shown[0].Position -eq 0 -and (Test-PartRows -Rows $shown -Count $Records)
         })
-    Add-Check $checks "the field emptied, the long list shows all $recordsSaid again" ($longAgain.Count -gt 0) (Get-RowsSaid -Window $window -Most 1)
+    Add-Check $checks "the field emptied, the long list shows the $leftSaid downloads that are left, the newest first as before" ($longAgain.Count -gt 0) "rows the list says it has: $(Get-ListRowCount -Window $window); $(Get-RowsSaid -Window $window -Most 1)"
 
     # Shown by a group that holds none of them.
     Invoke-PageButtonLike -Window $window -Pattern '^Completed 0$'
@@ -928,12 +1345,12 @@ try {
     $rowsOfTheGroup = Get-ListRowCount -Window $window
     Add-Check $checks "a group that holds none of them shows the list with its heads and no row, and says that no download is in the group" (
         [bool]$emptyGroup -and $rowsOfTheGroup -eq 0 -and @(Get-ListRows -Window $window).Count -eq 0) "$emptyGroup; rows the list says it has: $rowsOfTheGroup"
-    Invoke-PageButtonLike -Window $window -Pattern ('^All ' + [regex]::Escape($recordsSaid) + '$')
+    Invoke-PageButtonLike -Window $window -Pattern ('^All ' + [regex]::Escape($leftSaid) + '$')
     $allLong = @(Wait-ListRows -Window $window -TimeoutMilliseconds 15000 -Holds {
             param($shown)
-            (Get-ListRowCount -Window $window) -eq $Records -and (Test-PartRows -Rows $shown -Count $Records)
+            (Get-ListRowCount -Window $window) -eq $Records - 1000 -and (Test-PartRows -Rows $shown -Count $Records)
         })
-    Add-Check $checks "and the first group shows all $recordsSaid again" ($allLong.Count -gt 0) (Get-RowsSaid -Window $window -Most 1)
+    Add-Check $checks "and the first group shows all $leftSaid again" ($allLong.Count -gt 0) (Get-RowsSaid -Window $window -Most 1)
 
     # The second run ends.
     $watch.Restart()
@@ -956,9 +1373,20 @@ try {
     if ($null -ne $accountAtRest) {
         $askedThen = "$($accountAtRest.requests) requests at the end"
     }
-    Add-Check $checks "the server of the downloads at rest was asked nothing by the program: what is paused, complete or failed is left alone, in a list of a hundred and in one of $recordsSaid" (
+    Add-Check $checks "the server of the downloads at rest was asked nothing by the program: what is paused, complete or failed is left alone, in a list of a hundred and in one of $recordsSaid, and so is what is stopped or removed" (
         $null -ne $accountAtRest -and [long]$accountAtRest.requests -eq $askedAtRest -and
         [long]$accountAtRest.violations -eq 0) "$askedAtRest requests before the program started; $askedThen"
+
+    # --- What the second run left on record ----------------------------------------------------
+    # The engine's own service counts what is in the data folder of that run.
+    $service = Start-EngineService -Path $programs.Harness -DataDir $longData
+    $null = Send-ServiceHello -Service $service
+    $onRecordLong = Get-ServiceResult -Service $service -Method "downloads.counts"
+    $endedThen = Stop-EngineService -Service $service
+    $service = $null
+    Add-Check $checks "the thousand that was stopped and removed is no longer on record: the engine's service counts $leftSaid downloads there, all of them paused" (
+        [long]$onRecordLong.all -eq $Records - 1000 -and [long]$onRecordLong.paused -eq $Records - 1000 -and
+        [long]$onRecordLong.stopped -eq 0 -and $endedThen.ExitCode -eq 0) "on record: $($onRecordLong.all); paused: $($onRecordLong.paused); stopped: $($onRecordLong.stopped)"
 } catch {
     Add-Check $checks "the test ran to its end" $false "$_"
     # Where the test stopped, the window may show why.

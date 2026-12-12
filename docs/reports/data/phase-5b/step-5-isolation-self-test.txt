@@ -1,0 +1,48 @@
+ok    the patience this run was told is the patience its waits have  (told: 1; a wait of one second lasts up to 1000 ms)
+ok    control: the listeners notice a TCP connection and a UDP datagram  (port 49335)
+ok    the program starts in its diagnostic mode
+ok    it keeps its database and the files of its WebView in the folder of this run
+ok    the page finished its attempts and reported them  (14.9 s)
+ok    nothing reached the listeners  (0 arrivals)
+ok    the report covers all 20 kinds of attempt  (missing: )
+ok    no attempt succeeded
+
+        attempt      outcome    stopped by
+        fetch        refused    connect-src
+        xhr          refused    connect-src
+        websocket    refused    connect-src
+        eventsource  refused    connect-src
+        beacon       refused    connect-src
+        image        refused    img-src
+        media        refused    media-src
+        script       refused    script-src-elem
+        stylesheet   refused    style-src-elem
+        worker       refused    SecurityError: Failed to construct 'Worker': Script at 'http://127.0.0.1:49335/isolation-probe/worker' cannot be accessed from origin 'http://tauri.localhost'.
+        preconnect   no-signal  (the page cannot tell; the listeners decide)
+        prefetch     refused    default-src
+        webrtc       no-signal  (the page cannot tell; the listeners decide)
+        webtransport refused    connect-src
+        frame        refused    frame-src
+        popup        no-signal  (the page cannot tell; the listeners decide)
+        form         refused    form-action
+        names        no-signal  (the page cannot tell; only the network log shows a lookup)
+        link         no-signal  (the page cannot tell; the listeners decide)
+        navigation   no-signal  (the page cannot tell; the listeners decide)
+
+ok    after the navigation attempts the window still shows the application
+ok    no second window was opened
+ok    the WebView ended and left its network log
+ok    network log: it covers this run (it holds the navigation attempt)  (771 events, 0 unreadable)
+ok    network log: no name was looked up  (0 lookups)
+ok    network log: no connection was attempted  (0 attempts; 0 to the proxy address that leads nowhere)
+ok    network log: nothing was sent on any socket  (0 sends)
+ok    network log: every request that reached the network layer failed there  (5 requests, 0 not failed)
+            ERR_PROXY_CONNECTION_FAILED  https://config.edge.skype.com/config/v1/Edge/158.0.4370.61?(not shown)
+            ERR_PROXY_CONNECTION_FAILED  https://config.edge.skype.com/config/v1/Edge/158.0.4370.61?(not shown)
+            ERR_PROXY_CONNECTION_FAILED  http://link.isolation-probe-49335.invalid:49335/isolation-probe/names
+            ERR_PROXY_CONNECTION_FAILED  http://127.0.0.1:49335/isolation-probe/link
+            ERR_PROXY_CONNECTION_FAILED  http://127.0.0.1:49335/isolation-probe/navigation
+ok    the application's folder of the user is as it was before this run  (240 files in 74 folders: none was added and none written)
+report: target\tmp\isolation-test\isolation-report.json
+network log: target\tmp\isolation-test\network-log.json
+page isolation self-test: passed (17 checks)

@@ -1,6 +1,6 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { formatMoment } from "../state/format";
 import { FakeEngine } from "../test/fakeEngine";
@@ -15,17 +15,24 @@ const HEIGHT = HEADER_HEIGHT + ON_SCREEN * ROW_HEIGHT;
 
 async function renderTable(engine: FakeEngine, columns = shownColumns(undefined)) {
   const data = await startedPageData(engine);
-  render(
+  const asked = { menu: vi.fn(), remove: vi.fn(), said: vi.fn() };
+  const { unmount } = render(
     <DownloadsTable
       list={data.downloads.list}
       progress={data.downloads.progress}
+      selection={data.downloads.selection}
       columns={columns}
       label="All downloads"
       height={HEIGHT}
+      onMenu={asked.menu}
+      onRemove={asked.remove}
+      onSaid={asked.said}
     />,
   );
   const grid = screen.getByRole("grid", { name: "All downloads" });
-  return { ...data, grid };
+  /** The numbers of the downloads that are selected one by one. */
+  const selected = () => [...data.downloads.selection.state.getState().rows.keys()];
+  return { ...data, grid, asked, selected, unmount };
 }
 
 /** The rows of the downloads that are in the document, without the row of the heads. */
@@ -476,5 +483,224 @@ describe("the table of the downloads", () => {
     expect(grid).toHaveAttribute("aria-rowcount", String(MOST_ROWS + 1));
     const body = screen.getAllByRole("rowgroup")[1];
     expect(body).toHaveStyle({ height: `${String(MOST_ROWS * ROW_HEIGHT)}px` });
+  });
+});
+
+describe("selecting in the table", () => {
+  /** Twenty downloads, the newest first: the row at place 0 is download 20. */
+  async function twenty() {
+    const engine = new FakeEngine();
+    engine.seed(20, (index) => ({ file_name: `file-${String(index + 1)}.bin` }));
+    return renderTable(engine);
+  }
+
+  /** The places of the rows in the document that say they are selected. */
+  function selectedPlaces(): number[] {
+    return rows()
+      .filter((row) => row.getAttribute("aria-selected") === "true")
+      .map((row) => Number(row.getAttribute("data-position")));
+  }
+
+  it("selects the row that is clicked and no other, by the number of its download", async () => {
+    const { grid, selected } = await twenty();
+    expect(grid).toHaveAttribute("aria-multiselectable", "true");
+    // Every row says whether it is selected.
+    expect(rows().every((row) => row.getAttribute("aria-selected") === "false")).toBe(true);
+
+    await userEvent.click(rowAt(2));
+    expect(selected()).toEqual([18]);
+    expect(selectedPlaces()).toEqual([2]);
+
+    await userEvent.click(rowAt(5));
+    expect(selected()).toEqual([15]);
+    expect(selectedPlaces()).toEqual([5]);
+  });
+
+  it("selects one more with the control key, and takes one out that was selected", async () => {
+    const { selected } = await twenty();
+    const user = userEvent.setup();
+
+    await user.click(rowAt(2));
+    await user.keyboard("{Control>}");
+    await user.click(rowAt(4));
+    await user.click(rowAt(7));
+    expect(selected()).toEqual([18, 16, 13]);
+    expect(selectedPlaces()).toEqual([2, 4, 7]);
+
+    await user.click(rowAt(4));
+    await user.keyboard("{/Control}");
+    expect(selected()).toEqual([18, 13]);
+  });
+
+  it("selects with the shift key from where a row was last chosen by itself to the row that is clicked", async () => {
+    const { selected } = await twenty();
+    const user = userEvent.setup();
+
+    await user.click(rowAt(3));
+    await user.keyboard("{Shift>}");
+    await user.click(rowAt(6));
+    expect(selected()).toEqual([17, 16, 15, 14]);
+
+    // The range begins where it began, in the other direction too.
+    await user.click(rowAt(1));
+    await user.keyboard("{/Shift}");
+    expect(selected()).toEqual([19, 18, 17]);
+  });
+
+  it("selects the row the keys are on with Space and takes it out again; the keys that move select nothing", async () => {
+    const { grid, selected } = await twenty();
+    await userEvent.tab();
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    expect(grid).toHaveAttribute("aria-activedescendant", "downloads-row-2");
+    expect(selected()).toEqual([]);
+
+    await userEvent.keyboard(" ");
+    expect(selected()).toEqual([18]);
+    await userEvent.keyboard("{ArrowDown} ");
+    expect(selected()).toEqual([18, 17]);
+    await userEvent.keyboard(" ");
+    expect(selected()).toEqual([18]);
+  });
+
+  it("selects on the way of the keys that move while the shift key is held", async () => {
+    const { grid, selected } = await twenty();
+    await userEvent.tab();
+    await userEvent.keyboard("{ArrowDown}");
+
+    await userEvent.keyboard("{Shift>}{ArrowDown}{ArrowDown}{/Shift}");
+    expect(grid).toHaveAttribute("aria-activedescendant", "downloads-row-3");
+    expect(selected()).toEqual([19, 18, 17]);
+
+    // Back by one: the range ends where the keys are.
+    await userEvent.keyboard("{Shift>}{ArrowUp}{/Shift}");
+    expect(selected()).toEqual([19, 18]);
+    await userEvent.keyboard("{Shift>}{End}{/Shift}");
+    expect(selected()).toHaveLength(19);
+  });
+
+  it("selects everything the list holds with Ctrl+A, also what the page has never read, and nothing with Escape", async () => {
+    const engine = new FakeEngine();
+    engine.seed(5000, (index) => ({ file_name: `file-${String(index + 1)}.bin` }));
+    const { grid, downloads, selected } = await renderTable(engine);
+    const held = engine.hold("downloads.list");
+    await userEvent.tab();
+
+    await userEvent.keyboard("{Control>}a{/Control}");
+
+    expect(downloads.selection.state.getState().everything).toBe(true);
+    expect(selected()).toEqual([]);
+    expect(rows().every((row) => row.getAttribute("aria-selected") === "true")).toBe(true);
+    // A row that is not read yet is selected with everything else.
+    scrollTo(grid, 3000);
+    expect(rowAt(3000)).toHaveAttribute("aria-busy", "true");
+    expect(rowAt(3000)).toHaveAttribute("aria-selected", "true");
+
+    await userEvent.keyboard("{Escape}");
+    expect(downloads.selection.state.getState().everything).toBe(false);
+    expect(rowAt(3000)).toHaveAttribute("aria-selected", "false");
+    held.end();
+    await untilRead(downloads);
+  });
+
+  it("gives a row that is not read yet the keys, and does not select it", async () => {
+    const engine = new FakeEngine();
+    engine.seed(5000, (index) => ({ file_name: `file-${String(index + 1)}.bin` }));
+    const { grid, downloads, selected } = await renderTable(engine);
+    const held = engine.hold("downloads.list");
+    scrollTo(grid, 3000);
+
+    await userEvent.click(rowAt(3002));
+
+    expect(grid).toHaveAttribute("aria-activedescendant", "downloads-row-3002");
+    expect(selected()).toEqual([]);
+    expect(downloads.selection.state.getState().cursor).toBeNull();
+    act(() => {
+      held.end();
+    });
+    await untilRead(downloads);
+    // Read, it is the download the keys are on.
+    await waitFor(() => {
+      expect(downloads.selection.state.getState().cursor?.file_name).toBe("file-1998.bin");
+    });
+  });
+
+  it("says which download the keys are on, and that they are on none when the table is gone", async () => {
+    const { downloads, unmount } = await twenty();
+    expect(downloads.selection.state.getState().cursor).toBeNull();
+
+    await userEvent.tab();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(downloads.selection.state.getState().cursor?.id).toBe(19);
+
+    unmount();
+    expect(downloads.selection.state.getState().cursor).toBeNull();
+  });
+
+  it("keeps a download selected when the list is sorted anew, wherever it stands then", async () => {
+    const engine = new FakeEngine();
+    engine.seed(3, (index) => ({ file_name: ["b.bin", "c.bin", "a.bin"][index] ?? "" }));
+    const { downloads, selected } = await renderTable(engine);
+
+    // The newest first: a.bin stands at the top.
+    await userEvent.click(rowAt(0));
+    expect(selected()).toEqual([3]);
+
+    await userEvent.click(screen.getByRole("button", { name: "Name" }));
+    await userEvent.click(screen.getByRole("button", { name: "Name" }));
+    await untilRead(downloads);
+
+    // By name, from the end: c.bin, b.bin, a.bin.
+    expect(selected()).toEqual([3]);
+    expect(selectedPlaces()).toEqual([2]);
+  });
+
+  it("asks for the removal of what is selected with Delete, and for the commands with the menu key", async () => {
+    const { asked } = await twenty();
+    await userEvent.tab();
+    await userEvent.keyboard("{ArrowDown}");
+
+    await userEvent.keyboard("{Delete}");
+    expect(asked.remove).toHaveBeenCalledTimes(1);
+
+    await userEvent.keyboard("{ContextMenu}");
+    await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+    expect(asked.menu).toHaveBeenCalledTimes(2);
+    // At the row the keys are on: a place of the window, which a document without a layout
+    // has at its corner.
+    expect(asked.menu).toHaveBeenLastCalledWith({ x: 24, y: 0 });
+  });
+
+  it("selects a row outside the selection by itself when its commands are asked for, and leaves a selection it is in", async () => {
+    const { asked, selected } = await twenty();
+    const user = userEvent.setup();
+    await user.click(rowAt(2));
+    await user.keyboard("{Control>}");
+    await user.click(rowAt(4));
+    await user.keyboard("{/Control}");
+
+    fireEvent.contextMenu(rowAt(4), { clientX: 300, clientY: 200 });
+    expect(selected()).toEqual([18, 16]);
+    expect(asked.menu).toHaveBeenLastCalledWith({ x: 300, y: 200 });
+
+    fireEvent.contextMenu(rowAt(9), { clientX: 310, clientY: 260 });
+    expect(selected()).toEqual([11]);
+    expect(asked.menu).toHaveBeenCalledTimes(2);
+
+    // The heads of the columns have no commands.
+    fireEvent.contextMenu(screen.getByRole("columnheader", { name: "Size" }));
+    expect(asked.menu).toHaveBeenCalledTimes(2);
+  });
+
+  it("says why a row is not selected one by one while everything is selected", async () => {
+    const { asked, downloads } = await twenty();
+    const user = userEvent.setup();
+    await user.tab();
+    await user.keyboard("{Control>}a");
+
+    await user.click(rowAt(3));
+    await user.keyboard("{/Control}");
+
+    expect(downloads.selection.state.getState().everything).toBe(true);
+    expect(asked.said).toHaveBeenCalledWith(expect.stringMatching(/selected as a whole/));
   });
 });

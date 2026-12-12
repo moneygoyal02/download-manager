@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EngineConnection } from "../bridge/engine";
 import { FakeEngine } from "../test/fakeEngine";
 import { settle } from "../test/settle";
+import { SAID_AFTER_MS } from "./announcer";
 import { DownloadsData } from "./downloadsData";
 import { STALE_READ_INTERVAL_MS } from "./reader";
 import { ManualVisibility } from "./visibility";
@@ -433,5 +434,125 @@ describe("the page's data about the downloads", () => {
     await settle();
     expect(engine.following()).toEqual(["downloads", "progress"]);
     expect(data.list.window.getState()).toMatchObject({ phase: "ready", matching: 2 });
+  });
+});
+
+describe("what is selected, in the page's data", () => {
+  /** A page that follows an engine with five paused downloads, and has read them. */
+  async function withFive() {
+    const all = setup();
+    all.engine.seed(5, (index) => ({
+      file_name: `file-${String(index + 1)}.bin`,
+      state: "paused",
+    }));
+    await all.data.start();
+    await settle();
+    const rowOf = (id: number) => {
+      const row = all.data.list.rows.get(id);
+      if (row === undefined) {
+        throw new Error(`the list does not hold download ${String(id)}`);
+      }
+      return row;
+    };
+    const said = () => all.data.announcer.said.getState().messages.map((message) => message.kind);
+    return { ...all, rowOf, said };
+  }
+
+  it("gives up the selection when another group or another text is asked for, and keeps it through another sort", async () => {
+    const { data, rowOf } = await withFive();
+    data.selection.these([rowOf(1), rowOf(2)]);
+
+    data.list.setQuery({ sort: "name", order: "ascending" });
+    await settle();
+    expect([...data.selection.state.getState().rows.keys()]).toEqual([1, 2]);
+
+    data.list.setQuery({ group: "paused" });
+    await settle();
+    expect(data.selection.state.getState().rows.size).toBe(0);
+
+    data.selection.everything();
+    data.list.setQuery({ text: "file-1" });
+    await settle();
+    expect(data.selection.state.getState().everything).toBe(false);
+  });
+
+  it("says the state a selected download has come to, half a second later, and nothing of the others", async () => {
+    const { engine, data, rowOf } = await withFive();
+    data.selection.only(rowOf(2));
+
+    engine.change(2, { state: "queued" });
+    engine.change(2, { state: "downloading" });
+    engine.change(3, { state: "failed" });
+    await settle();
+    expect(data.announcer.said.getState().messages).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(SAID_AFTER_MS);
+    expect(data.announcer.said.getState().messages).toMatchObject([
+      { kind: "state", name: "file-2.bin", state: "downloading" },
+    ]);
+    // The selection holds the row as it is now.
+    expect(data.selection.state.getState().rows.get(2)?.state).toBe("downloading");
+  });
+
+  it("follows the download the keys are on in the same way", async () => {
+    const { engine, data, rowOf } = await withFive();
+    data.selection.setCursor(rowOf(4));
+
+    engine.change(4, { state: "stopped" });
+    await vi.advanceTimersByTimeAsync(SAID_AFTER_MS);
+
+    expect(data.announcer.said.getState().messages).toMatchObject([
+      { kind: "state", name: "file-4.bin", state: "stopped" },
+    ]);
+  });
+
+  it("says nothing of a change that is no change of state", async () => {
+    const { engine, data, rowOf, said } = await withFive();
+    data.selection.only(rowOf(2));
+
+    engine.change(2, { downloaded_size: 4096 });
+    await vi.advanceTimersByTimeAsync(SAID_AFTER_MS * 2);
+
+    expect(said()).toEqual([]);
+  });
+
+  it("lets go of a selected download that was taken off the record", async () => {
+    const { engine, data, rowOf } = await withFive();
+    data.selection.these([rowOf(1), rowOf(2)]);
+    data.selection.setCursor(rowOf(2));
+
+    engine.remove(2);
+    await settle();
+
+    expect([...data.selection.state.getState().rows.keys()]).toEqual([1]);
+    expect(data.selection.state.getState().cursor).toBeNull();
+  });
+
+  it("takes what the list reads of a selected download when it could not be told of a change", async () => {
+    const { engine, data, rowOf } = await withFive();
+    data.selection.only(rowOf(3));
+
+    // The engine dropped the events of these changes, and says so.
+    engine.quietly(() => {
+      engine.change(3, { state: "completed" });
+    });
+    engine.announceLost(1);
+    await vi.advanceTimersByTimeAsync(STALE_READ_INTERVAL_MS);
+
+    expect(data.selection.state.getState().rows.get(3)?.state).toBe("completed");
+  });
+
+  it("forgets what waited to be said when the page can no longer be seen", async () => {
+    const { engine, visibility, data, rowOf, said } = await withFive();
+    data.selection.only(rowOf(2));
+    engine.change(2, { state: "queued" });
+    await settle();
+
+    visibility.set(false);
+    await vi.advanceTimersByTimeAsync(SAID_AFTER_MS * 2);
+
+    expect(said()).toEqual([]);
+    // The selection is the user's, and stays.
+    expect(data.selection.state.getState().rows.has(2)).toBe(true);
   });
 });

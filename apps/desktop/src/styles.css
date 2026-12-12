@@ -11,6 +11,7 @@
   --content-muted: #52525b;
   --accent: #1d4ed8;
   --danger: #b91c1c;
+  --selected: #dbeafe;
 }
 
 [data-theme="dark"] {
@@ -22,6 +23,7 @@
   --content-muted: #a1a1aa;
   --accent: #93c5fd;
   --danger: #fca5a5;
+  --selected: #1e3a5f;
 }
 
 @theme inline {
@@ -75,11 +77,24 @@ dialog::backdrop {
   background: var(--surface-muted);
 }
 
+/* A selected row. The colour says it to the eye, and the row says it to a screen reader. */
+[role="grid"] [role="row"][aria-selected="true"] {
+  background: var(--selected);
+}
+
 [role="grid"]:focus-visible [role="row"][data-active="true"] {
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
-input[type="radio"] {
+/* A menu of commands stands where it was asked for, and no nearer to the right and the lower
+   edge of the window than it is wide and high. */
+.command-menu {
+  left: min(var(--menu-x), calc(100vw - 11rem));
+  top: min(var(--menu-y), calc(100vh - 15rem));
+}
+
+input[type="radio"],
+input[type="checkbox"] {
   accent-color: var(--accent);
 }
