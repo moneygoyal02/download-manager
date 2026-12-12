@@ -422,6 +422,24 @@ function Wait-PageElement {
     }
 }
 
+# Waits until the page shows a text that matches a pattern, and returns the first that does, or
+# $null if none comes. A page that cannot be read at the moment, because it is being loaded or
+# its window is on its way back, is read again.
+function Wait-PageText {
+    param(
+        [Parameter(Mandatory)]$Window,
+        [Parameter(Mandatory)][string]$Pattern,
+        [int]$TimeoutMilliseconds = 10000
+    )
+    return Wait-Until -TimeoutMilliseconds $TimeoutMilliseconds -IntervalMilliseconds 100 -Condition {
+        try {
+            Get-PageTexts -Window $Window | Where-Object { $_ -match $Pattern } | Select-Object -First 1
+        } catch {
+            $null
+        }
+    }
+}
+
 # Presses a button the way a screen reader's "activate" does.
 function Invoke-PageButton {
     param(
@@ -509,6 +527,48 @@ function Set-WindowMinimized {
     param([Parameter(Mandatory)]$Window)
     $pattern = $Window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
     $pattern.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Minimized)
+}
+
+# Whether a window is minimised, maximised or neither (`Normal`), as the system says at this
+# moment.
+function Get-WindowVisualState {
+    param([Parameter(Mandatory)]$Window)
+    $pattern = $Window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
+    return "$($pattern.Current.WindowVisualState)"
+}
+
+# What has the keys at this moment: the field or the button that whoever sits at the machine
+# types into, in whichever window it is. Nothing, if the system does not say.
+function Get-HolderOfTheKeys {
+    try {
+        return [System.Windows.Automation.AutomationElement]::FocusedElement
+    } catch {
+        # A window that went away while it was being asked: there is nothing to name.
+        return $null
+    }
+}
+
+# Gives the keys back to what had them, and says whether the system took that. A script that
+# had to take the keys for a check returns them with this, so that whoever sits at the machine
+# goes on typing where they were.
+function Set-HolderOfTheKeys {
+    param($Holder)
+    if ($null -eq $Holder) {
+        return $false
+    }
+    try {
+        $Holder.SetFocus()
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+# Brings a window that was minimised back to the place and the size it had.
+function Set-WindowRestored {
+    param([Parameter(Mandatory)]$Window)
+    $pattern = $Window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern)
+    $pattern.SetWindowVisualState([System.Windows.Automation.WindowVisualState]::Normal)
 }
 
 # The program's process and every process below it: the system WebView's processes.

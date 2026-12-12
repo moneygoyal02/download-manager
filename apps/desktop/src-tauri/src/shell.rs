@@ -38,6 +38,9 @@ pub struct ShellState {
     preferences: Mutex<GeneralSettings>,
     tray_is_present: AtomicBool,
     quitting: AtomicBool,
+    /// Whether the page of the window was told that nobody can see it: its window is minimised
+    /// (`window::follow_minimising`).
+    page_is_hidden: AtomicBool,
     /// Keeps the log writer running. Released last, so that the final lines reach the file.
     log_guard: Mutex<Option<LogGuard>>,
 }
@@ -60,6 +63,7 @@ impl ShellState {
             preferences: Mutex::new(GeneralSettings::default()),
             tray_is_present: AtomicBool::new(false),
             quitting: AtomicBool::new(false),
+            page_is_hidden: AtomicBool::new(false),
             log_guard: Mutex::new(log_guard),
         }
     }
@@ -331,6 +335,17 @@ fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
                 api.prevent_exit();
             }
         }
+        // A window says that its size changed when it is minimised and when it is brought
+        // back, and its page has to hear of both from here.
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::Resized(_),
+            ..
+        } => {
+            if let Some(window) = app.get_webview_window(&label) {
+                window::follow_minimising(&window, &state.page_is_hidden);
+            }
+        }
         RunEvent::WindowEvent {
             label,
             event: WindowEvent::Destroyed,
@@ -339,6 +354,8 @@ fn on_run_event<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
             // Whether it had a session is nothing anybody waits to hear: a window that is gone
             // has none from here on.
             let _had_one = state.bridge.end_session(&label);
+            // The window that follows it begins as one that can be seen.
+            state.page_is_hidden.store(false, Ordering::SeqCst);
         }
         RunEvent::Exit => state.shut_down(),
         _ => {}

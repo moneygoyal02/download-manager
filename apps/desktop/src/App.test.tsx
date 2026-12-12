@@ -1,21 +1,36 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
 import { EngineConnection } from "./bridge/engine";
 import { createAppStore } from "./state/appStore";
+import { DownloadsData } from "./state/downloadsData";
+import { ManualVisibility } from "./state/visibility";
 import { FakeEngine } from "./test/fakeEngine";
 import { resolveTheme } from "./theme";
 
 function renderApp(engine = new FakeEngine()) {
-  const store = createAppStore(new EngineConnection(engine, { name: "test", version: "1" }));
+  // One session with the engine, as in the program: the handshake is made once.
+  const connection = new EngineConnection(engine, { name: "test", version: "1" });
+  const store = createAppStore(connection);
+  const visibility = new ManualVisibility(true);
+  const downloads = new DownloadsData(connection, visibility);
   const shell = {
     frontendReady: vi.fn(() => Promise.resolve()),
     reload: vi.fn(() => Promise.resolve()),
   };
-  render(<App store={store} shell={shell} interfaceVersion="0.1.0" />);
-  return { engine, store, shell };
+  render(<App store={store} downloads={downloads} shell={shell} interfaceVersion="0.1.0" />);
+  return { engine, store, downloads, visibility, shell };
+}
+
+/** Waits until the page has read the downloads: from there on it asks for nothing by itself. */
+async function untilTheDownloadsAreRead(downloads: DownloadsData): Promise<void> {
+  await waitFor(() => {
+    expect(downloads.counts.state.getState().counts).not.toBeNull();
+    expect(downloads.list.window.getState().phase).toBe("ready");
+    expect(downloads.counts.isBusy() || downloads.list.isBusy()).toBe(false);
+  });
 }
 
 function pretendTheSystemPrefers(dark: boolean) {
@@ -152,8 +167,9 @@ describe("App", () => {
   });
 
   it("offers to load the interface again, and asks the shell for it and nobody else", async () => {
-    const { engine, shell } = renderApp();
+    const { engine, downloads, shell } = renderApp();
     await screen.findByText(/Engine: connected/);
+    await untilTheDownloadsAreRead(downloads);
     await userEvent.click(screen.getByRole("button", { name: "Diagnostics" }));
     const asked = engine.requests.length;
 
@@ -209,6 +225,153 @@ describe("App", () => {
     await screen.findByText(/Engine: connected/);
 
     expect(document.documentElement.dataset.theme).toBe("dark");
+  });
+});
+
+describe("the status bar", () => {
+  it("says nothing of the downloads until the engine has counted them", async () => {
+    const engine = new FakeEngine();
+    const held = engine.hold("downloads.counts");
+    renderApp(engine);
+    await screen.findByText(/Engine: connected/);
+    await waitFor(() => {
+      expect(held.waiting()).toBe(1);
+    });
+
+    expect(screen.queryByText(/at work/)).not.toBeInTheDocument();
+
+    act(() => {
+      held.end();
+    });
+    expect(await screen.findByText("0 at work, 0 waiting")).toBeInTheDocument();
+  });
+
+  it("says how many downloads are at work and how many wait, as the engine counts them", async () => {
+    const engine = new FakeEngine();
+    const states = [
+      "downloading",
+      "connecting",
+      "queued",
+      "queued",
+      "queued",
+      "completed",
+    ] as const;
+    engine.seed(states.length, (index) => ({ state: states[index] ?? "completed" }));
+    const { downloads } = renderApp(engine);
+
+    expect(await screen.findByText("2 at work, 3 waiting")).toBeInTheDocument();
+    // One request counted them: the page added nothing up from rows of its own.
+    await untilTheDownloadsAreRead(downloads);
+    expect(engine.count("downloads.counts")).toBe(1);
+  });
+
+  it("follows the counts as downloads come and end", async () => {
+    const engine = new FakeEngine();
+    const { downloads } = renderApp(engine);
+    await screen.findByText("0 at work, 0 waiting");
+    await untilTheDownloadsAreRead(downloads);
+
+    let added = 0;
+    act(() => {
+      added = engine.add({ state: "downloading" }).id;
+      engine.add();
+    });
+    expect(await screen.findByText("1 at work, 1 waiting")).toBeInTheDocument();
+
+    act(() => {
+      engine.change(added, { state: "completed" });
+    });
+    expect(await screen.findByText("0 at work, 1 waiting")).toBeInTheDocument();
+  });
+
+  it("shows the rate the engine last sent while downloads are at work, and makes none up", async () => {
+    const engine = new FakeEngine();
+    engine.seed(2, () => ({ state: "downloading" }));
+    renderApp(engine);
+    await screen.findByText("2 at work, 0 waiting");
+    // No message has arrived: there is no rate to show.
+    expect(screen.queryByText(/\/s$/)).not.toBeInTheDocument();
+
+    act(() => {
+      engine.progress([
+        [1, 4096, 1_048_576, 2],
+        [2, 8192, 524_288, 1],
+      ]);
+    });
+    expect(screen.getByText("1.5 MiB/s")).toBeInTheDocument();
+
+    act(() => {
+      engine.progress([[1, 8192, 3_145_728, 2]]);
+    });
+    expect(screen.getByText("3.0 MiB/s")).toBeInTheDocument();
+
+    // Nothing is at work any more: the rate of a moment ago is not shown beside it.
+    act(() => {
+      engine.change(1, { state: "completed" });
+      engine.change(2, { state: "paused" });
+    });
+    await screen.findByText("0 at work, 0 waiting");
+    expect(screen.queryByText(/\/s$/)).not.toBeInTheDocument();
+  });
+
+  it("says that the downloads could not be counted, and why, in place of counts that may no longer hold", async () => {
+    const engine = new FakeEngine();
+    engine.seed(1, () => ({ state: "downloading" }));
+    const { downloads } = renderApp(engine);
+    await screen.findByText("1 at work, 0 waiting");
+    await untilTheDownloadsAreRead(downloads);
+
+    engine.failNext("downloads.counts", "internal", "internal error (reference 000007)");
+    act(() => {
+      engine.add();
+    });
+    expect(
+      await screen.findByText("Downloads not counted. internal error (reference 000007)"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/at work/)).not.toBeInTheDocument();
+
+    // The next count that works is shown again.
+    act(() => {
+      engine.add();
+    });
+    expect(await screen.findByText("1 at work, 2 waiting")).toBeInTheDocument();
+  });
+
+  it("announces the state of the engine and not the counts, which change many times a minute", async () => {
+    const engine = new FakeEngine();
+    engine.seed(1, () => ({ state: "downloading" }));
+    renderApp(engine);
+    await screen.findByText("1 at work, 0 waiting");
+    act(() => {
+      engine.progress([[1, 4096, 2048, 1]]);
+    });
+
+    const status = screen.getByRole("status");
+    expect(status.textContent).toBe("Engine: connected, version 9.9.9, protocol 1");
+    expect(screen.getByText("2.0 KiB/s")).toBeInTheDocument();
+  });
+
+  it("asks for nothing while the page cannot be seen, and shows what is so when it is seen again", async () => {
+    const engine = new FakeEngine();
+    const { downloads, visibility } = renderApp(engine);
+    await screen.findByText("0 at work, 0 waiting");
+    await untilTheDownloadsAreRead(downloads);
+
+    act(() => {
+      visibility.set(false);
+    });
+    await waitFor(() => {
+      expect(engine.following()).toEqual(["settings"]);
+    });
+    const asked = engine.requests.length;
+    engine.add({ state: "downloading" });
+    engine.add();
+    expect(engine.requests.length).toBe(asked);
+
+    act(() => {
+      visibility.set(true);
+    });
+    expect(await screen.findByText("1 at work, 1 waiting")).toBeInTheDocument();
   });
 });
 

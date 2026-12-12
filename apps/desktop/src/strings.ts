@@ -16,6 +16,8 @@ export const strings = {
       "The download engine is part of this program now, but this window cannot add or show downloads yet. It offers settings and diagnostics only. The Diagnostics view shows what the engine reports about itself.",
   },
   status: {
+    downloads: (atWork: number, waiting: number) => `${atWork} at work, ${waiting} waiting`,
+    notCounted: (reason: string) => `Downloads not counted. ${reason}`,
     connecting: "Engine: connecting",
     connected: (version: string, protocol: number) =>
       `Engine: connected, version ${version}, protocol ${protocol}`,

@@ -3,10 +3,12 @@ import { createRoot } from "react-dom/client";
 
 import { App } from "./App";
 import { EngineConnection } from "./bridge/engine";
+import { createPageVisibility } from "./bridge/pageVisibility";
 import { createTauriShell, type ShellBridge } from "./bridge/shell";
 import { createTauriTransport } from "./bridge/tauriTransport";
 import { runIsolationProbes } from "./diagnostics/isolation";
 import { createAppStore } from "./state/appStore";
+import { DownloadsData } from "./state/downloadsData";
 import "./styles.css";
 
 const shell = createTauriShell();
@@ -15,6 +17,9 @@ const connection = new EngineConnection(createTauriTransport(), {
   version: __APP_VERSION__,
 });
 const store = createAppStore(connection);
+// What the page holds of the downloads. It follows them while the page can be seen, and the
+// document says when that is.
+const downloads = new DownloadsData(connection, createPageVisibility());
 
 const container = document.getElementById("root");
 if (container === null) {
@@ -22,7 +27,7 @@ if (container === null) {
 }
 createRoot(container).render(
   <StrictMode>
-    <App store={store} shell={shell} interfaceVersion={__APP_VERSION__} />
+    <App store={store} downloads={downloads} shell={shell} interfaceVersion={__APP_VERSION__} />
   </StrictMode>,
 );
 

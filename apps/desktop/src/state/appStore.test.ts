@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { EngineConnection } from "../bridge/engine";
 import { FakeEngine } from "../test/fakeEngine";
@@ -103,5 +103,50 @@ describe("app store", () => {
     engine.announceSettings({ general: { theme: "dark", close_button: "quit" } });
 
     expect(store.getState().settings).toEqual({ general: { theme: "dark", close_button: "quit" } });
+  });
+
+  it("reads the settings again when the engine says that events were lost: a change may have been among them", async () => {
+    const { engine, store } = setup();
+    await store.getState().start();
+    const asked = engine.count("settings.get");
+    // A setting changed, and the event that said so was dropped.
+    engine.settings = { general: { theme: "dark", close_button: "quit" } };
+
+    engine.announceLost(12);
+    await vi.waitFor(() => {
+      expect(store.getState().settings?.general.theme).toBe("dark");
+    });
+
+    expect(engine.count("settings.get")).toBe(asked + 1);
+  });
+
+  it("keeps the settings it has when they cannot be read again", async () => {
+    const { engine, store } = setup();
+    await store.getState().start();
+    engine.failNext("settings.get", "internal", "internal error (reference 000005)");
+
+    engine.announceLost(1);
+    await vi.waitFor(() => {
+      expect(engine.count("settings.get")).toBe(2);
+    });
+
+    expect(store.getState().settings?.general.theme).toBe("system");
+    expect(store.getState().settingsError).toBeNull();
+  });
+
+  it("leaves nothing behind that listens when a start fails half way", async () => {
+    const { engine, store } = setup();
+    engine.failNext("events.subscribe", "internal", "internal error (reference 000006)");
+
+    await store.getState().start();
+    expect(store.getState().engine.phase).toBe("unavailable");
+    await store.getState().start();
+    expect(store.getState().engine.phase).toBe("connected");
+
+    const changes: unknown[] = [];
+    store.subscribe((state) => changes.push(state.settings));
+    engine.announceSettings({ general: { theme: "dark", close_button: "quit" } });
+    // One listener took the change: a second one from the start that failed would take it again.
+    expect(changes).toHaveLength(1);
   });
 });

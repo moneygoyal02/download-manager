@@ -33,17 +33,39 @@ export function createAppStore(connection: EngineConnection): AppStore {
 
     start() {
       starting ??= (async () => {
+        const listeners: (() => void)[] = [];
         try {
           const hello = await connection.connect();
           const [info, settings] = await Promise.all([
             connection.call("engine.info"),
             connection.call("settings.get"),
           ]);
-          await connection.on("settings.changed", (changed) => {
-            set({ settings: changed, settingsError: null });
-          });
+          listeners.push(
+            await connection.on("settings.changed", (changed) => {
+              set({ settings: changed, settingsError: null });
+            }),
+          );
+          // The engine dropped events that were meant for this page: a change of the settings
+          // may have been among them, so they are read again (docs/api.md, section 1.11).
+          listeners.push(
+            await connection.on("events.lost", () => {
+              connection.call("settings.get").then(
+                (again) => {
+                  set({ settings: again, settingsError: null });
+                },
+                () => {
+                  // What is held stays; the next change of a setting is told as ever.
+                },
+              );
+            }),
+          );
           set({ engine: { phase: "connected", hello, info }, settings });
         } catch (error) {
+          // A start that failed half way leaves nothing behind that listens: the next one
+          // begins from nothing.
+          for (const end of listeners) {
+            end();
+          }
           starting = null;
           set({ engine: { phase: "unavailable", message: messageOf(error) } });
         }

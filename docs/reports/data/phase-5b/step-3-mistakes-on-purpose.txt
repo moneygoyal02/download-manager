@@ -1,0 +1,75 @@
+Step 3 of Phase 5B: mistakes made on purpose, 2026-12-12.
+
+Each was put into the tree, seen to fail what is named beside it, and taken out again; after
+each, no line of the tree carried the mark of a mistake. Twelve were tried with the tests of the
+interface or of the shell, 129 and 63 tests as they stood. The thirteenth was not made on
+purpose: it is the program as it was before the shell told the page of a minimised window, and
+the end-to-end script failed on it. The names in brackets are the runs, as written.csv has them.
+
+ 1. The page goes on following the downloads and their numbers while it cannot be seen
+    (section 8 of the plan, check 9).
+    Found by: four tests of downloadsData.test.ts, among them "asks for nothing and follows no
+    numbers while the page cannot be seen", and one of App.test.tsx, "asks for nothing while the
+    page cannot be seen, and shows what is so when it is seen again".
+    [s3-mistake-m1-progress-followed-while-hidden]
+ 2. What an event makes stale is read at once, every time, and not twice a second at most.
+    Found by: seven tests: three of reader.test.ts, among them "makes a bounded number of
+    readings of a thousand words in a second"; countsStore.test.ts, "reads again at most twice a
+    second, however often it is told that a count may have changed"; downloadsData.test.ts,
+    "makes a bounded number of requests of a thousand events in a second" and "holds lost
+    events to the same bound as every other"; and one of listStore.test.ts.
+    [s3-mistake-m2-stale-reads-not-held-back]
+ 3. An answer for a list that was left is taken like any other.
+    Found by: listStore.test.ts, "drops an answer that arrives late for a list that was left",
+    and downloadsData.test.ts, "drops the answer that arrives late for a list that was left, and
+    shows the one that is looked at".
+    [s3-mistake-m3-late-answer-taken]
+ 4. The word that events were lost is heard, and nothing is read again.
+    Found by: downloadsData.test.ts, "reads everything again when the engine says that events
+    were lost".
+    [s3-mistake-m4-events-lost-ignored]
+ 5. A page that cannot be seen reads like one that can.
+    Found by: four tests, one each of reader.test.ts, listStore.test.ts, countsStore.test.ts and
+    downloadsData.test.ts: "reads nothing while the page cannot be seen, and keeps no timer for
+    it" and its three counterparts.
+    [s3-mistake-m5-hidden-page-reads]
+ 6. The engine is not told to stop when the last listener of a topic is gone.
+    Found by: eight tests: three of engine.test.ts, among them "tells the engine to stop sending
+    a topic when the last listener of its events is gone"; four of downloadsData.test.ts; and
+    one of App.test.tsx.
+    [s3-mistake-m6-no-unsubscribe]
+ 7. An answer that is older than what an event told is put over it.
+    Found by: listStore.test.ts, "keeps what it was told of a row while a window was being read,
+    and reads once more: the answer may be older", and "keeps no more rows for an answer that
+    is on its way than a window holds".
+    [s3-mistake-m7-older-answer-over-what-was-told]
+ 8. A change that arrives while a window is being read does not have the window read once more.
+    Found by: the first of the two tests of mistake 7.
+    [s3-mistake-m8-no-reading-after-a-change-during-one]
+ 9. The status bar shows the last rate although nothing is at work.
+    Found by: App.test.tsx, "shows the rate the engine last sent while downloads are at work,
+    and makes none up".
+    [s3-mistake-m9-rate-with-nothing-at-work]
+10. Every row that is told of while a window is being read is kept, however many there are.
+    Found by: listStore.test.ts, "keeps no more rows for an answer that is on its way than a
+    window holds".
+    [s3-mistake-m10-told-rows-without-a-bound]
+11. The engine of the tests answers a method with something the protocol does not say: counts
+    with one number where there are twelve.
+    Found by: the type checker, before any test ran: "Type '() => { all: number; }' is not
+    assignable to type '(params: null) => DownloadCounts'" (src/test/fakeEngine.ts).
+    [s3-mistake-m11-fake-engine-not-as-the-protocol]
+12. The shell tells a page again that nobody sees it, although it was told before.
+    Found by: window::tests::a_page_is_told_once_that_its_window_is_minimised_and_once_that_it_is_back.
+    [s3-mistake-m12-page-told-twice]
+13. Not made on purpose: the shell does not tell the page that its window was minimised.
+    Found by: scripts\desktop-e2e.ps1, on the program as it was built before the shell's part
+    existed: "while it was minimised, nothing at all was handed to it" failed with 16 events in
+    4 whole seconds (step-3-end-to-end-before-the-shell-told-the-page.txt).
+    [s3-e2e-1]
+
+Tried beside these, and no mistake: the program was built once without the call that gives the
+page the focus when its WebView is shown again. The keys were on the same button of the page
+after the window was back, with the call and without it, so the call was taken out
+(step-3-the-keys-after-the-window-is-back.txt).
+[s3-mistake-build-no-focus, s3-focus-probe-1, s3-focus-probe-2-without-the-focus-call]

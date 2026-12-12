@@ -6,9 +6,10 @@
 //! without a route to the network (`platform::isolate`).
 
 use std::io;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionResponse};
-use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindowBuilder};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, PermissionResponse, Webview};
+use tauri::{AppHandle, Manager, Runtime, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 use crate::diagnostics::Moment;
 use crate::platform;
@@ -91,6 +92,76 @@ fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
+/// What the page of a window is told when the window says whether it is minimised.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Told {
+    /// Nobody can see it.
+    Hidden,
+    /// It can be seen again.
+    Shown,
+}
+
+/// What there is to tell a page that was last told `hidden`, when its window is `minimised` or
+/// is not. Nothing is said twice.
+fn what_to_tell(hidden: bool, minimised: bool) -> Option<Told> {
+    match (hidden, minimised) {
+        (false, true) => Some(Told::Hidden),
+        (true, false) => Some(Told::Shown),
+        _ => None,
+    }
+}
+
+/// Tells the page of a window whether it can be seen, after the window changed its size:
+/// minimised, it cannot, and brought back, it can again. A page that was told so reports itself
+/// as hidden to its own code, which asks the engine for nothing and follows no numbers while
+/// nobody can see it (docs/architecture.md, section 8.3, rule 4). Where the system WebView
+/// notices for itself, nothing is done here (`platform::SHELL_TELLS_THE_PAGE_OF_MINIMISING`).
+///
+/// `hidden` holds what the page was last told: a window that is being dragged to another size
+/// says so many times a second, and is asked one question each time and told nothing.
+pub fn follow_minimising<R: Runtime>(window: &WebviewWindow<R>, hidden: &AtomicBool) {
+    if !platform::SHELL_TELLS_THE_PAGE_OF_MINIMISING {
+        return;
+    }
+    let minimised = match window.is_minimized() {
+        Ok(minimised) => minimised,
+        Err(error) => {
+            tracing::warn!(%error, "the window did not say whether it is minimised");
+            return;
+        }
+    };
+    let Some(telling) = what_to_tell(hidden.load(Ordering::SeqCst), minimised) else {
+        return;
+    };
+    let page: &Webview<R> = window.as_ref();
+    // The keys need no word here. A window that is brought back is given the focus after it
+    // has its size again, and hands it to its page, which can be seen by then: what had the
+    // keys before has them again (held on the built program by `scripts/desktop-e2e.ps1`).
+    let told = match telling {
+        Told::Hidden => page.hide(),
+        Told::Shown => page.show(),
+    };
+    match told {
+        Ok(()) => {
+            hidden.store(minimised, Ordering::SeqCst);
+            // Said in the log, for whoever asks later why a page did or did not follow its
+            // downloads: the end-to-end script lays these lines beside what it did.
+            match telling {
+                Told::Hidden => tracing::info!(
+                    window = window.label(),
+                    "the window was minimised, and its page was told that nobody can see it"
+                ),
+                Told::Shown => tracing::info!(
+                    window = window.label(),
+                    "the window is back, and its page was told that it can be seen"
+                ),
+            }
+        }
+        // What it was last told stands, and the next change of the window's size tries again.
+        Err(error) => tracing::warn!(%error, minimised, "the page could not be told whether it can be seen"),
+    }
+}
+
 /// The name shown in the title bar and on the tray icon. It is defined once, in the configuration.
 pub fn product_name<R: Runtime>(app: &AppHandle<R>) -> String {
     app.config()
@@ -138,6 +209,37 @@ mod tests {
 
         assert!(app.get_webview_window(MAIN).is_some());
         assert_eq!(app.webview_windows().len(), 1);
+    }
+
+    #[test]
+    fn a_page_is_told_once_that_its_window_is_minimised_and_once_that_it_is_back() {
+        assert_eq!(what_to_tell(false, true), Some(Told::Hidden));
+        assert_eq!(what_to_tell(true, false), Some(Told::Shown));
+        // A window that changes its size, or that stays minimised, has nothing new to say.
+        assert_eq!(what_to_tell(false, false), None);
+        assert_eq!(what_to_tell(true, true), None);
+    }
+
+    #[test]
+    fn a_window_that_is_not_minimised_leaves_its_page_alone_and_takes_back_what_no_longer_holds() {
+        let scratch = test_support::scratch_dir();
+        let app = program(Some(scratch.path().join("webview")));
+        show(app.handle());
+        let window = app.get_webview_window(MAIN).unwrap();
+
+        // The window of these tests is never minimised.
+        let hidden = AtomicBool::new(false);
+        follow_minimising(&window, &hidden);
+        assert!(!hidden.load(Ordering::SeqCst));
+
+        // A page that was told that nobody sees it is told otherwise, where the shell is the
+        // one to tell it; elsewhere the shell tells nothing and keeps no account of it.
+        let hidden = AtomicBool::new(true);
+        follow_minimising(&window, &hidden);
+        assert_eq!(
+            hidden.load(Ordering::SeqCst),
+            !platform::SHELL_TELLS_THE_PAGE_OF_MINIMISING
+        );
     }
 
     #[test]

@@ -1,0 +1,97 @@
+Step 3 of Phase 5B, 2026-12-12: one run of the end-to-end script that failed, and is not explained.
+
+It was the first of three runs of the first closing attempt, on the program WITH the shell's
+part (the WebView of a minimised window is hidden). Two checks failed: the page was handed the
+numbers of the download in every second of the run, the six seconds of the minimised window
+among them; and the keys were on another button of the page afterwards than the one that had
+them before. The program's log holds no warning. The development machine was in use while it
+ran, and for that check the window had taken the keys three and a half seconds before it was
+minimised; whether a key or a click that was meant for another window reached this one is not
+known. The script had 35 checks then.
+
+What was changed after it: the program says in its log when it tells its page that the window
+was minimised or is back; the script reads from the system whether the window is minimised, a
+moment after it minimised it and before it brings it back, and checks the two lines of the
+log; and it takes the keys only a moment before the window goes away and gives them back when
+the window has returned. In 17 other runs on the program with the shell's part the checks
+passed: 3 before this run, 2 after it in the same attempt, and 12 with what was changed.
+
+What the run printed (the log of the run was written over by the later run of the same name;
+this is the text as it was read before that):
+
+ok    the patience this run was told is the patience its waits have  (told: 1; a wait of one second lasts up to 1000 ms)
+ok    the test server listens on the loopback interface and says what it serves  (268435456 bytes at 127.0.0.1:57156, at most 262144 a second)
+ok    a download is on record before the program starts: the engine's service fetched it for a moment and queued it again as it ended  (number 1; the service ended with exit code 0)
+ok    the program starts and shows its window  (300 ms)
+ok    the interface connects to the engine  (Engine: connected, version 0.1.0, protocol 1, 743 ms after the start)
+ok    the status bar says that one download is at work: the engine took up what was on record, and the page had it counted  (780 ms after the start)
+ok    beside it the status bar shows a rate, which the page can only have from the numbers the engine sends  (315 KiB/s)
+ok    the download goes on while the window is minimised  (1580436 bytes in 6008 ms; at the rate of the server about 1574961)
+ok    brought back, the window shows the download at work and a rate again  (1 at work, 0 waiting; 256 KiB/s)
+FAIL  brought back, the keys are where they were: on the button of the page that had them  (the keys are on Button 'Diagnostics')
+ok    the engine names its database, its data, its log and its cache in the folder of this run  (target\tmp\desktop-runs\e2e-70e323fe\data\dlm.sqlite3)
+ok    it names nothing in the application's folder of the user
+ok    the settings of the window are at their defaults: nobody has changed one in this data folder
+ok    a setting is changed through the window, and shown once the engine has confirmed it
+ok    before it is loaded again, the page shows its second view
+ok    loaded again, the page begins in its first view and connects to the engine again  (389 ms)
+ok    the program went on through it: the same process, and one of it
+ok    the new page shows the setting that was changed: it has read it from the engine
+ok    the new page shows the download at work and its rate, and the download went on while the page was away  (1 at work, 0 waiting; 257 KiB/s; 170300 bytes meanwhile)
+ok    --quit ends the program within 10 s, with exit code 0  (147 ms)
+ok    no process is left behind
+ok    the program's log is in the folder of this run, and says that the run was given one  (lines in the log: 15)
+ok    it says once that a page was loaded over another one, whose session with the engine ended  (times it says so: 1)
+ok    the program wrote its delivery report when it ended
+ok    the report says that the page asked for its events twice: once each time it was loaded  (times it asked: 2)
+ok    that the changed setting was handed to the window, once  (handed over: 1; not handed over: 0)
+ok    that the numbers of the download were handed to the window, and none of them could not be  (handed over: 72; not handed over: 0)
+ok    and that nothing else was sent to the window but what happened to that download
+ok    every event that was handed over has its second, within the time the program ran  (seconds with an event: 20; events: 73)
+ok    while the window could be seen, the numbers were handed to it second after second  (12 times in 3 whole seconds)
+FAIL  while it was minimised, nothing at all was handed to it: a page nobody sees follows no download and no numbers  (16 events in 4 whole seconds, from 1504 ms after it was minimised)
+ok    brought back, it was handed the numbers second after second again  (12 times in 3 whole seconds)
+ok    the program left the download on record as queued, with bytes it has fetched: the next start takes it up  (state: queued, bytes: 4934252)
+ok    the test server was asked for the file of that download, and for nothing an engine must not ask  (5 requests on 3 connections)
+ok    the application's folder of the user is as it was before this run  (240 files in 74 folders: none was added and none written)
+end-to-end test: 2 of 35 checks failed
+what the program wrote to its own log during this run:
+    2026-12-12T07:40:16.559541Z  INFO dlm_desktop::shell: this run was given a folder and keeps everything it writes below it
+    2026-12-12T07:40:16.579391Z  INFO service_host::host: engine started
+    2026-12-12T07:40:16.579418Z  INFO dlm_desktop::diagnostics: start-up moment=EngineReady milliseconds=46.961000000000006
+    2026-12-12T07:40:16.580114Z  INFO service_host::router: client connected session=1 role=Ui client=dlm-desktop
+    2026-12-12T07:40:16.589443Z  INFO download_engine::coordinator: download prepared url=http://127.0.0.1:57156/file.bin
+    2026-12-12T07:40:16.592384Z  INFO download_engine::coordinator: download taken up held=9170 total=Some(268435456) identity=strong
+    2026-12-12T07:40:17.011685Z  INFO dlm_desktop::diagnostics: start-up moment=WindowCreated milliseconds=479.2269
+    2026-12-12T07:40:17.049449Z  INFO dlm_desktop::diagnostics: start-up moment=PageLoaded milliseconds=516.9897
+    2026-12-12T07:40:17.071241Z  INFO service_host::router: client connected session=2 role=Ui client=dlm-desktop-ui
+    2026-12-12T07:40:17.085697Z  INFO dlm_desktop::diagnostics: start-up moment=InterfaceReady milliseconds=553.238
+    2026-12-12T07:40:34.648714Z  INFO dlm_desktop::window: a page was loaded over another one, whose session with the engine has ended window="main"
+    2026-12-12T07:40:34.672860Z  INFO service_host::router: client connected session=3 role=Ui client=dlm-desktop-ui
+    2026-12-12T07:40:35.289968Z  INFO download_engine::coordinator: download ended state=queued
+    2026-12-12T07:40:35.309819Z  INFO service_host::downloads: the download service has ended
+    2026-12-12T07:40:35.310306Z  INFO service_host::host: engine stopped
+the folder of this run is kept: target\tmp\desktop-runs\e2e-70e323fe
+
+What the program's delivery report says it handed to the window in each second of that run
+(the window was minimised by the script from about 07:40:21 to 07:40:27 UTC):
+
+    07:40:17 UTC   download.progress: 3
+    07:40:18 UTC   download.progress: 4
+    07:40:19 UTC   download.progress: 4
+    07:40:20 UTC   download.progress: 4
+    07:40:21 UTC   download.progress: 4
+    07:40:22 UTC   download.progress: 4
+    07:40:23 UTC   download.progress: 4
+    07:40:24 UTC   download.progress: 4
+    07:40:25 UTC   download.progress: 4
+    07:40:26 UTC   download.progress: 4
+    07:40:27 UTC   download.progress: 4
+    07:40:28 UTC   download.progress: 4
+    07:40:29 UTC   download.progress: 4
+    07:40:30 UTC   download.progress: 4
+    07:40:31 UTC   download.progress: 4
+    07:40:32 UTC   download.progress: 4
+    07:40:33 UTC   download.progress: 4
+    07:40:34 UTC   download.progress: 4, settings.changed: 1
+    07:40:35 UTC   download.progress: 1

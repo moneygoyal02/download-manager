@@ -34,6 +34,25 @@ pub const BUNDLED_INTERFACE: &str = "http://tauri.localhost";
 #[cfg(all(test, not(windows)))]
 pub const BUNDLED_INTERFACE: &str = "tauri://localhost";
 
+/// Whether the shell has to tell the page that its window was minimised or brought back.
+///
+/// WebView2 lives in a child window, and a child window hears nothing when the window around it
+/// is minimised: its page goes on reporting that it can be seen, and goes on with everything it
+/// does for somebody who looks at it. Microsoft's description of the `IsVisible` property of a
+/// WebView2 controller leaves it to the host to say so, and wry, which hosts the WebView here,
+/// does not say it. Measured in step 3 of Phase 5B: the page of a minimised window was handed
+/// the numbers of a download four times a second (`scripts/desktop-e2e.ps1`).
+#[cfg(windows)]
+pub const SHELL_TELLS_THE_PAGE_OF_MINIMISING: bool = true;
+
+/// Whether the shell has to tell the page that its window was minimised or brought back.
+///
+/// On this system the WebView is left to notice for itself. Whether it does has not been
+/// measured here: the end-to-end test of the window runs on Windows only so far
+/// (docs/phase-5b-plan.md, Decision A).
+#[cfg(not(windows))]
+pub const SHELL_TELLS_THE_PAGE_OF_MINIMISING: bool = false;
+
 /// Starts the system WebView without a route to the network, in a folder of its own.
 ///
 /// The page's content-security policy and the refusal of navigations are not enough on WebView2. A

@@ -104,6 +104,101 @@ describe("EngineConnection", () => {
     expect(second).toHaveBeenCalledTimes(2);
   });
 
+  it("asks once for the listeners of one topic that come together", async () => {
+    const engine = new FakeEngine();
+    const connection = connect(engine);
+
+    await Promise.all([
+      connection.on("download.added", vi.fn()),
+      connection.on("download.updated", vi.fn()),
+      connection.on("download.removed", vi.fn()),
+      connection.on("download.progress", vi.fn()),
+    ]);
+
+    const asked = engine.requests.filter((request) => request.method === "events.subscribe");
+    expect(asked).toHaveLength(1);
+    expect(asked[0]?.params).toEqual({ topics: ["downloads", "progress"] });
+    expect(engine.following()).toEqual(["downloads", "progress"]);
+  });
+
+  it("tells the engine to stop sending a topic when the last listener of its events is gone", async () => {
+    const engine = new FakeEngine();
+    const connection = connect(engine);
+    const added = vi.fn();
+    const removeAdded = await connection.on("download.added", added);
+    const removeUpdated = await connection.on("download.updated", vi.fn());
+    const removeNumbers = await connection.on("download.progress", vi.fn());
+
+    // Another event of the topic is still listened for: the engine goes on sending it.
+    removeAdded();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(engine.count("events.unsubscribe")).toBe(0);
+
+    removeUpdated();
+    removeNumbers();
+    await vi.waitFor(() => {
+      expect(engine.following()).toEqual([]);
+    });
+
+    // Listeners that go together are one request.
+    const stopped = engine.requests.filter((request) => request.method === "events.unsubscribe");
+    expect(stopped).toHaveLength(1);
+    expect(stopped[0]?.params).toEqual({ topics: ["downloads", "progress"] });
+    engine.add();
+    expect(added).not.toHaveBeenCalled();
+    expect(engine.sent).toEqual([]);
+  });
+
+  it("follows a topic again for a listener that comes back", async () => {
+    const engine = new FakeEngine();
+    const connection = connect(engine);
+    const remove = await connection.on("download.progress", vi.fn());
+    remove();
+    await vi.waitFor(() => {
+      expect(engine.following()).toEqual([]);
+    });
+
+    const numbers = vi.fn();
+    await connection.on("download.progress", numbers);
+    engine.progress([[7, 1024, 512, 1]]);
+
+    expect(engine.following()).toEqual(["progress"]);
+    expect(numbers).toHaveBeenCalledExactlyOnceWith({
+      t: 1_796_124_537_000,
+      rows: [[7, 1024, 512, 1]],
+    });
+  });
+
+  it("follows exactly what is listened for when listeners come and go one after the other", async () => {
+    const engine = new FakeEngine();
+    const connection = connect(engine);
+    await connection.on("settings.changed", vi.fn());
+
+    const coming = connection.on("download.progress", vi.fn());
+    const remove = await coming;
+    remove();
+    await connection.on("download.added", vi.fn());
+
+    expect(engine.following()).toEqual(["downloads", "settings"]);
+  });
+
+  it("leaves no listener behind when the engine refuses to send its topic", async () => {
+    const engine = new FakeEngine();
+    const connection = connect(engine);
+    const listener = vi.fn();
+    engine.failNext("events.subscribe", "internal", "internal error (reference 000002)");
+
+    await expect(connection.on("download.added", listener)).rejects.toMatchObject({
+      code: "internal",
+    });
+    await connection.on("download.updated", vi.fn());
+    engine.add();
+
+    expect(listener).not.toHaveBeenCalled();
+    expect(engine.following()).toEqual(["downloads"]);
+  });
+
   it("hears that events were lost without subscribing to anything, as that is sent under no topic", async () => {
     const engine = new FakeEngine();
     const connection = connect(engine);

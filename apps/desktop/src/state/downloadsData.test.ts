@@ -1,0 +1,358 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { EngineConnection } from "../bridge/engine";
+import { FakeEngine } from "../test/fakeEngine";
+import { settle } from "../test/settle";
+import { DownloadsData } from "./downloadsData";
+import { STALE_READ_INTERVAL_MS } from "./reader";
+import { ManualVisibility } from "./visibility";
+
+function setup(options: { visible?: boolean } = {}) {
+  const engine = new FakeEngine();
+  const connection = new EngineConnection(engine, { name: "test", version: "1" });
+  const visibility = new ManualVisibility(options.visible ?? true);
+  const data = new DownloadsData(connection, visibility);
+  const asked = (method: string) => engine.count(method);
+  return { engine, connection, visibility, data, asked };
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("the page's data about the downloads", () => {
+  it("follows the downloads and their numbers first, and reads the list and the counts then", async () => {
+    const { engine, data } = setup();
+    engine.seed(3, () => ({ state: "completed" }));
+
+    await data.start();
+    await settle();
+
+    const methods = engine.requests.map((request) => request.method);
+    expect(methods.slice(0, 2)).toEqual(["engine.hello", "events.subscribe"]);
+    expect(methods.slice(2).sort()).toEqual(["downloads.counts", "downloads.list"]);
+    expect(engine.following()).toEqual(["downloads", "progress"]);
+    expect(data.list.window.getState()).toMatchObject({ phase: "ready", matching: 3 });
+    expect(data.counts.state.getState().counts).toMatchObject({ all: 3, completed: 3 });
+  });
+
+  it("does nothing more when it is started twice", async () => {
+    const { engine, data } = setup();
+
+    await Promise.all([data.start(), data.start()]);
+    await settle();
+
+    expect(engine.count("events.subscribe")).toBe(1);
+    expect(engine.count("downloads.list")).toBe(1);
+  });
+
+  it("makes a bounded number of requests of a thousand events in a second", async () => {
+    const { engine, data, asked } = setup();
+    await data.start();
+    // The first readings are a while ago when the downloads begin to pass.
+    await vi.advanceTimersByTimeAsync(STALE_READ_INTERVAL_MS);
+    const before = { list: asked("downloads.list"), counts: asked("downloads.counts") };
+    const requests = engine.requests.length;
+
+    // A thousand events in a second: five hundred small downloads are added, and each completes.
+    for (let event = 0; event < 500; event += 1) {
+      const added = engine.add({ state: "downloading" });
+      await vi.advanceTimersByTimeAsync(1);
+      engine.change(added.id, { state: "completed" });
+      await vi.advanceTimersByTimeAsync(1);
+    }
+    expect(engine.sent).toHaveLength(1000);
+    await vi.advanceTimersByTimeAsync(1000);
+
+    // What arrived in a second is read at once, and then once for each half second.
+    expect(asked("downloads.list") - before.list).toBe(3);
+    expect(asked("downloads.counts") - before.counts).toBe(3);
+    expect(engine.requests.length - requests).toBe(6);
+    // And what is held in the end is what the engine holds.
+    expect(data.list.window.getState().matching).toBe(500);
+    expect(data.counts.state.getState().counts).toMatchObject({ all: 500, completed: 500 });
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("changes a row of the list at once when the engine says that it changed, without a request", async () => {
+    const { engine, data } = setup();
+    engine.seed(2, () => ({ state: "downloading" }));
+    await data.start();
+    await settle();
+    const requests = engine.requests.length;
+
+    engine.change(2, { file_name: "known-now.iso", total_size: 1_048_576 });
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(data.list.rows.get(2)).toMatchObject({
+      file_name: "known-now.iso",
+      total_size: 1_048_576,
+    });
+    expect(engine.requests.length).toBe(requests);
+  });
+
+  it("takes the numbers of the downloads at work as they come", async () => {
+    const { engine, data } = setup();
+    await data.start();
+    await settle();
+
+    engine.progress([[17, 2048, 512, 2]]);
+
+    expect(data.progress.numbers.get(17)).toEqual({
+      bytesDone: 2048,
+      bytesPerSecond: 512,
+      connections: 2,
+    });
+    expect(data.progress.totals.getState().last?.bytesPerSecond).toBe(512);
+  });
+
+  it("asks for nothing and follows no numbers while the page cannot be seen", async () => {
+    const { engine, visibility, data } = setup();
+    engine.seed(2, () => ({ state: "downloading" }));
+    await data.start();
+    await settle();
+    engine.progress([[1, 1024, 512, 1]]);
+    expect(data.progress.numbers.size).toBe(1);
+
+    visibility.set(false);
+    await settle();
+
+    // The engine was told to stop, in one request, and makes nothing more for this page.
+    expect(engine.requests.at(-1)).toEqual({
+      method: "events.unsubscribe",
+      params: { topics: ["downloads", "progress"] },
+    });
+    expect(engine.following()).toEqual([]);
+    // The numbers of a moment ago are forgotten: they are not those of the moment it is seen again.
+    expect(data.progress.numbers.size).toBe(0);
+    expect(data.progress.totals.getState().last).toBeNull();
+
+    const requests = engine.requests.length;
+    const sent = engine.sent.length;
+    for (let second = 0; second < 60; second += 1) {
+      engine.progress([[1, 2048 + second, 512, 1]]);
+      engine.change(2, { state: second % 2 === 0 ? "paused" : "queued" });
+      engine.add();
+      await vi.advanceTimersByTimeAsync(1000);
+    }
+
+    expect(engine.requests.length).toBe(requests);
+    expect(engine.sent.length).toBe(sent);
+    expect(data.progress.numbers.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // Not even the word that events were lost makes a page read that nobody can see. It reads
+    // when it is seen again, as it does then in any case.
+    engine.announceLost(12);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(engine.requests.length).toBe(requests);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("follows again and reads everything when the page is seen again", async () => {
+    const { engine, visibility, data } = setup();
+    engine.seed(2);
+    await data.start();
+    await settle();
+    visibility.set(false);
+    await settle();
+    engine.seed(3);
+    const requests = engine.requests.length;
+
+    visibility.set(true);
+    await settle();
+
+    const since = engine.requests.slice(requests).map((request) => request.method);
+    expect(since[0]).toBe("events.subscribe");
+    expect(since.slice(1).sort()).toEqual(["downloads.counts", "downloads.list"]);
+    expect(engine.following()).toEqual(["downloads", "progress"]);
+    expect(data.list.window.getState().matching).toBe(5);
+    expect(data.counts.state.getState().counts?.all).toBe(5);
+
+    engine.progress([[1, 4096, 1024, 1]]);
+    expect(data.progress.numbers.get(1)?.bytesDone).toBe(4096);
+  });
+
+  it("neither follows nor reads when it is started while the page cannot be seen", async () => {
+    const { engine, visibility, data } = setup({ visible: false });
+    engine.seed(2);
+
+    await data.start();
+    await vi.advanceTimersByTimeAsync(5000);
+
+    expect(engine.following()).toEqual([]);
+    expect(engine.count("downloads.list")).toBe(0);
+    expect(engine.count("downloads.counts")).toBe(0);
+    expect(data.list.window.getState().phase).toBe("loading");
+
+    visibility.set(true);
+    await settle();
+    expect(data.list.window.getState()).toMatchObject({ phase: "ready", matching: 2 });
+  });
+
+  it("ends up following nothing when the page is hidden while the engine is still being told to send", async () => {
+    const { engine, visibility, data } = setup();
+    await data.start();
+    await settle();
+    visibility.set(false);
+    await settle();
+    const held = engine.hold("events.subscribe");
+
+    visibility.set(true);
+    await settle();
+    visibility.set(false);
+    held.end();
+    await settle();
+
+    expect(engine.following()).toEqual([]);
+    engine.progress([[1, 1024, 512, 1]]);
+    engine.add();
+    expect(data.progress.numbers.size).toBe(0);
+    expect(engine.sent).toEqual([]);
+  });
+
+  it("reads everything again when the engine says that events were lost", async () => {
+    const { engine, data, asked } = setup();
+    engine.seed(3, () => ({ state: "downloading" }));
+    await data.start();
+    await settle();
+    engine.progress([[1, 1024, 512, 1]]);
+    await vi.advanceTimersByTimeAsync(STALE_READ_INTERVAL_MS);
+    const before = { list: asked("downloads.list"), counts: asked("downloads.counts") };
+    // What happened while the page fell behind, and it was not told of.
+    engine.quietly(() => {
+      engine.change(1, { state: "completed" });
+      engine.change(2, { state: "failed", error: "http_404" });
+      engine.remove(3);
+    });
+    expect(data.list.rows.get(1)?.state).toBe("downloading");
+
+    engine.announceLost(904);
+    await settle();
+
+    expect(asked("downloads.list") - before.list).toBe(1);
+    expect(asked("downloads.counts") - before.counts).toBe(1);
+    expect(data.list.window.getState()).toMatchObject({ matching: 2, order: [2, 1] });
+    expect(data.list.rows.get(1)?.state).toBe("completed");
+    expect(data.list.rows.get(2)?.state).toBe("failed");
+    expect(data.counts.state.getState().counts).toMatchObject({ all: 2, completed: 1, failed: 1 });
+    // The numbers that were missed cannot be told from those that arrived: none is kept.
+    expect(data.progress.numbers.size).toBe(0);
+  });
+
+  it("holds lost events to the same bound as every other: a word a moment after a reading waits for its time", async () => {
+    const { engine, data, asked } = setup();
+    await data.start();
+    await settle();
+    const before = asked("downloads.list");
+
+    for (let word = 0; word < 10; word += 1) {
+      engine.announceLost(1);
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    await vi.advanceTimersByTimeAsync(1000);
+
+    expect(asked("downloads.list") - before).toBeLessThanOrEqual(2);
+  });
+
+  it("drops the answer that arrives late for a list that was left, and shows the one that is looked at", async () => {
+    const { engine, data } = setup();
+    engine.seed(6, (index) => ({ state: index < 4 ? "completed" : "paused" }));
+    await data.start();
+    await settle();
+    const held = engine.hold("downloads.list");
+
+    data.list.setQuery({ group: "completed" });
+    await settle();
+    data.list.setQuery({ group: "paused" });
+    await settle();
+    // The answer for the completed downloads comes now, when the paused ones are looked at.
+    held.release(1);
+    await settle();
+    expect(data.list.window.getState()).toMatchObject({
+      query: { group: "paused" },
+      phase: "loading",
+      order: [],
+    });
+
+    held.end();
+    await settle();
+    expect(data.list.window.getState()).toMatchObject({
+      phase: "ready",
+      matching: 2,
+      order: [6, 5],
+    });
+  });
+
+  it("has no timer while nothing arrives", async () => {
+    const { engine, data } = setup();
+    engine.seed(100);
+    await data.start();
+    await settle();
+    const requests = engine.requests.length;
+
+    await vi.advanceTimersByTimeAsync(600_000);
+
+    expect(vi.getTimerCount()).toBe(0);
+    expect(engine.requests.length).toBe(requests);
+  });
+
+  it("says in the list why the engine cannot be followed, and follows when it can be", async () => {
+    const { engine, visibility, data } = setup();
+    engine.unreachable = true;
+
+    await data.start();
+    await settle();
+    expect(data.list.window.getState()).toMatchObject({
+      phase: "failed",
+      failure: "the shell did not answer",
+    });
+
+    engine.unreachable = false;
+    visibility.set(false);
+    visibility.set(true);
+    await settle();
+    expect(engine.following()).toEqual(["downloads", "progress"]);
+    expect(data.list.window.getState().phase).toBe("ready");
+  });
+
+  it("listens for nothing any more when it is stopped", async () => {
+    const { engine, visibility, data } = setup();
+    await data.start();
+    await settle();
+
+    data.stop();
+    await settle();
+    visibility.set(false);
+    visibility.set(true);
+    await settle();
+
+    expect(engine.following()).toEqual([]);
+    const requests = engine.requests.length;
+    engine.announceLost(3);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(engine.requests.length).toBe(requests);
+  });
+
+  it("begins nothing when it is stopped before it had begun, and can be started again", async () => {
+    const { engine, data } = setup();
+    engine.seed(2);
+
+    const starting = data.start();
+    data.stop();
+    await starting;
+    await settle();
+
+    expect(engine.following()).toEqual([]);
+    expect(engine.count("downloads.list")).toBe(0);
+
+    await data.start();
+    await settle();
+    expect(engine.following()).toEqual(["downloads", "progress"]);
+    expect(data.list.window.getState()).toMatchObject({ phase: "ready", matching: 2 });
+  });
+});

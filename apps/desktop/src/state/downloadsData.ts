@@ -1,0 +1,187 @@
+import type { EngineConnection } from "../bridge/engine";
+import { CountsStore } from "./countsStore";
+import { ListStore } from "./listStore";
+import { ProgressStore } from "./progressStore";
+import type { Visibility } from "./visibility";
+
+/**
+ * The page's data about the downloads, and what keeps it right: the list, the counts and the
+ * numbers at work (docs/phase-5b-plan.md, sections 4.2 and 4.3). No component is needed for
+ * any of it.
+ *
+ * **While the page can be seen** it follows the downloads and their numbers. An event for a row
+ * that is held changes that row; an event that can change which downloads there are, or how
+ * many of a state, makes the list and the counts out of date, and they are read again, at most
+ * twice a second however many events arrive.
+ *
+ * **While it cannot be seen** it follows neither and asks for nothing: the engine is told to
+ * stop sending both, and makes no numbers for a page nobody looks at. When the page is seen
+ * again it follows first and reads then, so that no change falls between the two.
+ *
+ * **When the engine says that events were lost,** nothing the page holds is known to be right:
+ * the numbers are forgotten, and the list and the counts are read again.
+ */
+export class DownloadsData {
+  readonly list: ListStore;
+  readonly counts: CountsStore;
+  readonly progress: ProgressStore;
+
+  private readonly connection: EngineConnection;
+  private readonly visibility: Visibility;
+  private started = false;
+  /** Counts the starts and the stops, so that a start that was overtaken by a stop ends. */
+  private run = 0;
+  /** Whether the page is to follow the downloads: it can be seen, and has been started. */
+  private following = false;
+  /** Counts every turn from seen to unseen and back, so that a turn that was overtaken ends. */
+  private turn = 0;
+  /** What ends the listeners of the events that are followed while the page can be seen. */
+  private listeners: (() => void)[] = [];
+  /** What ends everything else that `start` began. */
+  private endings: (() => void)[] = [];
+
+  constructor(connection: EngineConnection, visibility: Visibility) {
+    this.connection = connection;
+    this.visibility = visibility;
+    const visible = () => visibility.isVisible();
+    this.list = new ListStore(connection, visible);
+    this.counts = new CountsStore(connection, visible);
+    this.progress = new ProgressStore();
+  }
+
+  /**
+   * Begins to keep the data right, once: a call while it is being kept right does nothing. It
+   * does not reject: where the engine cannot be followed, the list says so.
+   */
+  async start(): Promise<void> {
+    if (this.started) {
+      return;
+    }
+    this.started = true;
+    this.run += 1;
+    const run = this.run;
+    let endLost: () => void;
+    try {
+      // Sent under no topic: listening is all there is to do, and nothing is asked for it.
+      endLost = await this.connection.on("events.lost", () => {
+        this.lost();
+      });
+    } catch (error) {
+      if (run === this.run) {
+        // Nothing was begun: a later call begins from nothing.
+        this.started = false;
+        this.list.failed(messageOf(error));
+      }
+      return;
+    }
+    if (run !== this.run) {
+      // It was stopped before it had begun.
+      endLost();
+      return;
+    }
+    this.endings.push(
+      endLost,
+      this.visibility.onChange((visible) => {
+        if (visible) {
+          void this.seen();
+        } else {
+          this.unseen();
+        }
+      }),
+    );
+    if (this.visibility.isVisible()) {
+      await this.seen();
+    }
+  }
+
+  /** Ends everything `start` began. The data stays as it is. */
+  stop(): void {
+    this.unseen();
+    for (const end of this.endings.splice(0)) {
+      end();
+    }
+    this.started = false;
+    this.run += 1;
+  }
+
+  private async seen(): Promise<void> {
+    if (this.following) {
+      return;
+    }
+    this.following = true;
+    this.turn += 1;
+    const turn = this.turn;
+
+    const begun = await Promise.allSettled([
+      this.connection.on("download.added", () => {
+        this.list.added();
+        this.counts.stale();
+      }),
+      this.connection.on("download.updated", (row) => {
+        if (this.list.updated(row)) {
+          this.counts.stale();
+        }
+      }),
+      this.connection.on("download.removed", () => {
+        this.list.removed();
+        this.counts.stale();
+      }),
+      this.connection.on("download.progress", (data) => {
+        this.progress.message(data);
+      }),
+    ]);
+    const listeners: (() => void)[] = [];
+    let failure: string | null = null;
+    for (const outcome of begun) {
+      if (outcome.status === "fulfilled") {
+        listeners.push(outcome.value);
+      } else {
+        failure ??= messageOf(outcome.reason);
+      }
+    }
+
+    if (turn !== this.turn || failure !== null) {
+      // The page was hidden again while the engine was being told, or the engine could not be
+      // told: nothing stays behind that listens.
+      for (const end of listeners) {
+        end();
+      }
+      if (turn === this.turn && failure !== null) {
+        this.following = false;
+        this.list.failed(failure);
+      }
+      return;
+    }
+    this.listeners = listeners;
+    // Followed first and read then, so that no change falls between the two.
+    this.list.shown();
+    this.counts.shown();
+    this.list.readAgain();
+    this.counts.readAgain();
+  }
+
+  private unseen(): void {
+    if (!this.following) {
+      return;
+    }
+    this.following = false;
+    this.turn += 1;
+    for (const end of this.listeners.splice(0)) {
+      end();
+    }
+    // The numbers of a moment ago are not the numbers of the moment the page is seen again.
+    this.progress.clear();
+    this.list.hidden();
+    this.counts.hidden();
+  }
+
+  private lost(): void {
+    this.progress.clear();
+    this.list.everythingIsStale();
+    this.counts.stale();
+  }
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}

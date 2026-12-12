@@ -3,8 +3,10 @@ import { useStore } from "zustand";
 
 import type { ShellBridge } from "./bridge/shell";
 import { DiagnosticsPanel } from "./components/DiagnosticsPanel";
+import { DownloadsSummary } from "./components/DownloadsSummary";
 import { SettingsDialog } from "./components/SettingsDialog";
 import type { AppStore, EngineStatus } from "./state/appStore";
+import type { DownloadsData } from "./state/downloadsData";
 import { strings } from "./strings";
 import { useAppliedTheme } from "./theme";
 
@@ -13,15 +15,18 @@ const VIEWS: readonly View[] = ["downloads", "diagnostics"];
 
 export interface AppProps {
   store: AppStore;
+  /** What the page holds of the downloads. It is started here, once the engine has answered. */
+  downloads: DownloadsData;
   shell: Pick<ShellBridge, "frontendReady" | "reload">;
   interfaceVersion: string;
 }
 
 /**
  * The window's whole interface for now: a basic layout, the two settings that already have an
- * effect, and diagnostics. The download list arrives with the engine.
+ * effect, diagnostics, and in the status bar how many downloads are at work and how many wait.
+ * The list of the downloads is the next step of Phase 5B.
  */
-export function App({ store, shell, interfaceVersion }: AppProps) {
+export function App({ store, downloads, shell, interfaceVersion }: AppProps) {
   const engine = useStore(store, (state) => state.engine);
   const settings = useStore(store, (state) => state.settings);
   const settingsError = useStore(store, (state) => state.settingsError);
@@ -32,11 +37,16 @@ export function App({ store, shell, interfaceVersion }: AppProps) {
     void store
       .getState()
       .start()
-      .then(() => shell.frontendReady())
+      .then(() => {
+        // The downloads are followed from here on, while the page can be seen. Where the
+        // engine cannot be followed, the data says so for itself.
+        void downloads.start();
+        return shell.frontendReady();
+      })
       .catch(() => {
         // The shell only records timing; the interface works without it.
       });
-  }, [store, shell]);
+  }, [store, downloads, shell]);
 
   useAppliedTheme(settings?.general.theme ?? "system");
 
@@ -93,8 +103,13 @@ export function App({ store, shell, interfaceVersion }: AppProps) {
         </main>
       </div>
 
-      <footer role="status" className="border-t border-line px-3 py-1 text-xs text-content-muted">
-        {describeStatus(engine)}
+      <footer className="flex items-center gap-3 border-t border-line px-3 py-1 text-xs text-content-muted">
+        {/* The counts and the rate change many times a minute, and are not announced: only
+            the state of the engine is (docs/phase-5b-plan.md, section 4.11). */}
+        <DownloadsSummary counts={downloads.counts} progress={downloads.progress} />
+        <span role="status" className="ml-auto">
+          {describeStatus(engine)}
+        </span>
       </footer>
 
       <SettingsDialog

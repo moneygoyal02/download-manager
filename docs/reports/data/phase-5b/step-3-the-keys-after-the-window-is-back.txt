@@ -1,0 +1,28 @@
+Step 3 of Phase 5B, 2026-12-12: where the keys are after the window was minimised and brought back.
+
+Asked of the built program twice, with a script that is not part of the repository: a button of
+the page is given the keys, the window is minimised and brought back through UI Automation, and
+the system is asked what has the keys. The first program gave the page the focus itself when it
+showed the WebView again; the second only showed it. Both have the keys on the same button
+afterwards, so the program gives no focus of its own (window.rs), and the end-to-end script
+holds what is seen here.
+
+--- with a call that gives the page the focus (run s3-focus-probe-1)
+the program is process 21360
+the window could not be given the focus: Exception calling "SetFocus" with "0" argument(s): "Target element cannot receive focus."
+before: focus on Button 'Settings' of process 18956 [ml-auto rounded border border-line px-3 py-1]
+the button has the keyboard focus: True
+minimised: focus on Pane '' of process 1380 [#32769]
+brought back: focus on Button 'Settings' of process 18956 [ml-auto rounded border border-line px-3 py-1]
+the button has the keyboard focus: True
+the window in front is the program's: True
+
+--- without it, as the program is built (run s3-focus-probe-2-without-the-focus-call)
+the program is process 8352
+the window could not be given the focus: Exception calling "SetFocus" with "0" argument(s): "Target element cannot receive focus."
+before: focus on Button 'Settings' of process 15532 [ml-auto rounded border border-line px-3 py-1]
+the button has the keyboard focus: True
+minimised: focus on Pane '' of process 1380 [#32769]
+brought back: focus on Button 'Settings' of process 15532 [ml-auto rounded border border-line px-3 py-1]
+the button has the keyboard focus: True
+the window in front is the program's: True

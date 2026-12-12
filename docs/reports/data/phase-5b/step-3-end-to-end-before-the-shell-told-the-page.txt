@@ -1,0 +1,58 @@
+Step 3 of Phase 5B, 2026-12-12: the end-to-end script on the program as it was BEFORE the shell
+told the page of a minimised window (run s3-e2e-1). One check failed: in the four whole seconds
+the window was minimised, its page was handed the numbers of the download sixteen times. The
+system WebView does not tell a page that the window around it was minimised; the shell does it
+since (apps/desktop/src-tauri/src/window.rs, follow_minimising). The script had 34 checks then.
+
+ok    the patience this run was told is the patience its waits have  (told: 1; a wait of one second lasts up to 1000 ms)
+ok    the test server listens on the loopback interface and says what it serves  (268435456 bytes at 127.0.0.1:62862, at most 262144 a second)
+ok    a download is on record before the program starts: the engine's service fetched it for a moment and queued it again as it ended  (number 1; the service ended with exit code 0)
+ok    the program starts and shows its window  (1594 ms)
+ok    the interface connects to the engine  (Engine: connected, version 0.1.0, protocol 1, 2736 ms after the start)
+ok    the status bar says that one download is at work: the engine took up what was on record, and the page had it counted  (2887 ms after the start)
+ok    beside it the status bar shows a rate, which the page can only have from the numbers the engine sends  (270 KiB/s)
+ok    the download goes on while the window is minimised  (1584942 bytes in 6014 ms; at the rate of the server about 1576534)
+ok    brought back, the window shows the download at work and a rate again  (1 at work, 0 waiting; 255 KiB/s)
+ok    the engine names its database, its data, its log and its cache in the folder of this run  (target\tmp\desktop-runs\e2e-9cb3ac49\data\dlm.sqlite3)
+ok    it names nothing in the application's folder of the user
+ok    the settings of the window are at their defaults: nobody has changed one in this data folder
+ok    a setting is changed through the window, and shown once the engine has confirmed it
+ok    before it is loaded again, the page shows its second view
+ok    loaded again, the page begins in its first view and connects to the engine again  (454 ms)
+ok    the program went on through it: the same process, and one of it
+ok    the new page shows the setting that was changed: it has read it from the engine
+ok    the new page shows the download at work and its rate, and the download went on while the page was away  (1 at work, 0 waiting; 255 KiB/s; 216150 bytes meanwhile)
+ok    --quit ends the program within 10 s, with exit code 0  (167 ms)
+ok    no process is left behind
+ok    the program's log is in the folder of this run, and says that the run was given one  (lines in the log: 15)
+ok    it says once that a page was loaded over another one, whose session with the engine ended  (times it says so: 1)
+ok    the program wrote its delivery report when it ended
+ok    the report says that the page asked for its events twice: once each time it was loaded  (times it asked: 2)
+ok    that the changed setting was handed to the window, once  (handed over: 1; not handed over: 0)
+ok    that the numbers of the download were handed to the window, and none of them could not be  (handed over: 59; not handed over: 0)
+ok    and that nothing else was sent to the window but what happened to that download
+ok    every event that was handed over has its second, within the time the program ran  (seconds with an event: 17; events: 60)
+ok    while the window could be seen, the numbers were handed to it second after second  (8 times in 2 whole seconds)
+FAIL  while it was minimised, nothing at all was handed to it: a page nobody sees follows no download and no numbers  (16 events in 4 whole seconds, from 1506 ms after it was minimised)
+ok    brought back, it was handed the numbers second after second again  (7 times in 2 whole seconds)
+ok    the program left the download on record as queued, with bytes it has fetched: the next start takes it up  (state: queued, bytes: 4411742)
+ok    the test server was asked for the file of that download, and for nothing an engine must not ask  (5 requests on 3 connections)
+ok    the application's folder of the user is as it was before this run  (240 files in 74 folders: none was added and none written)
+end-to-end test: 1 of 34 checks failed
+what the program wrote to its own log during this run:
+    2026-12-12T06:24:52.683170Z  INFO dlm_desktop::shell: this run was given a folder and keeps everything it writes below it
+    2026-12-12T06:24:52.726825Z  INFO service_host::host: engine started
+    2026-12-12T06:24:52.726952Z  INFO dlm_desktop::diagnostics: start-up moment=EngineReady milliseconds=82.4007
+    2026-12-12T06:24:52.728556Z  INFO service_host::router: client connected session=1 role=Ui client=dlm-desktop
+    2026-12-12T06:24:52.771028Z  INFO download_engine::coordinator: download prepared url=http://127.0.0.1:62862/file.bin
+    2026-12-12T06:24:52.777651Z  INFO download_engine::coordinator: download taken up held=17030 total=Some(268435456) identity=strong
+    2026-12-12T06:24:53.793206Z  INFO dlm_desktop::diagnostics: start-up moment=WindowCreated milliseconds=1148.6571999999999
+    2026-12-12T06:24:53.903304Z  INFO dlm_desktop::diagnostics: start-up moment=PageLoaded milliseconds=1258.7593
+    2026-12-12T06:24:53.955514Z  INFO service_host::router: client connected session=2 role=Ui client=dlm-desktop-ui
+    2026-12-12T06:24:54.010269Z  INFO dlm_desktop::diagnostics: start-up moment=InterfaceReady milliseconds=1365.7224999999999
+    2026-12-12T06:25:08.688070Z  INFO dlm_desktop::window: a page was loaded over another one, whose session with the engine has ended window="main"
+    2026-12-12T06:25:08.727986Z  INFO service_host::router: client connected session=3 role=Ui client=dlm-desktop-ui
+    2026-12-12T06:25:09.455204Z  INFO download_engine::coordinator: download ended state=queued
+    2026-12-12T06:25:09.474200Z  INFO service_host::downloads: the download service has ended
+    2026-12-12T06:25:09.474945Z  INFO service_host::host: engine stopped
+the folder of this run is kept: target\tmp\desktop-runs\e2e-9cb3ac49
